@@ -71,7 +71,7 @@
   <polygon points="252,133.5 244,138 252,142.5" fill="#16a34a"/>
   <rect x="304" y="117" width="292" height="42" rx="9" fill="#ffffff" stroke="#0284c7" stroke-opacity="0.45"/>
   <text x="450" y="134" text-anchor="middle" class="sans" font-size="10.5" font-weight="650" fill="#0f172a">2. Direct P2P WebRTC UDP (DTLS / SRTP)</text>
-  <text x="450" y="149" text-anchor="middle" class="mono" font-size="8.6" fill="#0369a1">HEVC / H.264 120Hz · Opus Audio · Input · Files</text>
+  <text x="450" y="149" text-anchor="middle" class="mono" font-size="8.6" fill="#0369a1">HEVC / H.264 120fps · Opus Audio · Input · Files</text>
 
   <!-- Bottom note -->
   <text x="450" y="184" text-anchor="middle" class="sans" font-size="9" fill="#64748b">No third-party cloud · No account · End-to-end encrypted</text>
@@ -88,5 +88,5 @@
   <text x="680" y="105.5" class="sans" font-size="9.5" fill="#334155">Desktop: Chrome · Safari · Edge</text>
   <rect x="670" y="120" width="186" height="24" rx="6" fill="#f1f5f9"/>
   <text x="680" y="135.5" class="sans" font-size="9.5" fill="#334155">Mobile: iPhone · iPad · Android</text>
-  <text x="670" y="168" class="mono" font-size="8.8" fill="#2563eb">HW Decode · 120Hz Local Cursor</text>
+  <text x="670" y="168" class="mono" font-size="8.8" fill="#2563eb">HW Decode · 120fps Local Cursor</text>
 </svg>

@@ -126,7 +126,7 @@
   <text x="858" y="190" text-anchor="end" class="mono" font-size="8.5" fill="#a5b4fc">Zero Install</text>
 
   <rect x="650" y="204" width="208" height="20" rx="6" fill="#ffffff" fill-opacity="0.06"/>
-  <text x="660" y="217.5" class="sans" font-size="9.2" fill="#d4d4d8">HW WebRTC Decode · 120Hz Cursor</text>
+  <text x="660" y="217.5" class="sans" font-size="9.2" fill="#d4d4d8">HW WebRTC Decode · 120fps Cursor</text>
 
   <rect x="650" y="230" width="208" height="20" rx="6" fill="#ffffff" fill-opacity="0.06"/>
   <text x="660" y="243.5" class="sans" font-size="9.2" fill="#d4d4d8">Touch Dock · File Drop · 10 Languages</text>

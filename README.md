@@ -36,7 +36,7 @@
 
 > Every modern browser already decodes hardware HEVC over WebRTC. Your devices already share an encrypted WireGuard tunnel. Yet remote desktop software still demands 100 MB Electron clients, cloud accounts, and third-party relays.
 >
-> **TailRemote is the missing 0.5 MB native host.** Install it on macOS or Windows, open a link or scan a QR code on any desktop, iPad, or phone, and your screen is right there - at up to 120 Hz, peer-to-peer.
+> **TailRemote is the missing 0.5 MB native host.** Install it on macOS or Windows, open a link or scan a QR code on any desktop, iPad, or phone, and your screen is right there - at up to 120fps, peer-to-peer.
 
 <br />
 
@@ -68,7 +68,7 @@ Or, if you prefer the traditional way:
 | **Browser viewer (no viewer app)** | **Yes (any browser)** | Web (account / cloud) | Web (Pro / preview) | No | No |
 | **Host package size** | **0.46 MB** macOS / **0.58 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **No vendor cloud & no paywall** | **Yes** (AGPL-3.0, Tailscale / LAN) | No (paid / popups) | Self-host or relay | Account / Warp paid | **Yes** (LAN / VPN) |
-| **Hardware HEVC up to 120 Hz** | **Yes** | No (office FPS) | Partial | **Yes** | **Yes** |
+| **Hardware HEVC up to 120fps** | **Yes** | No (office FPS) | Partial | **Yes** | **Yes** |
 | **Virtual display + Match screen** | **Yes** (native / 1-click VDD) | Limited / paid | Manual setup | Paid (Warp) | Manual setup |
 | **Remote unlock (Lock / UAC)** | **Yes** (native helper) | **Yes** | **Yes** | Limited | **Yes** |
 | **Scriptable `--json` CLI + `SKILL.md`** | **Yes** | No | No | No | No |

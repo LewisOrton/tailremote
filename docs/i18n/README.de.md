@@ -36,7 +36,7 @@
 
 > Jeder moderne Browser dekodiert bereits Hardware-HEVC über WebRTC. Deine Geräte teilen sich bereits einen verschlüsselten WireGuard-Tunnel. Dennoch verlangen Remote-Desktop-Tools immer noch 100 MB Electron-Clients, Cloud-Konten und Drittanbieter-Relays.
 >
-> **TailRemote ist der fehlende 0,5 MB native Host.** Installiere ihn auf macOS oder Windows, öffne einen Link oder scanne den QR-Code auf Desktop, iPad oder Smartphone, und dein Bildschirm ist sofort da - mit bis zu 120 Hz, Peer-to-Peer.
+> **TailRemote ist der fehlende 0,5 MB native Host.** Installiere ihn auf macOS oder Windows, öffne einen Link oder scanne den QR-Code auf Desktop, iPad oder Smartphone, und dein Bildschirm ist sofort da - mit bis zu 120fps, Peer-to-Peer.
 
 <br />
 
@@ -68,7 +68,7 @@ Oder auf dem traditionellen Weg:
 | **Browser-Viewer (keine Client-App)** | **Ja (jeder Browser)** | Web (Konto / Cloud) | Web (Pro / Vorschau) | Nein | Nein |
 | **Host-Paketgröße** | **0,45 MB** macOS / **0,57 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **Kein Cloud-Relay & keine Paywall** | **Ja** (AGPL-3.0, Tailscale / LAN) | Nein (Abo / Popups) | Self-Host oder Relay | Konto / Warp bezahlt | **Ja** (LAN / VPN) |
-| **Hardware-HEVC bis 120 Hz** | **Ja** | Nein (Office-FPS) | Teilweise | **Ja** | **Ja** |
+| **Hardware-HEVC bis 120fps** | **Ja** | Nein (Office-FPS) | Teilweise | **Ja** | **Ja** |
 | **Virtuelles Display + Match Screen** | **Ja** (nativ / 1-Klick-VDD) | Begrenzt / bezahlt | Manuell | Bezahlt (Warp) | Manuell |
 | **Remote-Entsperrung (Sperrbildschirm / UAC)** | **Ja** (nativer Dienst) | **Ja** | **Ja** | Eingeschränkt | **Ja** |
 | **Skriptbare `--json` CLI + `SKILL.md`** | **Ja** | Nein | Nein | Nein | Nein |

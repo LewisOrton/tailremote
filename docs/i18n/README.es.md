@@ -36,7 +36,7 @@
 
 > Todos los navegadores modernos ya decodifican HEVC por hardware sobre WebRTC. Tus dispositivos ya comparten un túnel cifrado de WireGuard. Sin embargo, el software de escritorio remoto sigue pidiendo clientes Electron de 100 MB, cuentas en la nube y servidores de retransmisión de terceros.
 >
-> **TailRemote es el host nativo de 0,5 MB que faltaba.** Instálalo en macOS o Windows, abre un enlace o escanea un código QR en cualquier ordenador, iPad o móvil, y tendrás tu pantalla al instante - hasta 120 Hz, punto a punto.
+> **TailRemote es el host nativo de 0,5 MB que faltaba.** Instálalo en macOS o Windows, abre un enlace o escanea un código QR en cualquier ordenador, iPad o móvil, y tendrás tu pantalla al instante - hasta 120fps, punto a punto.
 
 <br />
 
@@ -68,7 +68,7 @@ O, si prefieres el método tradicional:
 | **Visor en navegador (sin instalar app)** | **Sí (cualquier navegador)** | Web (cuenta / nube) | Web (Pro / vista previa) | No | No |
 | **Tamaño del paquete host** | **0,45 MB** macOS / **0,57 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **Sin relay ni paywall** | **Sí** (AGPL-3.0, Tailscale / LAN) | No (de pago / avisos) | Propio o relay | Cuenta / Warp de pago | **Sí** (LAN / VPN) |
-| **HEVC por hardware hasta 120 Hz** | **Sí** | No (FPS de oficina) | Parcial | **Sí** | **Sí** |
+| **HEVC por hardware hasta 120fps** | **Sí** | No (FPS de oficina) | Parcial | **Sí** | **Sí** |
 | **Pantalla virtual + ajuste de pantalla** | **Sí** (nativo / VDD en 1 clic) | Limitado / de pago | Manual | De pago (Warp) | Manual |
 | **Desbloqueo remoto (bloqueo / UAC)** | **Sí** (servicio nativo) | **Sí** | **Sí** | Limitado | **Sí** |
 | **CLI `--json` + `SKILL.md`** | **Sí** | No | No | No | No |

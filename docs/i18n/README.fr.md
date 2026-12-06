@@ -36,7 +36,7 @@
 
 > Chaque navigateur moderne décode déjà le HEVC matériel via WebRTC. Vos appareils partagent déjà un tunnel WireGuard chiffré. Pourtant, les logiciels de bureau à distance exigent encore des clients Electron de 100 Mo, des comptes cloud et des relais tiers.
 >
-> **TailRemote est l'hôte natif d'environ 0,5 Mo qui manquait.** Installez-le sur macOS ou Windows, ouvrez un lien ou scannez un QR code depuis un ordinateur, un iPad ou un téléphone, et votre écran est là - jusqu'à 120 Hz, en pair-à-pair.
+> **TailRemote est l'hôte natif d'environ 0,5 Mo qui manquait.** Installez-le sur macOS ou Windows, ouvrez un lien ou scannez un QR code depuis un ordinateur, un iPad ou un téléphone, et votre écran est là - jusqu'à 120fps, en pair-à-pair.
 
 <br />
 
@@ -68,7 +68,7 @@ Ou, si vous préférez la méthode traditionnelle :
 | **Visionneuse navigateur (sans app)** | **Oui (tout navigateur)** | Web (compte / cloud) | Web (Pro / aperçu) | Non | Non |
 | **Taille du paquet hôte** | **0,45 Mo** macOS / **0,57 Mo** Win | ~100-200 Mo+ | ~20-40 Mo | ~25-70 Mo | ~40-100+ Mo |
 | **Sans relais tiers ni paywall** | **Oui** (AGPL-3.0, Tailscale / LAN) | Non (payant / popups) | Auto-hébergé ou relais | Compte / Warp payant | **Oui** (LAN / VPN) |
-| **HEVC matériel jusqu'à 120 Hz** | **Oui** | Non (FPS bureautique) | Partiel | **Oui** | **Oui** |
+| **HEVC matériel jusqu'à 120fps** | **Oui** | Non (FPS bureautique) | Partiel | **Oui** | **Oui** |
 | **Écran virtuel + adaptation résolution** | **Oui** (natif / VDD 1 clic) | Limité / payant | Manuel | Payant (Warp) | Manuel |
 | **Déverrouillage distant (verrou / UAC)** | **Oui** (service natif) | **Oui** | **Oui** | Limité | **Oui** |
 | **CLI `--json` scriptable + `SKILL.md`** | **Oui** | Non | Non | Non | Non |

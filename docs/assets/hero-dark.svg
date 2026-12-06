@@ -280,7 +280,7 @@
 
     <rect x="367" y="150" width="120" height="40" rx="12" fill="#141822" stroke="#60a5fa" stroke-opacity="0.38"/>
     <text x="427" y="167" text-anchor="middle" class="sans" font-size="10.5" font-weight="650" fill="#e4e4e7">P2P WebRTC UDP</text>
-    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#60a5fa">HEVC 120Hz · 0.5 MB</text>
+    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#60a5fa">HEVC 120fps · 0.5 MB</text>
 
     <text x="427" y="208" text-anchor="middle" class="sans" font-size="9" fill="#71717a">Zero Relay · Any Browser</text>
   </g>
@@ -349,7 +349,7 @@
       <circle cx="543" cy="111" r="2.1" fill="#febc2e"/>
       <circle cx="550" cy="111" r="2.1" fill="#28c840"/>
       <text x="537" y="131" class="mono" font-size="6.8" fill="#34d399">$ tailremote status</text>
-      <text x="537" y="143" class="mono" font-size="6.4" fill="#94a3b8">ready: true · 120Hz</text>
+      <text x="537" y="143" class="mono" font-size="6.4" fill="#94a3b8">ready: true · 120fps</text>
       <text x="537" y="155" class="mono" font-size="6.4" fill="#60a5fa">codec: HEVC Main</text>
 
       <!-- Foreground mirrored TailRemote Host Window inside remote desktop -->
