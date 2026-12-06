@@ -1,0 +1,473 @@
+#include "tailrtc_internal.h"
+#include "test_common.h"
+
+#include <string.h>
+
+static void wr_be16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)((v >> 8) & 0xFFu);
+    p[1] = (uint8_t)(v & 0xFFu);
+}
+
+static void wr_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)((v >> 24) & 0xFFu);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+/* Helper to build a valid RTCP TWCC feedback packet (PT=205, FMT=15) using run-length chunk
+ * with small deltas (1 byte each) or 2-bit status vector chunk for mixed received/lost. */
+static size_t build_twcc_rl_small(uint8_t *buf,
+                                  uint16_t base_seq,
+                                  uint16_t count,
+                                  uint32_t ref_time_64ms,
+                                  uint8_t fb_cnt,
+                                  const uint8_t *deltas_250us)
+{
+    size_t pos = 0;
+    buf[pos++] = 0x8Fu; /* V=2, P=0, FMT=15 */
+    buf[pos++] = 205u;  /* PT=RTPFB */
+    pos += 2;           /* length filled at end */
+    wr_be32(buf + pos, 0x11111111u); pos += 4;
+    wr_be32(buf + pos, 0x22222222u); pos += 4;
+    wr_be16(buf + pos, base_seq);    pos += 2;
+    wr_be16(buf + pos, count);       pos += 2;
+    buf[pos++] = (uint8_t)((ref_time_64ms >> 16) & 0xFFu);
+    buf[pos++] = (uint8_t)((ref_time_64ms >> 8) & 0xFFu);
+    buf[pos++] = (uint8_t)(ref_time_64ms & 0xFFu);
+    buf[pos++] = fb_cnt;
+
+    /* Run-length chunk: bit15=0, sym=1 (small delta), run=count */
+    uint16_t chunk = (uint16_t)((1u << 13) | (count & 0x1FFFu));
+    wr_be16(buf + pos, chunk); pos += 2;
+
+    for (uint16_t i = 0; i < count; i++) {
+        buf[pos++] = deltas_250us[i];
+    }
+    while ((pos & 3u) != 0u) {
+        buf[pos++] = 0u;
+    }
+    wr_be16(buf + 2, (uint16_t)((pos / 4u) - 1u));
+    return pos;
+}
+
+static void test_twcc_malformed_and_truncated(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+    uint32_t out_bps = 0;
+
+    CHECK(tailrtc_bwe_on_twcc_feedback(NULL, NULL, 0, 1000, &out_bps) < 0);
+    uint8_t short_pkt[16] = {0x8F, 205, 0, 3};
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, short_pkt, sizeof(short_pkt), 1000, &out_bps) < 0);
+
+    /* Wrong FMT */
+    uint8_t wrong_fmt[24];
+    memset(wrong_fmt, 0, sizeof(wrong_fmt));
+    wrong_fmt[0] = 0x81u;
+    wrong_fmt[1] = 205u;
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, wrong_fmt, sizeof(wrong_fmt), 1000, &out_bps) < 0);
+
+    /* Zero packet status count */
+    uint8_t zero_cnt[24];
+    memset(zero_cnt, 0, sizeof(zero_cnt));
+    zero_cnt[0] = 0x8Fu;
+    zero_cnt[1] = 205u;
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, zero_cnt, sizeof(zero_cnt), 1000, &out_bps) < 0);
+
+    /* Truncated deltas (chunk says 10 small deltas, only 2 bytes follow) */
+    uint8_t trunc_delta[24];
+    memset(trunc_delta, 0, sizeof(trunc_delta));
+    trunc_delta[0] = 0x8Fu;
+    trunc_delta[1] = 205u;
+    wr_be16(trunc_delta + 14, 10u);
+    wr_be16(trunc_delta + 20, (uint16_t)((1u << 13) | 10u));
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, trunc_delta, sizeof(trunc_delta), 1000, &out_bps) < 0);
+
+    /* Invalid padding byte > payload length */
+    uint8_t bad_pad[24];
+    memset(bad_pad, 0, sizeof(bad_pad));
+    bad_pad[0] = 0xAFu; /* V=2, P=1, FMT=15 */
+    bad_pad[1] = 205u;
+    wr_be16(bad_pad + 14, 1u);
+    bad_pad[23] = 200u; /* invalid pad len */
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, bad_pad, sizeof(bad_pad), 1000, &out_bps) < 0);
+}
+
+static void test_trendline_overuse_and_recovery(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 20000000u);
+    uint32_t start_bps = bwe.target_bps;
+    CHECK(start_bps >= 3000000u);
+
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t recv_us = 1020000LL;
+    uint8_t fb_cnt = 0;
+
+    /* Phase 1: Clean 10 Mbps delivery (no queuing delay) -> bitrate should ramp UP */
+    for (int round = 0; round < 20; round++) {
+        uint8_t deltas[10];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+
+        for (int i = 0; i < 10; i++) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+            send_us += 1000LL; /* 1 ms spacing -> ~9.6 Mbps */
+            recv_us += 1000LL; /* 0 ms delay growth */
+        }
+        send_us += 20000LL; /* next burst 20 ms later */
+        recv_us += 20000LL;
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 10, ref_64ms, fb_cnt++, deltas);
+        uint32_t new_bps = 0;
+        int rc = tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &new_bps);
+        CHECK(rc >= 0);
+    }
+    uint32_t p1_bps = bwe.target_bps;
+    CHECK(p1_bps > start_bps);
+
+    /* Phase 2: Bottleneck drops to ~1.5 Mbps -> queuing delay grows by +6 ms per burst -> OVERUSE */
+    for (int round = 0; round < 35; round++) {
+        uint8_t deltas[4];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+
+        for (int i = 0; i < 4; i++) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+            send_us += 1000LL;
+            recv_us += 4000LL; /* +3 ms queuing delay per packet */
+        }
+        send_us += 25000LL;
+        recv_us += 25000LL;
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 4, ref_64ms, fb_cnt++, deltas);
+        uint32_t new_bps = 0;
+        int rc = tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &new_bps);
+        CHECK(rc >= 0);
+    }
+    uint32_t p2_bps = bwe.target_bps;
+    CHECK(p2_bps < p1_bps * 0.7);
+    CHECK(p2_bps < 2200000u);
+
+    /* Phase 3: Link recovers (0 ms delay growth) -> bitrate should ramp back UP */
+    for (int round = 0; round < 60; round++) {
+        uint8_t deltas[6];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+
+        for (int i = 0; i < 6; i++) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+            send_us += 1000LL;
+            recv_us += 1000LL;
+        }
+        send_us += 30000LL;
+        recv_us += 30000LL;
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 6, ref_64ms, fb_cnt++, deltas);
+        uint32_t new_bps = 0;
+        int rc = tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &new_bps);
+        CHECK(rc >= 0);
+    }
+    uint32_t p3_bps = bwe.target_bps;
+    CHECK(p3_bps > p2_bps * 1.4);
+}
+
+static void test_twcc_status_vector_and_loss(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 10000000u);
+    uint32_t init_bps = bwe.target_bps;
+
+    /* Send 28 packets, mark 14 lost (50% loss) via 1-bit status vector chunks (0xAAAA pattern) */
+    uint16_t seq = 100u;
+    int64_t t = 5000000LL;
+    for (int i = 0; i < 28; i++) {
+        tailrtc_bwe_on_packet_sent(&bwe, (uint16_t)(seq + i), t + (int64_t)i * 2000LL, 1200u, 0);
+    }
+
+    uint8_t pkt[128];
+    memset(pkt, 0, sizeof(pkt));
+    size_t pos = 0;
+    pkt[pos++] = 0x8Fu;
+    pkt[pos++] = 205u;
+    pos += 2;
+    wr_be32(pkt + pos, 1u); pos += 4;
+    wr_be32(pkt + pos, 2u); pos += 4;
+    wr_be16(pkt + pos, seq); pos += 2;
+    wr_be16(pkt + pos, 28u); pos += 2;
+    pkt[pos++] = 0; pkt[pos++] = 0; pkt[pos++] = 100u; /* ref time */
+    pkt[pos++] = 1u;
+
+    /* Two 1-bit status vector chunks: bit15=1, bit14=0, 14 bits alternating 10101010101010 = 0x2AAA */
+    wr_be16(pkt + pos, 0xAAAAu); pos += 2;
+    wr_be16(pkt + pos, 0xAAAAu); pos += 2;
+
+    /* 14 received packets -> 14 1-byte small deltas */
+    for (int i = 0; i < 14; i++) {
+        pkt[pos++] = 8u; /* 2 ms */
+    }
+    while ((pos & 3u) != 0u) pkt[pos++] = 0u;
+    wr_be16(pkt + 2, (uint16_t)((pos / 4u) - 1u));
+
+    uint32_t new_bps = 0;
+    int rc = tailrtc_bwe_on_twcc_feedback(&bwe, pkt, pos, t + 100000LL, &new_bps);
+    CHECK(rc >= 0);
+    CHECK(bwe.target_bps < init_bps);
+}
+
+static size_t build_twcc_header(uint8_t *buf,
+                                uint16_t base_seq,
+                                uint16_t count,
+                                uint32_t ref_time_64ms,
+                                uint8_t fb_cnt)
+{
+    size_t pos = 0;
+    buf[pos++] = 0x8Fu; /* V=2, P=0, FMT=15 */
+    buf[pos++] = 205u;  /* PT=RTPFB */
+    pos += 2;           /* length filled at end */
+    wr_be32(buf + pos, 0x11111111u); pos += 4;
+    wr_be32(buf + pos, 0x22222222u); pos += 4;
+    wr_be16(buf + pos, base_seq);    pos += 2;
+    wr_be16(buf + pos, count);       pos += 2;
+    buf[pos++] = (uint8_t)((ref_time_64ms >> 16) & 0xFFu);
+    buf[pos++] = (uint8_t)((ref_time_64ms >> 8) & 0xFFu);
+    buf[pos++] = (uint8_t)(ref_time_64ms & 0xFFu);
+    buf[pos++] = fb_cnt;
+    return pos;
+}
+
+static size_t finalize_twcc(uint8_t *buf, size_t pos)
+{
+    while ((pos & 3u) != 0u) {
+        buf[pos++] = 0u;
+    }
+    wr_be16(buf + 2, (uint16_t)((pos / 4u) - 1u));
+    return pos;
+}
+
+static void test_twcc_2bit_vector_signed_deltas_sym3_and_late_arrival(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+
+    /* Send 7 packets */
+    int64_t t = 2000000LL;
+    for (uint16_t i = 0; i < 7u; i++) {
+        tailrtc_bwe_on_packet_sent(&bwe, (uint16_t)(50u + i), t + (int64_t)i * 6000LL, 1200u, 0);
+    }
+
+    /* 2-bit status vector chunk (bit15=1, bit14=1): 7 symbols:
+     *   pkt 0: sym=1 (small delta: +4 = +1 ms)
+     *   pkt 1: sym=2 (2-byte positive delta: +400 = +100 ms)
+     *   pkt 2: sym=2 (2-byte negative delta: -40 = -10 ms)
+     *   pkt 3: sym=3 (received, no delta)
+     *   pkt 4: sym=0 (not received -> will arrive late in feedback #2)
+     *   pkt 5: sym=1 (small delta: +8 = +2 ms)
+     *   pkt 6: sym=3 (received, no delta)
+     */
+    uint16_t chunk2 = (uint16_t)(0xC000u |
+                                 (1u << 12) |
+                                 (2u << 10) |
+                                 (2u << 8)  |
+                                 (3u << 6)  |
+                                 (0u << 4)  |
+                                 (1u << 2)  |
+                                 (3u << 0));
+
+    uint8_t pkt[128];
+    memset(pkt, 0, sizeof(pkt));
+    size_t pos = build_twcc_header(pkt, 50u, 7u, 100u, 1u);
+    wr_be16(pkt + pos, chunk2); pos += 2;
+    pkt[pos++] = 4u;                            /* pkt 0: +1 ms */
+    wr_be16(pkt + pos, (uint16_t)400); pos += 2; /* pkt 1: +100 ms */
+    wr_be16(pkt + pos, (uint16_t)(int16_t)(-40)); pos += 2; /* pkt 2: -10 ms */
+    /* pkt 3: sym=3 (0 bytes) */
+    /* pkt 4: sym=0 (0 bytes) */
+    pkt[pos++] = 8u;                            /* pkt 5: +2 ms */
+    /* pkt 6: sym=3 (0 bytes) */
+    pos = finalize_twcc(pkt, pos);
+
+    uint32_t out_bps = 0;
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, pos, t + 100000LL, &out_bps) >= 0);
+
+    /* sym=1,2,3 must all be reported=2 (received); sym=0 must be reported=1 (lost) */
+    CHECK(bwe.sent_ring[50u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.sent_ring[51u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.sent_ring[52u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.sent_ring[53u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.sent_ring[54u & TAILRTC_BWE_PKT_MASK].reported == 1u);
+    CHECK(bwe.sent_ring[55u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.sent_ring[56u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+
+    /* sym=3 must NOT be counted as lost: 6 received, 1 lost */
+    CHECK(bwe.loss_win_recv == 6u);
+    CHECK(bwe.loss_win_lost == 1u);
+    CHECK(bwe.ack_count == 1u);
+    CHECK(bwe.ack_ring[0].bytes == 6u * 1200u);
+
+    /* Feedback #2: late arrival of seq 54 (previously st=0, now st=1) */
+    uint8_t pkt2[64];
+    memset(pkt2, 0, sizeof(pkt2));
+    uint8_t d1[1] = {12u};
+    size_t pos2 = build_twcc_rl_small(pkt2, 54u, 1u, 101u, 2u, d1);
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt2, pos2, t + 164000LL, &out_bps) >= 0);
+
+    /* Late arrival must transition reported 1 -> 2, update acked bytes and loss_win_recv */
+    CHECK(bwe.sent_ring[54u & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    CHECK(bwe.loss_win_recv == 7u);
+    CHECK(bwe.ack_count == 2u);
+    CHECK(bwe.ack_ring[1].bytes == 1200u);
+}
+
+static void test_twcc_wraparound_and_atomic_rejection(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+
+    /* 16-bit base_seq wraparound: 0xFFF8 -> 0x0007 (16 packets) + 24-bit ref_time 0xFFFFFE -> 0x000002 */
+    int64_t t = 3000000LL;
+    uint8_t deltas[16];
+    for (uint16_t i = 0; i < 16u; i++) {
+        uint16_t seq = (uint16_t)(0xFFF8u + i);
+        tailrtc_bwe_on_packet_sent(&bwe, seq, t + (int64_t)i * 2000LL, 1000u, 0);
+        deltas[i] = 8u; /* 2 ms */
+    }
+
+    uint8_t pkt1[128];
+    memset(pkt1, 0, sizeof(pkt1));
+    size_t len1 = build_twcc_rl_small(pkt1, 0xFFF8u, 8u, 0xFFFFFEu, 1u, deltas);
+    uint32_t out_bps = 0;
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt1, len1, t + 50000LL, &out_bps) >= 0);
+    CHECK(bwe.has_ref_time == 1);
+    CHECK(bwe.last_ref_time_24 == 0xFFFFFE);
+    CHECK(bwe.ref_time_base_us == 0);
+
+    uint8_t pkt2[128];
+    memset(pkt2, 0, sizeof(pkt2));
+    size_t len2 = build_twcc_rl_small(pkt2, 0x0000u, 8u, 0x000002u, 2u, deltas + 8);
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt2, len2, t + 306000LL, &out_bps) >= 0);
+    CHECK(bwe.last_ref_time_24 == 0x000002);
+    /* (0x000002 - 0xFFFFFE) & 0xFFFFFF = +4 units * 64000 us = +256000 us */
+    CHECK(bwe.ref_time_base_us == 256000LL);
+
+    for (uint16_t i = 0; i < 16u; i++) {
+        uint16_t seq = (uint16_t)(0xFFF8u + i);
+        CHECK(bwe.sent_ring[seq & TAILRTC_BWE_PKT_MASK].reported == 2u);
+    }
+
+    /* Snapshot entire BWE state and verify ZERO mutation on malformed/truncated packets */
+    tailrtc_bwe_t snapshot = bwe;
+
+    /* Case A: RL chunk with run == 0 and a different ref_time (0x123456) */
+    uint8_t bad_rl[24];
+    memset(bad_rl, 0, sizeof(bad_rl));
+    size_t pos = build_twcc_header(bad_rl, 0x0008u, 4u, 0x123456u, 3u);
+    wr_be16(bad_rl + pos, (uint16_t)(1u << 13)); /* sym=1, run=0 */
+    pos += 2;
+    pos = finalize_twcc(bad_rl, pos);
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, bad_rl, pos, t + 400000LL, &out_bps) < 0);
+    CHECK(memcmp(&bwe, &snapshot, sizeof(bwe)) == 0);
+
+    /* Case B: Truncated 2-byte delta (2-bit vector has sym=2 needing 2 bytes, only 1 byte left) */
+    uint8_t trunc_2b[23];
+    memset(trunc_2b, 0, sizeof(trunc_2b));
+    pos = build_twcc_header(trunc_2b, 0x0008u, 1u, 0x222222u, 4u);
+    wr_be16(trunc_2b + pos, (uint16_t)(0xC000u | (2u << 12)));
+    pos += 2;
+    trunc_2b[pos++] = 0x00u; /* only 1 byte of 2-byte delta */
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, trunc_2b, pos, t + 450000LL, &out_bps) < 0);
+    CHECK(memcmp(&bwe, &snapshot, sizeof(bwe)) == 0);
+
+    /* Case C: Truncated 1-byte deltas with valid first few packets in sent_ring */
+    tailrtc_bwe_on_packet_sent(&bwe, 0x0010u, t + 500000LL, 1200u, 0);
+    tailrtc_bwe_on_packet_sent(&bwe, 0x0011u, t + 502000LL, 1200u, 0);
+    snapshot = bwe;
+    uint8_t trunc_1b[24];
+    memset(trunc_1b, 0, sizeof(trunc_1b));
+    pos = build_twcc_header(trunc_1b, 0x0010u, 10u, 0x333333u, 5u);
+    wr_be16(trunc_1b + pos, (uint16_t)((1u << 13) | 10u)); /* 10 small deltas needed */
+    pos += 2;
+    trunc_1b[pos++] = 4u;
+    trunc_1b[pos++] = 4u; /* only 2 bytes present */
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, trunc_1b, pos, t + 520000LL, &out_bps) < 0);
+    CHECK(memcmp(&bwe, &snapshot, sizeof(bwe)) == 0);
+}
+
+static void test_acked_bitrate_250ms_intervals(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+
+    /* Steady 2.0 Mbps traffic: 50 packets x 1250 B = 62,500 B per 250 ms feedback interval.
+     * Each feedback arrives every 250 ms -> must measure ~2.0 Mbps (within +/-15%), NOT 4.0 Mbps. */
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t recv_us = 1010000LL;
+    uint8_t fb_cnt = 0;
+
+    for (int round = 0; round < 8; round++) {
+        uint8_t deltas[50];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+
+        for (int i = 0; i < 50; i++) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1250u, 0);
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+            send_us += 5000LL; /* 50 * 5 ms = 250 ms per report */
+            recv_us += 5000LL;
+        }
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 50u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+
+    CHECK(bwe.acked_bps >= 1700000.0 && bwe.acked_bps <= 2300000.0);
+}
+
+int main(void)
+{
+    test_twcc_malformed_and_truncated();
+    test_trendline_overuse_and_recovery();
+    test_twcc_status_vector_and_loss();
+    test_twcc_2bit_vector_signed_deltas_sym3_and_late_arrival();
+    test_twcc_wraparound_and_atomic_rejection();
+    test_acked_bitrate_250ms_intervals();
+    printf("test_bwe: PASS\n");
+    return 0;
+}

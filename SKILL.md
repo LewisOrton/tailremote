@@ -1,0 +1,43 @@
+---
+name: tailremote
+description: Autonomously install, configure networking, start, inspect, and troubleshoot TailRemote remote desktop host via CLI.
+---
+
+# TailRemote Agent Skill
+
+TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (0.45 MB macOS / 0.57 MB Windows), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+) and Windows (x64, 10/11). Official releases are code-signed (Apple Developer ID / Windows Authenticode OV) and ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).
+
+## Principles
+- **Reply in the user's language.** Fail fast on unsupported OS/arch (Linux in development: `https://github.com/LewisOrton/tailremote`).
+- **Be fully agentic**: Install, configure, verify, and troubleshoot autonomously. Ask the user only for account login, OS permission/UAC prompts, or network choice.
+- **ELI5 when needed**: Explain in one sentence that TailRemote has no relay server, so remote access outside Wi-Fi uses a free private "virtual LAN cable".
+
+## 1. Network Choice
+- Reuse any active VPN/mesh (Tailscale -> Tailscale mode; others -> Direct Network).
+- Otherwise, **ask the user to choose** before finishing setup:
+  1. **Local LAN / Intranet only**: No VPN - use Direct Network on the same Wi-Fi/intranet.
+  2. **Remote access via Tailscale**: Free personal tier with automatic HTTPS.
+- Set up the host yourself and remind the user to join their viewing device to the same network.
+
+## 2. Install & Configure
+- Download `TailRemote-arm64.dmg` or `TailRemote-windows-x64-setup.exe` (and optional `.sha256` / `SHA256SUMS.txt`) from `https://github.com/LewisOrton/tailremote/releases/latest/download/` (fallback: `https://dl.tailremote.com/releases/latest/` or `https://tailremote.com/download`). Build from source only if asked.
+- Install to a standard path and add `tailremote` to `PATH` (macOS: symlink `TailRemote.app/Contents/MacOS/TailRemote`; Windows: installer supports `/VERYSILENT`, may trigger UAC, adds `tailremote` to `PATH`, and automatically creates the Windows Firewall allow rule for `TailRemote.exe`, so no separate port 7444 rule is needed).
+- Discover commands via `tailremote --help`, always pass `--json` for parsing, and never hand-edit `settings.json`.
+- Start host, enable `direct` mode if not using Tailscale, add a HiDPI virtual display on headless macOS if `displays` is empty, and verify `tailremote status --json`.
+
+## 3. Handoff (Never Stop at "Installed")
+- **Open the desktop window** (`open -a TailRemote` on macOS; `TailRemote.exe` on Windows) so the user sees the QR code, status, and built-in `Grant` / `Open Console` buttons (prefer these over manual System Settings walkthroughs).
+- Share the ready URL/QR and explain the viewer's network requirement:
+  - **Local LAN / Direct**: Same Wi-Fi/intranet (won't load over cellular); no app needed.
+  - **Tailscale**: Install **Tailscale** (same account), then open URL/QR in any browser; no TailRemote app needed.
+  - **Other VPN / mesh**: Join the same VPN/virtual LAN, then open URL in a browser.
+- Mention launch-at-login is automatic, and **Remote Unlock** is optional in the app window for Lock Screen / UAC control.
+
+## 4. Troubleshooting (Lag / Relay / Direct)
+- **Tailscale**: Lag, relay dot (`━━━ • ━━━`), or **Advanced & Diagnostics -> Connection** = `DERP (<region>)` means relayed traffic. Run `tailremote status --json` (`networkPath`, `hints`), `tailscale status`, and `tailscale netcheck` (`direct` vs `relay:`, IPv6, `MappingVariesByDestIP`).
+- **Other VPN / Mesh (WireGuard, EasyTier, NetBird, ZeroTier, etc.)**: Run `tailremote status --json` (`direct.addresses`, `direct.listening`, `direct.port`), ensure host firewall allows Direct TCP + WebRTC UDP, and run the VPN's CLI (`wg show`, `easytier-cli peer`, `netbird status -d`, `zerotier-cli peers`) to check relay/handshake state.
+- Fix in order (do local fixes before asking the user to open router UI):
+  1. **Proxy bypass**: Detect proxies/TUN (Clash, Surge, Shadowrocket, Quantumult X, etc.); bypass the Tailscale/VPN app first and route its subnet + UDP port `DIRECT` (Tailscale: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, UDP 41641, may float).
+  2. **IPv6**: Check `tailscale netcheck` / OS interface IPv6; enable locally if off. If no LAN IPv6 prefix, detect default gateway, open router admin, and help enable IPv6 to bypass double NAT/CGNAT.
+  3. **Router UPnP / NAT-PMP**: Check `UPnP` / `PMP` / `PCP` and `MappingVariesByDestIP`. If still Hard NAT without IPv6, share router gateway URL + host LAN IP (for `UDP 41641` or VPN listen port), open router admin, and help enable UPnP / NAT-PMP.
+- Re-run `tailremote status --json` and the VPN CLI (`tailscale status` / `wg show` / etc.) to confirm direct P2P.

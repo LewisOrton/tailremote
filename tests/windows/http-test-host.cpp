@@ -1,0 +1,18 @@
+#include "Host.h"
+#include <roapi.h>
+#include <iostream>
+#include <thread>
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 3) return 2;
+    RoInitialize(RO_INIT_MULTITHREADED);
+    std::atomic_bool quitting = false;
+    tv::HostTestOptions options;
+    options.webDirOverride = argv[1];
+    options.transferDirectory = argv[2];
+    options.listening = [](int port) { std::cout << port << std::endl; };
+    std::thread input([&] { std::string line; std::getline(std::cin, line); quitting = true; });
+    try { tv::serve(true, quitting, nullptr, nullptr, &options); }
+    catch (const std::exception& e) { std::cerr << e.what() << std::endl; std::exit(1); }
+    input.join();
+    RoUninitialize();
+}

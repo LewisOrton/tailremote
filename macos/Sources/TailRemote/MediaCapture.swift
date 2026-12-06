@@ -1,0 +1,285 @@
+import CoreMedia
+import ScreenCaptureKit
+import VideoToolbox
+
+struct MediaError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+// H.264 counts 16x16 macroblocks; HEVC counts luma samples.
+struct CaptureLimits {
+    let blockSize: Int
+    let maxBlocksPerFrame: Int
+    let maxBlocksPerSecond: Int
+
+    static let hevcLevels: [Int: CaptureLimits] = [
+        90: .init(blockSize: 1, maxBlocksPerFrame: 552960, maxBlocksPerSecond: 16588800),
+        93: .init(blockSize: 1, maxBlocksPerFrame: 983040, maxBlocksPerSecond: 33177600),
+        120: .init(blockSize: 1, maxBlocksPerFrame: 2228224, maxBlocksPerSecond: 66846720),
+        123: .init(blockSize: 1, maxBlocksPerFrame: 2228224, maxBlocksPerSecond: 133693440),
+        150: .init(blockSize: 1, maxBlocksPerFrame: 8912896, maxBlocksPerSecond: 267386880),
+        153: .init(blockSize: 1, maxBlocksPerFrame: 8912896, maxBlocksPerSecond: 534773760),
+        156: .init(blockSize: 1, maxBlocksPerFrame: 8912896, maxBlocksPerSecond: 1069547520)
+    ]
+}
+
+// Maximum macroblocks per picture and per second from H.264 Table A-1.
+struct H264HighLevel {
+    let profile: CFString
+    let maxBlocks: Int
+    let maxBlocksPerSecond: Int
+    var captureLimits: CaptureLimits {
+        CaptureLimits(blockSize: 16, maxBlocksPerFrame: maxBlocks, maxBlocksPerSecond: maxBlocksPerSecond)
+    }
+    private init(_ profile: CFString, _ frame: Int, _ second: Int) {
+        self.profile = profile
+        maxBlocks = frame
+        maxBlocksPerSecond = second
+    }
+    static let formats = [
+        "64001e": H264HighLevel(kVTProfileLevel_H264_High_3_0, 1620, 40500),
+        "64001f": H264HighLevel(kVTProfileLevel_H264_High_3_1, 3600, 108000),
+        "640020": H264HighLevel(kVTProfileLevel_H264_High_3_2, 5120, 216000),
+        "640028": H264HighLevel(kVTProfileLevel_H264_High_4_0, 8192, 245760),
+        "640029": H264HighLevel(kVTProfileLevel_H264_High_4_1, 8192, 245760),
+        "64002a": H264HighLevel(kVTProfileLevel_H264_High_4_2, 8704, 522240),
+        "640032": H264HighLevel(kVTProfileLevel_H264_High_5_0, 22080, 589824),
+        "640033": H264HighLevel(kVTProfileLevel_H264_High_5_1, 36864, 983040),
+        "640034": H264HighLevel(kVTProfileLevel_H264_High_5_2, 36864, 2073600)
+    ]
+}
+
+final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    private let transport: any MediaTransportSession
+    private let queue = DispatchQueue(label: "TailRemote.capture", qos: .userInteractive)
+    private(set) var stream: SCStream?
+    private var config: SCStreamConfiguration?
+    private var nativePixelSize = (width: 2, height: 2)
+    private var fps = 60
+    private var limits: CaptureLimits!
+    private(set) var displayID: CGDirectDisplayID = 0
+    #if !TAILREMOTE_RELEASE_APP
+    var trace: FrameTrace?
+    #endif
+    var didStop: (() -> Void)?
+
+    // Only the capture queue touches these. WebRTC may discard a native frame
+    // while its sender starts, and a stationary display then emits only idle ticks.
+    private var awaitingFirstPicture = true
+    private var forceNextKeyframe = false
+    private var firstPictureBuffer: CVPixelBuffer?
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var lastSubmissionNs: Int64 = 0
+
+    func viewerHasPicture() {
+        queue.async {
+            self.awaitingFirstPicture = false
+            self.firstPictureBuffer = nil
+        }
+    }
+
+    func requestKeyframe() {
+        queue.async {
+            guard let image = self.lastPixelBuffer else { return }
+            let hostNow = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
+            let stampNs = max(self.lastSubmissionNs + 1_000_000, hostNow)
+            self.lastSubmissionNs = stampNs
+            self.transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: true)
+        }
+    }
+
+    init(transport: any MediaTransportSession) {
+        self.transport = transport
+    }
+
+    func prepare(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits, showCursor: Bool = false) async throws {
+        self.fps = fps
+        self.limits = limits
+        self.displayID = displayID
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+            throw MediaError("The selected display is no longer available.")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: displayID)
+        let config = SCStreamConfiguration()
+        nativePixelSize = (pixelWidth, pixelHeight)
+        applyFittedSize(to: config)
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        // Capture in sRGB with BT.709 matrix so WebRTC/Chrome decodes 1:1 without gamut shift.
+        config.colorSpaceName = CGColorSpace.sRGB
+        config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        config.queueDepth = 3
+        config.showsCursor = showCursor
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        self.config = config
+        self.stream = stream
+    }
+
+    static func fittedPixelSize(width: Int, height: Int, fps: Int, limits: CaptureLimits) -> (Int, Int) {
+        let width = max(2, width / 2 * 2), height = max(2, height / 2 * 2)
+        let budget = min(limits.maxBlocksPerFrame, limits.maxBlocksPerSecond / fps)
+        func fits(_ w: Int, _ h: Int) -> Bool {
+            ((w + limits.blockSize - 1) / limits.blockSize) *
+                ((h + limits.blockSize - 1) / limits.blockSize) <= budget
+        }
+        if fits(width, height) { return (width, height) }
+        // Search a proportional scale and round each output dimension to even pixels.
+        var low = 0.0, high = 1.0
+        for _ in 0..<50 {
+            let scale = (low + high) / 2
+            let w = max(2, Int(Double(width) * scale) / 2 * 2)
+            let h = max(2, Int(Double(height) * scale) / 2 * 2)
+            if fits(w, h) { low = scale } else { high = scale }
+        }
+        let w = max(2, Int(Double(width) * low) / 2 * 2)
+        let h = max(2, Int(Double(height) * low) / 2 * 2)
+        // Use the exact source aspect ratio when it fits in the even pixel grid.
+        var a = width, b = height
+        while b != 0 { (a, b) = (b, a % b) }
+        let unitWidth = width / a * 2, unitHeight = height / a * 2
+        let units = min(w / unitWidth, h / unitHeight)
+        if units > 0 { return (unitWidth * units, unitHeight * units) }
+        return (w, h)
+    }
+
+    private func applyFittedSize(to config: SCStreamConfiguration) {
+        let (width, height) = Self.fittedPixelSize(width: nativePixelSize.width, height: nativePixelSize.height,
+                                                  fps: fps, limits: limits)
+        config.width = width
+        config.height = height
+    }
+
+    private static func pixelSize(for display: SCDisplay, filter: SCContentFilter, displayID: CGDirectDisplayID) -> (Int, Int) {
+        let width: CGFloat
+        let height: CGFloat
+        if #available(macOS 14.0, *) {
+            width = filter.contentRect.width * CGFloat(filter.pointPixelScale)
+            height = filter.contentRect.height * CGFloat(filter.pointPixelScale)
+        } else if let mode = CGDisplayCopyDisplayMode(displayID) {
+            width = CGFloat(mode.pixelWidth)
+            height = CGFloat(mode.pixelHeight)
+        } else {
+            width = CGFloat(display.width)
+            height = CGFloat(display.height)
+        }
+        return (max(2, Int(width.rounded()) / 2 * 2), max(2, Int(height.rounded()) / 2 * 2))
+    }
+
+    func refreshGeometry() async throws {
+        guard let stream, let config, displayID != 0 else { return }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: displayID)
+        nativePixelSize = (pixelWidth, pixelHeight)
+        applyFittedSize(to: config)
+        try await stream.updateContentFilter(filter)
+        try await stream.updateConfiguration(config)
+    }
+
+    func switchDisplay(to newDisplayID: CGDirectDisplayID, fps: Int? = nil, showCursor: Bool? = nil) async throws {
+        guard let stream, let config else { throw MediaError("Capture stream is not active.") }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let display = content.displays.first(where: { $0.displayID == newDisplayID }) else {
+            throw MediaError("Display not found.")
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: newDisplayID)
+        let prevDisplayID = self.displayID
+        let prevNativeSize = self.nativePixelSize
+        let prevFps = self.fps
+        let prevShowsCursor = config.showsCursor
+        self.displayID = newDisplayID
+        self.nativePixelSize = (pixelWidth, pixelHeight)
+        if let fps {
+            self.fps = fps
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        }
+        if let showCursor {
+            config.showsCursor = showCursor
+        }
+        applyFittedSize(to: config)
+        var configUpdated = false
+        do {
+            try await stream.updateConfiguration(config)
+            configUpdated = true
+            queue.sync {
+                self.firstPictureBuffer = nil
+                self.lastPixelBuffer = nil
+                self.forceNextKeyframe = true
+            }
+            try await stream.updateContentFilter(filter)
+        } catch {
+            self.displayID = prevDisplayID
+            self.nativePixelSize = prevNativeSize
+            self.fps = prevFps
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(prevFps))
+            config.showsCursor = prevShowsCursor
+            applyFittedSize(to: config)
+            if configUpdated {
+                try? await stream.updateConfiguration(config)
+            }
+            throw error
+        }
+    }
+
+    func update(fps: Int? = nil, showCursor: Bool? = nil) async throws {
+        guard let stream, let config else { return }
+        if let fps {
+            self.fps = fps
+            applyFittedSize(to: config)
+            config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        }
+        if let showCursor {
+            config.showsCursor = showCursor
+        }
+        try await stream.updateConfiguration(config)
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sample.isValid,
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]], let status = attachments.first?[.status] as? Int else { return }
+        let stamp = CMTimeConvertScale(sample.presentationTimeStamp, timescale: 1_000_000_000, method: .default)
+        #if !TAILREMOTE_RELEASE_APP
+        let entered = trace == nil ? 0 : FrameTrace.nowMs
+        let displayed = trace.flatMap { _ in attachments.first?[.displayTime] as? UInt64 }
+            .map { CMClockMakeHostTimeFromSystemUnits($0).seconds * 1000 } ?? 0
+        #endif
+        let image: CVPixelBuffer?
+        switch SCFrameStatus(rawValue: status) {
+        case .complete, .started:
+            image = sample.imageBuffer
+            if let image { lastPixelBuffer = image }
+            if awaitingFirstPicture { firstPictureBuffer = image }
+        case .idle:
+            image = stamp.value - lastSubmissionNs >= 250_000_000 ? firstPictureBuffer : nil
+        default:
+            firstPictureBuffer = nil
+            lastPixelBuffer = nil
+            image = nil
+        }
+        guard let image else {
+            #if !TAILREMOTE_RELEASE_APP
+            trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),0,\(status),\(displayed)")
+            #endif
+            return
+        }
+        lastSubmissionNs = stamp.value
+        let keyframe = forceNextKeyframe
+        forceNextKeyframe = false
+        transport.pushVideoFrame(image, timestampNs: stamp.value, forceKeyFrame: keyframe)
+        #if !TAILREMOTE_RELEASE_APP
+        trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),\(FrameTrace.nowMs),\(status),\(displayed)")
+        #endif
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        NSLog("Screen capture stopped: %@", error.localizedDescription)
+        didStop?()
+    }
+}

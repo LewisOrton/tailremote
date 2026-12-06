@@ -1,0 +1,132 @@
+#include "Loopback.h"
+#include "Desktop.h"
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <opus/tail_opus_celt.h>
+#include <cstdio>
+#include <stdexcept>
+#include <vector>
+
+namespace tv {
+bool Loopback::start(PacketCallback onPacket) {
+    if (running_.load(std::memory_order_relaxed)) return true;
+    HANDLE readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!readyEvent) return false;
+    struct EventGuard {
+        HANDLE h;
+        ~EventGuard() { if (h) CloseHandle(h); }
+    } eventGuard{readyEvent};
+    bool readyOk = false;
+    thread_ = std::jthread([this, onPacket = std::move(onPacket), readyEvent, &readyOk](std::stop_token stop) mutable {
+        auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool signaled = false;
+        auto signalReady = [&](bool ok) {
+            if (!signaled) {
+                readyOk = ok;
+                signaled = true;
+                SetEvent(readyEvent);
+            }
+        };
+        TailOpusEnc* encoder = nullptr;
+        try {
+            encoder = tail_opus_enc_create(48000, 2, 64000);
+            if (!encoder) {
+                throw std::runtime_error("Opus CELT encoder initialization failed");
+            }
+
+            ComPtr<IMMDeviceEnumerator> endpoints;
+            check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&endpoints)), "Audio endpoints");
+            ComPtr<IMMDevice> speaker;
+            check(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker");
+            ComPtr<IAudioClient> audio;
+            check(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback");
+            WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
+            check(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                200000, 0, &fmt, nullptr), "Initialize system audio");
+            ComPtr<IAudioCaptureClient> capture;
+            check(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service");
+            check(audio->Start(), "Start system audio");
+            running_.store(true, std::memory_order_release);
+            signalReady(true);
+
+            constexpr size_t kFrameSamples = 960; // 20 ms at 48 kHz
+            constexpr size_t kFrameInts = kFrameSamples * 2; // stereo
+            std::vector<int16_t> pending;
+            pending.reserve(kFrameInts * 4);
+            uint8_t opusBuf[480];
+            LARGE_INTEGER qpcFreq{};
+            QueryPerformanceFrequency(&qpcFreq);
+            const uint64_t freq = (qpcFreq.QuadPart > 0) ? static_cast<uint64_t>(qpcFreq.QuadPart) : 10000000ULL;
+            auto wallRtpTs48k = [freq]() -> uint32_t {
+                LARGE_INTEGER now{};
+                QueryPerformanceCounter(&now);
+                const uint64_t c = static_cast<uint64_t>(now.QuadPart);
+                return static_cast<uint32_t>((c / freq) * 48000ULL + ((c % freq) * 48000ULL) / freq);
+            };
+            bool hasTs = false;
+            uint32_t rtpTs48k = 0;
+
+            while (!stop.stop_requested()) {
+                UINT32 size = 0;
+                check(capture->GetNextPacketSize(&size), "Read audio endpoint");
+                if (!size) { Sleep(3); continue; }
+                BYTE* data = nullptr;
+                DWORD flags = 0;
+                check(capture->GetBuffer(&data, &size, &flags, nullptr, nullptr), "Read system audio");
+                const size_t samples = size_t(size) * 2;
+                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                    pending.insert(pending.end(), samples, 0);
+                } else {
+                    pending.insert(pending.end(), reinterpret_cast<const int16_t*>(data),
+                                   reinterpret_cast<const int16_t*>(data) + samples);
+                }
+                capture->ReleaseBuffer(size);
+
+                size_t used = 0;
+                while (pending.size() - used >= kFrameInts) {
+                    const uint32_t wallTs = wallRtpTs48k();
+                    if (!hasTs) {
+                        rtpTs48k = wallTs;
+                        hasTs = true;
+                    } else {
+                        const int32_t drift = static_cast<int32_t>(wallTs - rtpTs48k);
+                        /* Re-sync forward on capture gaps (> 200 ms) while keeping steady 960-tick steps normally */
+                        if (drift > 9600) rtpTs48k = wallTs;
+                    }
+                    int encoded = tail_opus_enc_encode_i16(encoder, pending.data() + used, int(kFrameSamples),
+                                                           opusBuf, int(sizeof(opusBuf)));
+                    if (encoded > 0 && onPacket) {
+                        onPacket(opusBuf, static_cast<size_t>(encoded), rtpTs48k);
+                    }
+                    rtpTs48k += static_cast<uint32_t>(kFrameSamples);
+                    used += kFrameInts;
+                }
+                if (used > 0) {
+                    pending.erase(pending.begin(), pending.begin() + used);
+                }
+            }
+            audio->Stop();
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "WASAPI: %s\n", e.what());
+            signalReady(false);
+        } catch (...) {
+            signalReady(false);
+        }
+        signalReady(false);
+        if (encoder) tail_opus_enc_destroy(encoder);
+        running_.store(false, std::memory_order_release);
+        if (SUCCEEDED(init)) CoUninitialize();
+    });
+    WaitForSingleObject(readyEvent, INFINITE);
+    return readyOk;
+}
+
+void Loopback::stop() {
+    if (thread_.joinable()) {
+        thread_.request_stop();
+        thread_.join();
+    }
+    running_.store(false, std::memory_order_release);
+}
+} // namespace tv

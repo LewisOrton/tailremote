@@ -1,0 +1,11 @@
+.build/
+.swiftpm/
+macos/.build/
+macos/.swiftpm/
+macos/dist/
+.DS_Store
+__pycache__/
+dist/
+ROADMAP.local.md
+HN_DRAFT.local.md
+tailrtc/.deps/

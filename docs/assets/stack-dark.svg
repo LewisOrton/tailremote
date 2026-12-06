@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 288" width="900" height="288" role="img" aria-label="TailRemote Software Architecture (Dark)">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+      .flow-down { stroke-dasharray: 5 5; animation: flowDown 1.2s linear infinite; }
+      .pulse { animation: pulseGlow 2.6s ease-in-out infinite; }
+      @keyframes flowDown { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+      @keyframes pulseGlow { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.95; } }
+      @media (prefers-reduced-motion: reduce) { .flow-down, .pulse { animation: none; } }
+    </style>
+    <linearGradient id="bgSD" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0d13"/>
+      <stop offset="100%" stop-color="#111622"/>
+    </linearGradient>
+    <linearGradient id="coreStrokeD" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="httpStrokeD" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="rtcFlowD" gradientUnits="userSpaceOnUse" x1="0" y1="132" x2="0" y2="162">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="httpFlowD" gradientUnits="userSpaceOnUse" x1="0" y1="132" x2="0" y2="162">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="900" height="288" rx="16" fill="url(#bgSD)"/>
+  <rect x="0.5" y="0.5" width="899" height="287" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.09"/>
+
+  <!-- Header & Column Labels -->
+  <text x="28" y="27" class="mono" font-size="9.5" font-weight="600" letter-spacing="0.08em" fill="#93c5fd">SOFTWARE ARCHITECTURE</text>
+  <text x="218" y="27" text-anchor="middle" class="mono" font-size="8.6" fill="#71717a">NATIVE UI</text>
+  <text x="380" y="27" text-anchor="middle" class="mono" font-size="8.6" fill="#71717a">CAPTURE &amp; ENCODE</text>
+  <text x="542" y="27" text-anchor="middle" class="mono" font-size="8.6" fill="#71717a">AUDIO &amp; SYSTEM</text>
+  <text x="754" y="27" text-anchor="middle" class="mono" font-size="8.6" font-weight="600" fill="#7dd3fc">TAILHTTP</text>
+
+  <!-- Row 1: macOS -->
+  <rect x="28" y="38" width="592" height="44" rx="10" fill="#171b26" stroke="#ffffff" stroke-opacity="0.11"/>
+  <svg x="39" y="46.5" width="13" height="13" viewBox="0 0 24 24" fill="#f4f4f5">
+    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.8-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.37 2.83M15.96 6.33c.67-.81 1.12-1.94 1-3.08-.96.04-2.13.64-2.82 1.45-.61.7-1.15 1.85-.99 2.97 1.07.08 2.15-.54 2.81-1.34z"/>
+  </svg>
+  <text x="57" y="57.5" class="sans" font-size="11.5" font-weight="650" fill="#f4f4f5">macOS</text>
+  <text x="41" y="72.5" class="mono" font-size="8.2" fill="#86efac">0.45 MB · Swift</text>
+
+  <rect x="148" y="46" width="140" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="218" y="63.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="600" fill="#e4e4e7">AppKit</text>
+
+  <rect x="298" y="46" width="164" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="380" y="63.5" text-anchor="middle" class="sans" font-size="9.6" font-weight="600" fill="#e4e4e7">ScreenCaptureKit · VT</text>
+
+  <rect x="472" y="46" width="138" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="541" y="63.5" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#e4e4e7">AudioToolbox · VDD</text>
+
+  <!-- Row 2: Windows -->
+  <rect x="28" y="90" width="592" height="44" rx="10" fill="#171b26" stroke="#ffffff" stroke-opacity="0.11"/>
+  <svg x="39.5" y="99" width="12" height="12" viewBox="0 0 24 24" fill="#f4f4f5">
+    <path d="M3 5.55 10.35 4.5v7.05H3V5.55zm8.4-1.2L21 3v8.55h-9.6V4.35zM3 12.55h7.35v7.05L3 18.55v-6zm8.4 0H21V21l-9.6-1.35v-7.1z"/>
+  </svg>
+  <text x="57" y="109.5" class="sans" font-size="11.5" font-weight="650" fill="#f4f4f5">Windows</text>
+  <text x="41" y="124.5" class="mono" font-size="8.2" fill="#86efac">0.57 MB · C++</text>
+
+  <rect x="148" y="98" width="140" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="218" y="115.5" text-anchor="middle" class="sans" font-size="10.2" font-weight="600" fill="#e4e4e7">Win32 + Direct2D</text>
+
+  <rect x="298" y="98" width="164" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="380" y="115.5" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#e4e4e7">DXGI · WMF</text>
+
+  <rect x="472" y="98" width="138" height="28" rx="7" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="541" y="115.5" text-anchor="middle" class="sans" font-size="9.8" font-weight="600" fill="#e4e4e7">WASAPI · Opus</text>
+
+  <!-- Right Column: TailHTTP Custom Card (Aligned with macOS & Windows rows) -->
+  <rect x="636" y="38" width="236" height="96" rx="11" fill="#131c2b" stroke="url(#httpStrokeD)" stroke-width="1.3"/>
+  <rect x="650" y="46" width="208" height="28" rx="7" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="754" y="63.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#7dd3fc">Network.framework</text>
+
+  <rect x="650" y="98" width="208" height="28" rx="7" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="754" y="115.5" text-anchor="middle" class="mono" font-size="9.6" font-weight="600" fill="#a5b4fc">Winsock2 · yyjson</text>
+
+  <!-- Animated Connectors -->
+  <path d="M324 134 V159" fill="none" stroke="url(#rtcFlowD)" stroke-width="2" class="flow-down"/>
+  <polygon points="320,157 324,164 328,157" fill="#22c55e"/>
+  <path d="M754 134 V159" fill="none" stroke="url(#httpFlowD)" stroke-width="2" class="flow-down"/>
+  <polygon points="750,157 754,164 758,157" fill="#818cf8"/>
+
+  <!-- Bottom Left: Shared C TailRTC Core -->
+  <rect x="28" y="166" width="592" height="100" rx="13" fill="#131c2b" stroke="url(#coreStrokeD)" stroke-width="1.4"/>
+  <circle cx="46" cy="186" r="4" fill="#22c55e" class="pulse"/>
+  <text x="58" y="190" class="sans" font-size="13" font-weight="650" fill="#f8fafc">TailRTC</text>
+  <text x="114" y="190" class="sans" font-size="10.5" fill="#93c5fd">Shared C WebRTC Engine</text>
+  <rect x="506" y="174" width="100" height="20" rx="10" fill="#22c55e" fill-opacity="0.14" stroke="#22c55e" stroke-opacity="0.4"/>
+  <text x="556" y="187.5" text-anchor="middle" class="mono" font-size="9" font-weight="600" fill="#86efac">194 KB linked</text>
+
+  <!-- 5 C Core Modules -->
+  <rect x="42" y="206" width="108" height="44" rx="8" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="96" y="224" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#f4f4f5">ICE / STUN</text>
+  <text x="96" y="238" text-anchor="middle" class="mono" font-size="8.2" fill="#7dd3fc">Dual-stack IPv6</text>
+
+  <rect x="157" y="206" width="108" height="44" rx="8" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="211" y="224" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#f4f4f5">DTLS / SRTP</text>
+  <text x="211" y="238" text-anchor="middle" class="mono" font-size="8.2" fill="#7dd3fc">Mbed TLS · libsrtp</text>
+
+  <rect x="272" y="206" width="108" height="44" rx="8" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="326" y="224" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#f4f4f5">H.264 / HEVC</text>
+  <text x="326" y="238" text-anchor="middle" class="mono" font-size="8.2" fill="#7dd3fc">NACK · RTX</text>
+
+  <rect x="387" y="206" width="108" height="44" rx="8" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="441" y="224" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#f4f4f5">TWCC / GCC</text>
+  <text x="441" y="238" text-anchor="middle" class="mono" font-size="8.2" fill="#7dd3fc">BWE · Pacer</text>
+
+  <rect x="502" y="206" width="104" height="44" rx="8" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+  <text x="554" y="224" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#f4f4f5">SCTP / DCEP</text>
+  <text x="554" y="238" text-anchor="middle" class="mono" font-size="8.2" fill="#7dd3fc">DataChannel</text>
+
+  <!-- Bottom Right: Embedded Web UI -->
+  <rect x="636" y="166" width="236" height="100" rx="13" fill="#131c2b" stroke="url(#httpStrokeD)" stroke-width="1.3"/>
+  <circle cx="654" cy="186" r="4" fill="#a5b4fc"/>
+  <text x="666" y="190" class="sans" font-size="12.5" font-weight="650" fill="#f4f4f5">Embedded Web UI</text>
+  <text x="858" y="190" text-anchor="end" class="mono" font-size="8.5" fill="#a5b4fc">Zero Install</text>
+
+  <rect x="650" y="204" width="208" height="20" rx="6" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="660" y="217.5" class="sans" font-size="9.2" fill="#d4d4d8">HW WebRTC Decode · 120Hz Cursor</text>
+
+  <rect x="650" y="230" width="208" height="20" rx="6" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="660" y="243.5" class="sans" font-size="9.2" fill="#d4d4d8">Touch Dock · File Drop · 10 Languages</text>
+</svg>

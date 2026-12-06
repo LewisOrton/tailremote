@@ -1,0 +1,132 @@
+#include <windows.h>
+#include <powrprof.h>
+#include <wtsapi32.h>
+#include <filesystem>
+#include "Json.h"
+#include "I18n.h"
+#include "SettingsStore.h"
+#include "Tailnet.h"
+
+namespace tv {
+namespace {
+constexpr auto run = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr auto appUserKey = L"Software\\TailRemote";
+constexpr auto configuredLoginVal = L"ConfiguredLoginItem";
+
+struct UserHive {
+    HKEY key = HKEY_CURRENT_USER;
+    bool owned = false;
+    ~UserHive() { if (owned && key) RegCloseKey(key); }
+};
+
+UserHive openActiveUserHive(REGSAM access) {
+    UserHive out{};
+    DWORD sessionId = WTSGetActiveConsoleSessionId();
+    if (sessionId != 0xFFFFFFFF) {
+        HANDLE tok = nullptr;
+        if (WTSQueryUserToken(sessionId, &tok)) {
+            if (ImpersonateLoggedOnUser(tok)) {
+                HKEY userKey = nullptr;
+                if (RegOpenCurrentUser(access, &userKey) == ERROR_SUCCESS && userKey) {
+                    out.key = userKey;
+                    out.owned = true;
+                }
+                RevertToSelf();
+            }
+            CloseHandle(tok);
+        }
+    }
+    return out;
+}
+
+std::wstring read(const wchar_t* path, const wchar_t* field) {
+    auto hive = openActiveUserHive(KEY_QUERY_VALUE);
+    DWORD size = 0;
+    if (RegGetValueW(hive.key, path, field, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0 || size > 65536) return {};
+    std::wstring value(size / sizeof(wchar_t), L'\0');
+    if (RegGetValueW(hive.key, path, field, RRF_RT_REG_SZ, nullptr, value.data(), &size) != ERROR_SUCCESS) return {};
+    value.resize(wcsnlen(value.c_str(), value.size()));
+    return value;
+}
+void save(const wchar_t* path, const wchar_t* field, const std::wstring& value) {
+    auto hive = openActiveUserHive(KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
+    if (RegSetKeyValueW(hive.key, path, field, REG_SZ, value.c_str(), DWORD((value.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS)
+        throw std::runtime_error("Failed to save user preference");
+}
+bool removeValue(const wchar_t* path, const wchar_t* field) {
+    auto hive = openActiveUserHive(KEY_SET_VALUE);
+    LSTATUS st = RegDeleteKeyValueW(hive.key, path, field);
+    return st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND;
+}
+std::wstring loginCommand() { return L"\"" + (executableDirectory() / L"TailRemote.exe").wstring() + L"\" --tray"; }
+void markLoginItemConfigured() {
+    auto hive = openActiveUserHive(KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
+    DWORD one = 1;
+    RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
+}
+}
+bool launchAtLogin() { return _wcsicmp(read(run, L"TailRemote").c_str(), loginCommand().c_str()) == 0; }
+void ensureDefaultLaunchAtLogin() {
+    auto hive = openActiveUserHive(KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
+    DWORD configured = 0, size = sizeof(configured);
+    if (RegGetValueW(hive.key, appUserKey, configuredLoginVal, RRF_RT_REG_DWORD,
+                     nullptr, &configured, &size) == ERROR_SUCCESS && configured != 0) {
+        return;
+    }
+    try {
+        if (!launchAtLogin()) save(run, L"TailRemote", loginCommand());
+        DWORD one = 1;
+        RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
+    } catch (...) {
+    }
+}
+std::string deviceName() {
+    wchar_t buffer[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD n = ARRAYSIZE(buffer);
+    std::wstring name = GetComputerNameW(buffer, &n) ? std::wstring(buffer, n) : L"This PC";
+    return i18n::toUtf8(name);
+}
+std::string deviceType() {
+    static const std::string cached = []() -> std::string {
+        const POWER_PLATFORM_ROLE role = PowerDeterminePlatformRoleEx(POWER_PLATFORM_ROLE_V2);
+        return (role == PlatformRoleMobile || role == PlatformRoleSlate) ? "laptop" : "desktop";
+    }();
+    return cached;
+}
+std::string languagePreference() {
+    auto doc = settings::read();
+    if (auto lang = doc["language"]; lang.isString())
+        return i18n::normalizePreference(lang.str());
+    return "system";
+}
+std::string resolvedLanguage() {
+    return i18n::resolveLanguage(languagePreference());
+}
+std::string skippedUpdateVersion() {
+    auto doc = settings::read();
+    if (auto v = doc["skippedUpdateVersion"]; v.isString())
+        return v.str();
+    return {};
+}
+void saveSettings(JsonVal settings) {
+    if (auto login = settings["launchAtLogin"]; login.isBool()) {
+        if (login.boolean()) save(run, L"TailRemote", loginCommand());
+        else if (!removeValue(run, L"TailRemote"))
+            throw std::runtime_error("Could not disable login startup");
+        markLoginItemConfigured();
+    }
+    auto langVal = settings["language"];
+    auto skippedVal = settings["skippedUpdateVersion"];
+    if (langVal.isString() || skippedVal.isString()) {
+        settings::update([&](MutJsonVal root) {
+            if (langVal.isString())
+                root.set("language", i18n::normalizePreference(langVal.str()));
+            if (skippedVal.isString()) {
+                auto v = skippedVal.str();
+                if (v.empty()) root.erase("skippedUpdateVersion");
+                else root.set("skippedUpdateVersion", v);
+            }
+        });
+    }
+}
+}

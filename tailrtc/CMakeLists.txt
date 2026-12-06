@@ -1,0 +1,99 @@
+cmake_minimum_required(VERSION 3.16)
+project(tailrtc C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+set(MBEDTLS_HINTS "")
+if(DEFINED ENV{TAILRTC_MBEDTLS_PREFIX} AND NOT "$ENV{TAILRTC_MBEDTLS_PREFIX}" STREQUAL "")
+    list(APPEND MBEDTLS_HINTS "$ENV{TAILRTC_MBEDTLS_PREFIX}")
+endif()
+list(APPEND MBEDTLS_HINTS
+    "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mbedtls-min"
+    /opt/homebrew/opt/mbedtls@3
+    /usr/local/opt/mbedtls@3
+    /opt/homebrew/opt/mbedtls
+    /usr/local/opt/mbedtls
+)
+set(MBEDTLS_PREFIX "")
+foreach(_prefix IN LISTS MBEDTLS_HINTS)
+    if(EXISTS "${_prefix}/include/mbedtls/build_info.h")
+        file(STRINGS "${_prefix}/include/mbedtls/build_info.h" _mbed_ver REGEX "^#define[ \t]+MBEDTLS_VERSION_MAJOR[ \t]+3([^0-9]|$)")
+        if(_mbed_ver)
+            set(MBEDTLS_PREFIX "${_prefix}")
+            break()
+        endif()
+    endif()
+endforeach()
+
+if(MBEDTLS_PREFIX)
+    find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h PATHS "${MBEDTLS_PREFIX}/include" NO_DEFAULT_PATH)
+    find_library(MBEDTLS_LIB mbedtls PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+    find_library(MBEDX509_LIB mbedx509 PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+    find_library(MBEDCRYPTO_LIB mbedcrypto PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+else()
+    find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h
+        HINTS /opt/homebrew/opt/mbedtls@3/include /usr/local/opt/mbedtls@3/include /opt/homebrew/opt/mbedtls/include /usr/local/include)
+    find_library(MBEDTLS_LIB mbedtls HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
+    find_library(MBEDX509_LIB mbedx509 HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
+    find_library(MBEDCRYPTO_LIB mbedcrypto HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
+endif()
+
+option(TAILRTC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(TAILRTC_BUILD_TESTS "Build TailRTC C unit tests" ON)
+
+if(TAILRTC_ENABLE_SANITIZERS)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+add_library(tailrtc STATIC
+    src/slab.c
+    src/sdp.c
+    src/ice_stun.c
+    src/dtls.c
+    src/srtp_wrap.c
+    src/rtp_rtcp.c
+    src/bwe.c
+    src/sctp.c
+    src/tailrtc.c
+)
+
+target_include_directories(tailrtc
+    PUBLIC include
+    PRIVATE src ${MBEDTLS_INCLUDE_DIR}
+)
+if(NOT MSVC)
+    target_compile_options(tailrtc PRIVATE -Wall -Wextra -Werror)
+else()
+    target_compile_options(tailrtc PRIVATE /W3 /experimental:c11atomics)
+    target_compile_definitions(tailrtc PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+target_link_libraries(tailrtc PUBLIC ${MBEDTLS_LIB} ${MBEDX509_LIB} ${MBEDCRYPTO_LIB})
+
+if(UNIX AND NOT APPLE)
+    target_link_libraries(tailrtc PUBLIC pthread m)
+elseif(UNIX)
+    target_link_libraries(tailrtc PUBLIC pthread)
+elseif(WIN32)
+    target_link_libraries(tailrtc PUBLIC ws2_32 bcrypt)
+endif()
+
+if(TAILRTC_BUILD_TESTS)
+    enable_testing()
+    foreach(t test_sdp test_stun test_rtp_packetizer test_dtls_srtp test_bwe test_sctp test_session)
+        add_executable(${t} tests/${t}.c)
+        target_include_directories(${t} PRIVATE
+            src
+            ${MBEDTLS_INCLUDE_DIR}
+        )
+        if(NOT MSVC)
+            target_compile_options(${t} PRIVATE -Wall -Wextra -Werror)
+        else()
+            target_compile_options(${t} PRIVATE /W3 /experimental:c11atomics)
+            target_compile_definitions(${t} PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+        endif()
+        target_link_libraries(${t} PRIVATE tailrtc)
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
+endif()

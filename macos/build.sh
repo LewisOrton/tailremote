@@ -1,0 +1,65 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+
+configuration=${CONFIGURATION:-release}
+for arg in "$@"; do
+    case "$arg" in
+        --release) configuration=release ;;
+        --debug) configuration=debug ;;
+        *)
+            echo "Unknown argument: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+sdk_version=$(xcrun --show-sdk-version)
+build_flags=(
+  -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk_version"
+)
+if [[ "$configuration" == "release" ]]; then
+    build_flags+=(-Xswiftc -DTAILREMOTE_RELEASE_APP -Xswiftc -Osize -Xswiftc -whole-module-optimization -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata -Xcc -Oz -Xcc -flto=thin -Xcc -ffunction-sections -Xcc -fdata-sections -Xcc -fno-asynchronous-unwind-tables -Xlinker -dead_strip -Xlinker -no_exported_symbols)
+fi
+swift build -c "$configuration" --product TailRemote "${build_flags[@]}"
+products=$(swift build -c "$configuration" --show-bin-path)
+app="$PWD/.build/TailRemote.app"
+
+rm -rf "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
+cp Packaging/Info.plist "$app/Contents/Info.plist"
+rm -f "$app/Contents/Resources/Assets.car"
+cp Packaging/TailRemote.icns "$app/Contents/Resources/"
+cp Packaging/com.reddawn.tailremote.daemon.plist "$app/Contents/Library/LaunchDaemons/"
+cp "$products/TailRemote" "$app/Contents/MacOS/"
+rsync -a --delete ../web/ "$app/Contents/Resources/Web/"
+
+if [[ "$configuration" == "release" ]]; then
+    # Served dynamically (180x180 PNG cached from TailRemote.icns) by Server.swift.
+    rm -f "$app/Contents/Resources/Web/icon-180.png"
+    python3 ../scripts/minify-web.py "$app/Contents/Resources/Web"
+    strip -rSTx "$app/Contents/MacOS/TailRemote"
+fi
+
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    identity=$SIGN_IDENTITY
+else
+    identities=$(security find-identity -v -p codesigning)
+    identity=$(awk -F'"' '/"Developer ID Application:/ {print $2; exit}' <<< "$identities")
+    if [[ -z "$identity" ]]; then
+        identity=$(awk -F'"' '/"Apple Development:/ {print $2; exit}' <<< "$identities")
+    fi
+    identity=${identity:--}
+fi
+sign_flags=(--force --sign "$identity")
+if [[ "${HARDENED_RUNTIME:-0}" == "1" ]]; then
+    sign_flags+=(--options runtime --timestamp)
+elif [[ "$identity" == "Developer ID Application:"* ]]; then
+    sign_flags+=(--options runtime --timestamp=none)
+else
+    sign_flags+=(--timestamp=none)
+fi
+codesign "${sign_flags[@]}" "$app"
+codesign --verify --deep --strict "$app"
+# Finder tracks the bundle's modification time when refreshing its icon.
+touch "$app"
+printf '%s\n' "$app"

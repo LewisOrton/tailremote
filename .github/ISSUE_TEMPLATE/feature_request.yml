@@ -1,0 +1,19 @@
+name: Feature Request
+description: Suggest an improvement or new capability for TailRemote
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case / problem
+      description: What workflow are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would you expect it to work?
+    validations:
+      required: true

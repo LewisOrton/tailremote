@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 220" width="900" height="220" role="img" aria-label="TailRemote Zero-Relay P2P Architecture (Dark)">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }
+      .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+      .flow-fwd { stroke-dasharray: 6 6; animation: flowFwd 1.4s linear infinite; }
+      .flow-bi  { stroke-dasharray: 7 5; animation: flowFwd 1.1s linear infinite; }
+      @keyframes flowFwd { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+      @media (prefers-reduced-motion: reduce) { .flow-fwd, .flow-bi { animation: none; } }
+    </style>
+    <linearGradient id="bgA" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0d13"/>
+      <stop offset="100%" stop-color="#111622"/>
+    </linearGradient>
+    <linearGradient id="udpLine" gradientUnits="userSpaceOnUse" x1="252" y1="0" x2="648" y2="0">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="50%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="httpsLine" gradientUnits="userSpaceOnUse" x1="252" y1="0" x2="648" y2="0">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="900" height="220" rx="16" fill="url(#bgA)"/>
+  <rect x="0.5" y="0.5" width="899" height="219" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.09"/>
+
+  <!-- Left Node: TailRemote Native Host (aligned with Hero left) -->
+  <rect x="28" y="34" width="218" height="152" rx="13" fill="#171b26" stroke="#ffffff" stroke-opacity="0.12"/>
+  <svg x="44" y="48" width="28" height="28" viewBox="17 19 222 222">
+    <defs>
+      <linearGradient id="icB" x2=".85" y2="1"><stop stop-color="#375da2"/><stop offset="1" stop-color="#0e1e45"/></linearGradient>
+      <linearGradient id="icG" x2=".8" y2="1"><stop stop-color="#304e75"/><stop offset=".48" stop-color="#193459"/><stop offset="1" stop-color="#0c2046"/></linearGradient>
+      <linearGradient id="icP" x2=".65" y2="1"><stop stop-color="white"/><stop offset=".58" stop-color="#f0f5fb"/><stop offset="1" stop-color="#cbd9e9"/></linearGradient>
+      <linearGradient id="icA" x2=".6" y2="1"><stop stop-color="white"/><stop offset=".48" stop-color="#f6faff"/><stop offset="1" stop-color="#bed2e6"/></linearGradient>
+      <path id="icR" d="M188.7 95Q188.7 82 175 82H82Q68 82 68 96v59q0 13 14 13h55q1 0 1.4 1.6l2 7q.7 3-3 3H82q-26 0-26-25V96q0-25 25-25h94q26 0 26 26v45q0 8-6 8t-6.3-4Z"/>
+      <path id="icC" d="M145 150q-1.7-7 5-5l52 18q6 2 1 8l-15 4 12 14q6 7-1 12-5 5-10-1l-16-16-9 14q-2 4-5 0Z"/>
+    </defs>
+    <rect x="17" y="19" width="222" height="222" rx="54" fill="url(#icB)"/>
+    <path fill="url(#icG)" d="M66 79h125v79l-44-17q-9-3-7 6l6 24H66Z"/>
+    <use href="#icR" y="6" fill="#91a7c1"/><use href="#icR" fill="url(#icP)"/>
+    <path d="M90.5 122.5v2.3m71-2.3v2.3" stroke="#c7e6f8" stroke-width="8" stroke-linecap="round"/>
+    <path d="M113 131q13 14 26 0" fill="none" stroke="#c7e6f8" stroke-width="5" stroke-linecap="round"/>
+    <use href="#icC" fill="url(#icA)"/>
+  </svg>
+  <text x="82" y="60" class="sans" font-size="13" font-weight="650" fill="#f4f4f5">TailRemote Host</text>
+  <text x="82" y="74" class="sans" font-size="9.5" fill="#86efac">0.45 MB macOS · 0.57 MB Win</text>
+
+  <rect x="44" y="90" width="186" height="24" rx="6" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="54" y="105.5" class="sans" font-size="9.5" fill="#d4d4d8">VideoToolbox · WMF HW Encode</text>
+  <rect x="44" y="120" width="186" height="24" rx="6" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="54" y="135.5" class="sans" font-size="9.5" fill="#d4d4d8">Virtual Displays · Remote Unlock</text>
+  <text x="44" y="168" class="mono" font-size="8.8" fill="#86efac">Swift / Win32 C++ · TailRTC (Pure C)</text>
+
+  <!-- Center Tunnel Wrapper -->
+  <rect x="272" y="22" width="356" height="176" rx="14" fill="#0f1420" fill-opacity="0.7" stroke="#38bdf8" stroke-opacity="0.22" stroke-dasharray="4 4"/>
+  <text x="450" y="42" text-anchor="middle" class="sans" font-size="10" font-weight="650" fill="#93c5fd">Private WireGuard Tunnel (Tailscale or LAN / VPN) · Zero Relay</text>
+
+  <!-- Path 1: Signaling HTTPS -->
+  <line x1="252" y1="78" x2="648" y2="78" stroke="url(#httpsLine)" stroke-width="1.8" class="flow-fwd"/>
+  <polygon points="648,74 655,78 648,82" fill="#818cf8"/>
+  <polygon points="252,74 245,78 252,82" fill="#60a5fa"/>
+  <rect x="316" y="61" width="268" height="34" rx="8" fill="#161b29" stroke="#818cf8" stroke-opacity="0.35"/>
+  <text x="450" y="75" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#e4e4e7">1. Signaling &amp; Web UI (Tailscale Serve HTTPS)</text>
+  <text x="450" y="88" text-anchor="middle" class="mono" font-size="8.6" fill="#a5b4fc">https://&lt;host&gt;.ts.net:7443 · SDP / Auth</text>
+
+  <!-- Path 2: Direct WebRTC UDP -->
+  <line x1="252" y1="138" x2="648" y2="138" stroke="url(#udpLine)" stroke-width="2.4" class="flow-bi"/>
+  <polygon points="648,133.5 656,138 648,142.5" fill="#3b82f6"/>
+  <polygon points="252,133.5 244,138 252,142.5" fill="#22c55e"/>
+  <rect x="304" y="117" width="292" height="42" rx="9" fill="#131c2b" stroke="#38bdf8" stroke-opacity="0.48"/>
+  <text x="450" y="134" text-anchor="middle" class="sans" font-size="10.5" font-weight="650" fill="#f8fafc">2. Direct P2P WebRTC UDP (DTLS / SRTP)</text>
+  <text x="450" y="149" text-anchor="middle" class="mono" font-size="8.6" fill="#7dd3fc">HEVC / H.264 120Hz · Opus Audio · Input · Files</text>
+
+  <!-- Bottom note -->
+  <text x="450" y="184" text-anchor="middle" class="sans" font-size="9" fill="#71717a">No third-party cloud · No account · End-to-end encrypted</text>
+
+  <!-- Right Node: Any Browser (aligned with Hero right) -->
+  <rect x="654" y="34" width="218" height="152" rx="13" fill="#171b26" stroke="#ffffff" stroke-opacity="0.12"/>
+  <rect x="670" y="48" width="28" height="28" rx="7" fill="#3b82f6" fill-opacity="0.16"/>
+  <rect x="676" y="55" width="16" height="14" rx="2.5" fill="none" stroke="#60a5fa" stroke-width="1.4"/>
+  <line x1="676" y1="60" x2="692" y2="60" stroke="#60a5fa" stroke-width="1.2"/>
+  <text x="708" y="60" class="sans" font-size="13" font-weight="650" fill="#f4f4f5">Any Browser</text>
+  <text x="708" y="74" class="sans" font-size="9.5" fill="#9ca3af">Zero viewer install</text>
+
+  <rect x="670" y="90" width="186" height="24" rx="6" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="680" y="105.5" class="sans" font-size="9.5" fill="#d4d4d8">Desktop: Chrome · Safari · Edge</text>
+  <rect x="670" y="120" width="186" height="24" rx="6" fill="#ffffff" fill-opacity="0.05"/>
+  <text x="680" y="135.5" class="sans" font-size="9.5" fill="#d4d4d8">Mobile: iPhone · iPad · Android</text>
+  <text x="670" y="168" class="mono" font-size="8.8" fill="#60a5fa">HW Decode · 120Hz Local Cursor</text>
+</svg>

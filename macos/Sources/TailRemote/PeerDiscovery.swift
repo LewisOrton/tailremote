@@ -1,0 +1,133 @@
+import Foundation
+
+struct DesktopPeer: Sendable, Equatable {
+    let id: String
+    let name: String
+    let available: Bool
+    let latencyMs: Int?
+    let networkPath: String?
+    let viewing: Bool
+    let deviceType: String?
+    let url: URL?
+
+    init(id: String, name: String, available: Bool, latencyMs: Int? = nil, networkPath: String? = nil, viewing: Bool = false, deviceType: String? = nil, url: URL? = nil) {
+        self.id = id
+        self.name = name
+        self.available = available
+        self.latencyMs = latencyMs
+        self.networkPath = networkPath
+        self.viewing = viewing
+        self.deviceType = deviceType
+        self.url = url
+    }
+}
+
+struct ReverseControlActive: Error {}
+
+enum PeerDiscovery {
+    private static let directSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        return URLSession(configuration: config)
+    }()
+
+    static func probeViewing(url: URL) async -> Bool? {
+        let request = URLRequest(url: url.appendingPathComponent("api/device"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 1.5)
+        guard let (data, response) = try? await directSession.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let dict = try? JSONObject.decode(data),
+              dict["service"] as? String == "tailremote" else { return nil }
+        return JSONObject.bool(dict, "viewing") ?? false
+    }
+
+    static func checkControlDirection(_ viewer: TSAccess.Node, switchDirection: Bool) async throws {
+        guard ["macOS", "windows"].contains(viewer.OS), let url = viewer.url else { return }
+        var request = URLRequest(url: url.appendingPathComponent("api/control-state"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        if switchDirection {
+            request.httpMethod = "POST"
+            request.setValue(url.absoluteString, forHTTPHeaderField: "Origin")
+        }
+        guard let (data, response) = try? await directSession.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let dict = try? JSONObject.decode(data),
+              let viewing = JSONObject.bool(dict, "viewing") else { return }
+        if viewing && !switchDirection {
+            throw ReverseControlActive()
+        }
+    }
+
+    private static func sortedPeers(_ peers: [DesktopPeer]) -> [DesktopPeer] {
+        peers.sorted {
+            if $0.available != $1.available { return $0.available }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    static func discover(
+        recent: [String: String],
+        nodes prefetchedNodes: [TSAccess.Node]? = nil,
+        onPartial: (@Sendable ([DesktopPeer]) -> Void)? = nil
+    ) async throws -> [DesktopPeer] {
+        let nodes = if let prefetchedNodes { prefetchedNodes } else { try await TSAccess.peers() }
+        let desktopNodes = nodes.filter { ["macOS", "windows"].contains($0.OS) }
+        let probed: [DesktopPeer] = await withTaskGroup(of: DesktopPeer?.self) { group in
+            for node in desktopNodes {
+                group.addTask {
+                    if node.Online, let url = node.url {
+                        let request = URLRequest(url: url.appendingPathComponent("api/device"),
+                                                 cachePolicy: .reloadIgnoringLocalCacheData,
+                                                 timeoutInterval: 2)
+                        let started = CFAbsoluteTimeGetCurrent()
+                        if let (data, response) = try? await directSession.data(for: request),
+                           (response as? HTTPURLResponse)?.statusCode == 200,
+                           let dict = try? JSONObject.decode(data),
+                           dict["service"] as? String == "tailremote",
+                           let name = dict["name"] as? String {
+                            let viewing = JSONObject.bool(dict, "viewing") ?? false
+                            let deviceType = dict["deviceType"] as? String
+                            var ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - started) * 1000).rounded()))
+                            // On background refreshes, measure one warm 1-RTT if the first probe paid cold TCP+TLS cost.
+                            if ms > 100, onPartial == nil {
+                                let warmStart = CFAbsoluteTimeGetCurrent()
+                                if let (_, warmResp) = try? await directSession.data(for: request),
+                                   (warmResp as? HTTPURLResponse)?.statusCode == 200 {
+                                    ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - warmStart) * 1000).rounded()))
+                                }
+                            }
+                            return DesktopPeer(id: node.ID, name: name, available: true,
+                                               latencyMs: ms, networkPath: node.activeNetworkPath,
+                                               viewing: viewing, deviceType: deviceType, url: url)
+                        }
+                    }
+                    return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false) }
+                }
+            }
+            var peers: [DesktopPeer] = []
+            for await peer in group {
+                if let peer {
+                    peers.append(peer)
+                    if peer.available, let onPartial {
+                        onPartial(sortedPeers(peers))
+                    }
+                }
+            }
+            return peers
+        }
+        // Re-read Tailscale status once after probing so Active/CurAddr/Relay reflect the fresh traffic.
+        let latestByID: [String: TSAccess.Node]
+        if probed.contains(where: \.available), let latest = try? await TSAccess.peers() {
+            latestByID = Dictionary(uniqueKeysWithValues: latest.map { ($0.ID, $0) })
+        } else {
+            latestByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.ID, $0) })
+        }
+        return sortedPeers(probed.map { peer in
+            guard peer.available, let node = latestByID[peer.id] else { return peer }
+            return DesktopPeer(id: peer.id, name: peer.name, available: true,
+                               latencyMs: peer.latencyMs, networkPath: node.activeNetworkPath ?? peer.networkPath,
+                               viewing: peer.viewing, deviceType: peer.deviceType, url: peer.url ?? node.url)
+        })
+    }
+}
