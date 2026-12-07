@@ -714,6 +714,37 @@ static void test_owd_slow_queue_ramp_vs_route_shift(void)
     }
 }
 
+static void ramp_bwe_to_25mbps(tailrtc_bwe_t *bwe, uint16_t *seq, int64_t *send_us,
+                               int64_t base_owd_us, uint8_t *fb_cnt)
+{
+    /* Clean active ~20 Mbps delivery -> ramp target_bps to 25 Mbps */
+    for (int round = 0; round < 260; round++) {
+        uint8_t deltas[40];
+        uint16_t base = *seq;
+        int64_t first_recv_us = *send_us + base_owd_us;
+        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
+        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+
+        for (int i = 0; i < 40; i++) {
+            int64_t pkt_send_us = *send_us + (int64_t)i * 500LL;
+            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
+            tailrtc_bwe_on_packet_sent(bwe, (*seq)++, pkt_send_us, 1250u, 0);
+            int64_t d = (pkt_recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+        }
+        *send_us += 20000LL; /* 40 * 1250 B / 20 ms = 20 Mbps */
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 40u, ref_64ms, (*fb_cnt)++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(bwe, pkt, plen, *send_us, &out_bps) >= 0);
+    }
+    CHECK(bwe->target_bps == 25000000u);
+}
+
 static void test_semi_idle_occluded_space_app_nap(void)
 {
     tailrtc_bwe_t bwe;
@@ -724,32 +755,7 @@ static void test_semi_idle_occluded_space_app_nap(void)
     int64_t base_owd_us = 15000LL;
     uint8_t fb_cnt = 0;
 
-    /* Phase 1: Clean active ~20 Mbps delivery -> ramp target_bps to 25 Mbps */
-    for (int round = 0; round < 260; round++) {
-        uint8_t deltas[40];
-        uint16_t base = seq;
-        int64_t first_recv_us = send_us + base_owd_us;
-        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
-        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
-
-        for (int i = 0; i < 40; i++) {
-            int64_t pkt_send_us = send_us + (int64_t)i * 500LL;
-            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
-            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1250u, 0);
-            int64_t d = (pkt_recv_us - prev_r) / 250LL;
-            if (d < 0) d = 0;
-            if (d > 255) d = 255;
-            deltas[i] = (uint8_t)d;
-            prev_r += d * 250LL;
-        }
-        send_us += 20000LL; /* 40 * 1250 B / 20 ms = 20 Mbps */
-
-        uint8_t pkt[256];
-        size_t plen = build_twcc_rl_small(pkt, base, 40u, ref_64ms, fb_cnt++, deltas);
-        uint32_t out_bps = 0;
-        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
-    }
-    CHECK(bwe.target_bps == 25000000u);
+    ramp_bwe_to_25mbps(&bwe, &seq, &send_us, base_owd_us, &fb_cnt);
 
     /* Phase 2: Semi-idle 4K (~1.2 Mbps, 0% loss) with periodic 200-350 ms
      * occluded-Space App Nap receive coalescing spikes. target_bps must stay
@@ -853,32 +859,7 @@ static void test_semi_idle_slow_204_to_200_bottleneck(void)
     int64_t base_owd_us = 15000LL;
     uint8_t fb_cnt = 0;
 
-    /* Phase 1: Clean active ~20 Mbps delivery -> ramp target_bps to 25 Mbps */
-    for (int round = 0; round < 260; round++) {
-        uint8_t deltas[40];
-        uint16_t base = seq;
-        int64_t first_recv_us = send_us + base_owd_us;
-        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
-        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
-
-        for (int i = 0; i < 40; i++) {
-            int64_t pkt_send_us = send_us + (int64_t)i * 500LL;
-            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
-            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1250u, 0);
-            int64_t d = (pkt_recv_us - prev_r) / 250LL;
-            if (d < 0) d = 0;
-            if (d > 255) d = 255;
-            deltas[i] = (uint8_t)d;
-            prev_r += d * 250LL;
-        }
-        send_us += 20000LL;
-
-        uint8_t pkt[256];
-        size_t plen = build_twcc_rl_small(pkt, base, 40u, ref_64ms, fb_cnt++, deltas);
-        uint32_t out_bps = 0;
-        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
-    }
-    CHECK(bwe.target_bps == 25000000u);
+    ramp_bwe_to_25mbps(&bwe, &seq, &send_us, base_owd_us, &fb_cnt);
 
     /* Phase 2: Send 2.04 Mbps (1020 B every 4000 us) over a 2.00 Mbps FIFO
      * bottleneck (4080 us serialization per packet, 0% loss, +20 ms/s queue
