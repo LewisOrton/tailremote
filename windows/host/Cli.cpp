@@ -2,13 +2,14 @@
 #include "Service.h"
 #include "DirectNetwork.h"
 #include "Tailnet.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
 #include "Json.h"
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
-#include <filesystem>
 #include <optional>
 #include <thread>
 
@@ -250,14 +251,14 @@ void printHelp() {
 }
 
 bool launchAppDetached(const wchar_t* arg) {
-    auto exe = executableDirectory() / L"TailRemote.exe";
-    if (!std::filesystem::exists(exe)) return false;
-    std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+    auto dir = executableDirectory();
+    auto exe = fs::join(dir, L"TailRemote.exe");
+    if (!fs::exists(exe)) return false;
+    std::wstring cmd = L"\"" + exe + L"\"";
     if (arg && *arg) {
         cmd += L" ";
         cmd += arg;
     }
-    std::wstring dir = executableDirectory().wstring();
     STARTUPINFOW si{sizeof(si)};
     PROCESS_INFORMATION pi{};
     DWORD flags = DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
@@ -277,8 +278,8 @@ bool launchTrayDetached() {
 }
 
 int runOpen(bool asJson) {
-    auto exe = executableDirectory() / L"TailRemote.exe";
-    if (!std::filesystem::exists(exe)) {
+    auto exe = fs::join(executableDirectory(), L"TailRemote.exe");
+    if (!fs::exists(exe)) {
         return fail("Could not locate TailRemote.exe", asJson);
     }
     if (!launchAppDetached(L"--open-panel")) {
@@ -369,8 +370,8 @@ int runStart(bool asJson) {
         return emitStatus(*status, asJson);
     }
 
-    auto exe = executableDirectory() / L"TailRemote.exe";
-    if (!std::filesystem::exists(exe)) {
+    auto exe = fs::join(executableDirectory(), L"TailRemote.exe");
+    if (!fs::exists(exe)) {
         return fail("Could not locate TailRemote.exe", asJson);
     }
     if (serviceInstalled()) {
@@ -424,7 +425,7 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
     if (!stopRequested) {
         wchar_t sysDir[MAX_PATH]{};
         GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-        auto scExe = (std::filesystem::path(sysDir) / L"sc.exe").wstring();
+        auto scExe = fs::join(sysDir, L"sc.exe");
         SHELLEXECUTEINFOW sei{sizeof(sei)};
         sei.fMask = SEE_MASK_NOCLOSEPROCESS;
         sei.lpVerb = L"runas";
@@ -527,47 +528,54 @@ int runStatus(bool asJson) {
 }
 
 int runDevices(bool asJson) {
-    try {
-        auto net = readTailnet();
-        auto found = availableDesktops(net.peers);
-        if (asJson) {
-            auto doc = MutJsonDoc::object();
-            auto devices = doc.root().addArr("devices");
-            for (const auto& peer : found) {
-                if (peer.dns.empty()) continue;
-                auto row = devices.pushObj();
-                row.set("id", peer.id.empty() ? peer.dns : peer.id)
-                   .set("name", peer.name.empty() ? peer.dns : peer.name)
-                   .set("online", true)
-                   .set("os", peer.os)
-                   .set("url", "https://" + peer.dns + ":7443");
-                if (peer.latencyMs) row.set("latencyMs", *peer.latencyMs);
-                if (!peer.networkPath.empty()) row.set("networkPath", peer.networkPath);
-            }
-            printJson(doc);
-            return 0;
-        }
-        bool any = false;
+    auto res = readTailnet();
+    if (!res.ok()) {
+        return fail(res.error.empty() ? "Could not query Tailscale." : res.error, asJson);
+    }
+    auto found = availableDesktops(res.net.peers);
+    if (asJson) {
+        auto doc = MutJsonDoc::object();
+        auto devices = doc.root().addArr("devices");
         for (const auto& peer : found) {
             if (peer.dns.empty()) continue;
-            any = true;
-            std::fprintf(stdout, "%s\tonline\thttps://%s:7443\n",
-                         peer.name.empty() ? "Unknown" : peer.name.c_str(), peer.dns.c_str());
+            auto row = devices.pushObj();
+            row.set("id", peer.id.empty() ? peer.dns : peer.id)
+               .set("name", peer.name.empty() ? peer.dns : peer.name)
+               .set("online", true)
+               .set("os", peer.os)
+               .set("url", "https://" + peer.dns + ":7443");
+            if (peer.latencyMs) row.set("latencyMs", *peer.latencyMs);
+            if (!peer.networkPath.empty()) row.set("networkPath", peer.networkPath);
         }
-        if (!any) {
-            std::fputs("No other TailRemote devices online.\n", stdout);
-        }
-        std::fflush(stdout);
+        printJson(doc);
         return 0;
-    } catch (const std::exception& e) {
-        return fail(e.what(), asJson);
     }
+    bool any = false;
+    for (const auto& peer : found) {
+        if (peer.dns.empty()) continue;
+        any = true;
+        std::fprintf(stdout, "%s\tonline\thttps://%s:7443\n",
+                     peer.name.empty() ? "Unknown" : peer.name.c_str(), peer.dns.c_str());
+    }
+    if (!any) {
+        std::fputs("No other TailRemote devices online.\n", stdout);
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
+std::optional<int> parseIntStrict(std::string_view s) {
+    if (s.empty()) return std::nullopt;
+    int v = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size()) return std::nullopt;
+    return v;
 }
 
 std::optional<int> intFlag(const std::string& name, const std::vector<std::string>& args) {
     for (size_t i = 0; i + 1 < args.size(); ++i) {
         if (args[i] == name) {
-            try { return std::stoi(args[i + 1]); } catch (...) { return std::nullopt; }
+            return parseIntStrict(args[i + 1]);
         }
     }
     return std::nullopt;
@@ -615,12 +623,14 @@ int runDirect(const std::vector<std::string>& args, bool asJson) {
                 return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", asJson);
             cfg.port = static_cast<uint16_t>(*setPort);
         }
-        if (rotateToken || (cfg.enabled && cfg.token.empty()))
-            cfg.token = generateDirectToken();
-        try {
-            saveDirectConfig(cfg);
-        } catch (const std::exception& e) {
-            return fail(e.what(), asJson);
+        if (rotateToken || (cfg.enabled && cfg.token.empty())) {
+            std::string tokErr;
+            cfg.token = generateDirectToken(&tokErr);
+            if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr, asJson);
+        }
+        std::string saveErr;
+        if (!saveDirectConfig(cfg, &saveErr)) {
+            return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr, asJson);
         }
         auto obj = directStatusDoc(cfg, "", true);
         obj.root().set("hostRunning", false);
@@ -697,8 +707,7 @@ int runDisplay(const std::vector<std::string>& args, bool asJson) {
         if (args[i] == "--hidpi") { hiDPI = true; continue; }
         if ((args[i] == "--width" || args[i] == "--height") && i + 1 < args.size()) {
             const bool isW = (args[i] == "--width");
-            int val = 0;
-            try { val = std::stoi(args[++i]); } catch (...) { val = 0; }
+            int val = parseIntStrict(args[++i]).value_or(0);
             if (val < 640 || val > 32768) {
                 return fail("Invalid display dimension. Expected an integer between 640 and 32768.", asJson);
             }

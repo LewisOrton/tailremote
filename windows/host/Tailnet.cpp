@@ -1,31 +1,43 @@
 #include "Tailnet.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <shlobj.h>
+#include <algorithm>
 #include <thread>
 
 namespace tv {
 namespace {
 struct Handle {
     HANDLE h = nullptr;
-    ~Handle(){ if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    ~Handle() { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
-}
-std::filesystem::path executableDirectory() {
+} // namespace
+
+std::wstring executableDirectory() {
     std::wstring path(32768, L'\0');
     auto n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
-    if (!n || n == path.size()) throw std::runtime_error("Cannot resolve executable directory");
+    if (!n || n == path.size()) return {};
     path.resize(n);
-    return std::filesystem::path(path).parent_path();
+    return fs::parentPath(path);
 }
-std::string tailscale(std::wstring args) {
+
+bool tailscale(std::wstring args, std::string& output, std::string& err, TailnetErrKind* kindOut) {
+    output.clear();
+    if (kindOut) *kindOut = TailnetErrKind::None;
+    auto fail = [&](TailnetErrKind kind, const char* msg) {
+        if (kindOut) *kindOut = kind;
+        err = msg;
+        return false;
+    };
     PWSTR programFiles = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programFiles)))
-        throw std::runtime_error("Cannot locate Program Files");
-    auto exe = std::filesystem::path(programFiles) / L"Tailscale" / L"tailscale.exe";
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &programFiles)) || !programFiles)
+        return fail(TailnetErrKind::Fatal, "Cannot locate Program Files");
+    auto exe = fs::join(fs::join(programFiles, L"Tailscale"), L"tailscale.exe");
     CoTaskMemFree(programFiles);
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     Handle reader, writer;
-    if (!CreatePipe(&reader.h, &writer.h, &sa, 0)) throw std::runtime_error("Cannot create Tailscale pipe");
+    if (!CreatePipe(&reader.h, &writer.h, &sa, 0))
+        return fail(TailnetErrKind::Fatal, "Cannot create Tailscale pipe");
     SetHandleInformation(reader.h, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{sizeof(si)};
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -34,12 +46,11 @@ std::string tailscale(std::wstring args) {
     si.hStdError = discard.h;
     si.hStdOutput = writer.h;
     PROCESS_INFORMATION pi{};
-    auto cmd = L"\"" + exe.wstring() + L"\" " + args;
+    auto cmd = L"\"" + exe + L"\" " + args;
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-        throw std::runtime_error("Install Tailscale for Windows");
+        return fail(TailnetErrKind::Fatal, "Install Tailscale for Windows");
     Handle proc{pi.hProcess}, thread{pi.hThread};
     CloseHandle(writer.h); writer.h = nullptr;
-    std::string output;
     auto end = GetTickCount64() + 8000;
     for (;;) {
         DWORD available = 0, read = 0;
@@ -54,14 +65,16 @@ std::string tailscale(std::wstring args) {
         }
         if (GetTickCount64() > end || output.size() > 4 * 1024 * 1024) {
             TerminateProcess(proc.h, 1);
-            throw TailnetTransientError("Tailscale timed out");
+            return fail(TailnetErrKind::Transient, "Tailscale timed out");
         }
     }
     WaitForSingleObject(proc.h, 1000);
-    DWORD status = 1; GetExitCodeProcess(proc.h, &status);
-    if (status) throw TailnetTransientError("Tailscale command failed");
-    return output;
+    DWORD status = 1;
+    GetExitCodeProcess(proc.h, &status);
+    if (status) return fail(TailnetErrKind::Transient, "Tailscale command failed");
+    return true;
 }
+
 std::string TailnetPeer::activeNetworkPath() const {
     auto trim = [](const std::string& s) -> std::string {
         size_t a = s.find_first_not_of(" \t\r\n");
@@ -75,29 +88,52 @@ std::string TailnetPeer::activeNetworkPath() const {
     }
     return {};
 }
-Tailnet readTailnet() {
-    Tailnet result;
-    auto stateDoc = JsonDoc::parse(tailscale(L"status --json"));
+
+TailnetResult readTailnet() {
+    TailnetResult out;
+    std::string raw;
+    if (!tailscale(L"status --json", raw, out.error, &out.errKind)) return out;
+    auto stateDoc = JsonDoc::parse(raw);
     auto state = stateDoc.root();
     const std::string backendState = state.isObject() ? state.str("BackendState") : std::string{};
-    if (backendState == "Starting") throw TailnetTransientError("Tailscale is reconnecting...");
-    if (backendState != "Running") throw std::runtime_error("Connect to Tailscale");
+    if (backendState == "Starting") {
+        out.errKind = TailnetErrKind::Transient;
+        out.error = "Tailscale is reconnecting...";
+        return out;
+    }
+    if (backendState != "Running") {
+        out.errKind = TailnetErrKind::Fatal;
+        out.error = "Connect to Tailscale";
+        return out;
+    }
     auto self = state["Self"];
     std::string dns = self.str("DNSName");
     if (dns.ends_with('.')) dns.pop_back();
-    if (dns.empty()) throw std::runtime_error("Tailscale DNS unavailable");
-    result.authority = dns + ":7443";
+    if (dns.empty()) {
+        out.errKind = TailnetErrKind::Fatal;
+        out.error = "Tailscale DNS unavailable";
+        return out;
+    }
+    out.net.authority = dns + ":7443";
     self["TailscaleIPs"].forEachArray([&](JsonVal item) {
         auto ip = item.str();
         if (ip.empty()) return;
-        result.selfIps.push_back(ip);
-        if (result.ip.empty() && ip.find(':') == std::string::npos) result.ip = std::move(ip);
+        out.net.selfIps.push_back(ip);
+        if (out.net.ip.empty() && ip.find(':') == std::string::npos) out.net.ip = std::move(ip);
     });
-    if (result.ip.empty()) throw std::runtime_error("Tailscale IPv4 unavailable");
-    if (!self.boolean("Online", true)) throw TailnetTransientError("Tailscale is reconnecting...");
+    if (out.net.ip.empty()) {
+        out.errKind = TailnetErrKind::Fatal;
+        out.error = "Tailscale IPv4 unavailable";
+        return out;
+    }
+    if (!self.boolean("Online", true)) {
+        out.errKind = TailnetErrKind::Transient;
+        out.error = "Tailscale is reconnecting...";
+        return out;
+    }
     state["CertDomains"].forEachArray([&](JsonVal item) {
         auto domain = item.str();
-        if (!domain.empty()) result.certDomains.push_back(std::move(domain));
+        if (!domain.empty()) out.net.certDomains.push_back(std::move(domain));
     });
     state["Peer"].forEachObject([&](std::string_view, JsonVal node) {
         if (!node.boolean("Online", false)) return;
@@ -114,23 +150,33 @@ Tailnet readTailnet() {
         node["TailscaleIPs"].forEachArray([&](JsonVal ip) {
             if (ip.isString()) peer.ips.push_back(ip.str());
         });
-        result.peers.push_back(std::move(peer));
+        out.net.peers.push_back(std::move(peer));
     });
-    return result;
+    return out;
 }
-void configureServe(const Tailnet& net) {
-    auto configDoc = JsonDoc::parse(tailscale(L"serve status --json"));
+
+bool configureServe(const Tailnet& net, std::string& err, TailnetErrKind* kindOut) {
+    if (kindOut) *kindOut = TailnetErrKind::None;
+    std::string raw;
+    if (!tailscale(L"serve status --json", raw, err, kindOut)) return false;
+    auto configDoc = JsonDoc::parse(raw);
     auto config = configDoc.root();
+    auto failFatal = [&](const char* msg) {
+        if (kindOut) *kindOut = TailnetErrKind::Fatal;
+        err = msg;
+        return false;
+    };
     if (config["AllowFunnel"][net.authority].boolean(false))
-        throw std::runtime_error("Port 7443 has public Funnel access enabled");
+        return failFatal("Port 7443 has public Funnel access enabled");
     const std::string target = "http://127.0.0.1:17581";
     if (auto webEntry = config["Web"][net.authority]; webEntry.isObject()) {
-        if (webEntry["Handlers"]["/"].str("Proxy") == target) return;
-        throw std::runtime_error("Tailscale port 7443 is already in use");
+        if (webEntry["Handlers"]["/"].str("Proxy") == target) return true;
+        return failFatal("Tailscale port 7443 is already in use");
     }
-    if (config["TCP"].contains("7443")) throw std::runtime_error("Port 7443 is occupied");
+    if (config["TCP"].contains("7443")) return failFatal("Port 7443 is occupied");
     if (net.certDomains.empty())
-        throw std::runtime_error("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).");
-    tailscale(L"serve --bg --https=7443 http://127.0.0.1:17581");
+        return failFatal("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).");
+    std::string ignored;
+    return tailscale(L"serve --bg --https=7443 http://127.0.0.1:17581", ignored, err, kindOut);
 }
-}
+} // namespace tv

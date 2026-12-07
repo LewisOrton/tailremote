@@ -1,6 +1,7 @@
 #include "I18n.h"
 #include "InstallerInternal.h"
 #include "Updater.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -294,16 +295,16 @@ void pickInstallFolder() {
         if (SUCCEEDED(dlg->GetResult(&item))) {
             PWSTR path = nullptr;
             if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
-                std::filesystem::path chosen(path);
+                std::wstring chosen(path);
                 CoTaskMemFree(path);
-                if (_wcsicmp(chosen.filename().c_str(), L"TailRemote") != 0)
-                    chosen /= L"TailRemote";
+                if (_wcsicmp(tv::fs::filename(chosen).c_str(), L"TailRemote") != 0)
+                    chosen = tv::fs::join(chosen, L"TailRemote");
                 std::wstring err;
                 if (!isSafeInstallDir(chosen, err)) {
                     MessageBoxW(gWnd, err.c_str(), L"TailRemote Setup", MB_OK | MB_ICONWARNING);
                     return;
                 }
-                gInstallDir = chosen.wstring();
+                gInstallDir = chosen;
                 InvalidateRect(gWnd, nullptr, FALSE);
             }
         }
@@ -378,7 +379,7 @@ void startWork() {
             sei.fMask = SEE_MASK_NOCLOSEPROCESS;
             sei.hwnd = owner;
             sei.lpVerb = L"runas";
-            auto exe = selfPath().wstring();
+            auto exe = selfPath();
             sei.lpFile = exe.c_str();
             sei.lpParameters = params.c_str();
             sei.nShow = SW_HIDE;
@@ -604,8 +605,8 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (ok) {
             gState = State::Done;
             if (gMode == Mode::Install && gWasUserHostRunning && !gAutoRelaunched) {
-                auto app = std::filesystem::path(gInstallDir) / L"TailRemote.exe";
-                if (std::filesystem::exists(app)) {
+                auto app = tv::fs::join(gInstallDir, L"TailRemote.exe");
+                if (tv::fs::exists(app)) {
                     gAutoRelaunched = true;
                     ShellExecuteW(nullptr, L"open", app.c_str(), L"--tray", gInstallDir.c_str(), SW_SHOWNORMAL);
                 }
@@ -668,8 +669,8 @@ LRESULT CALLBACK wndProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (id == IdAction) {
             if (gState == State::Done) {
                 if (gMode == Mode::Install) {
-                    auto app = std::filesystem::path(gInstallDir) / L"TailRemote.exe";
-                    if (std::filesystem::exists(app))
+                    auto app = tv::fs::join(gInstallDir, L"TailRemote.exe");
+                    if (tv::fs::exists(app))
                         ShellExecuteW(nullptr, L"open", app.c_str(), nullptr, gInstallDir.c_str(), SW_SHOWNORMAL);
                 }
                 DestroyWindow(w);
@@ -758,7 +759,7 @@ int installer::runInstaller(HINSTANCE instance, int show) {
             SHELLEXECUTEINFOW sei{sizeof sei};
             sei.fMask = SEE_MASK_NOCLOSEPROCESS;
             sei.lpVerb = L"runas";
-            auto exe = selfPath().wstring();
+            auto exe = selfPath();
             sei.lpFile = exe.c_str();
             std::wstring elevParams = L"--setup --parent-pid " + std::to_wstring(GetCurrentProcessId());
             if (!gSetupExe.empty()) elevParams += L" --setup-exe " + quoteWin32Arg(gSetupExe);
@@ -786,8 +787,8 @@ int installer::runInstaller(HINSTANCE instance, int show) {
         bool ok = gMode == Mode::Uninstall ? performUninstall(err)
                                            : performInstall(gInstallDir, installSvc, false, err);
         if (ok && gMode == Mode::Install) {
-            auto app = std::filesystem::path(gInstallDir) / L"TailRemote.exe";
-            if (std::filesystem::exists(app))
+            auto app = tv::fs::join(gInstallDir, L"TailRemote.exe");
+            if (tv::fs::exists(app))
                 ShellExecuteW(nullptr, L"open", app.c_str(), openPanelAfterSilent ? nullptr : L"--tray",
                               gInstallDir.c_str(), SW_SHOWNORMAL);
         }

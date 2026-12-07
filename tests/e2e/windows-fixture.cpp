@@ -73,7 +73,10 @@ int main() {
     std::atomic_bool quitting=false;
     std::thread server([&]{
         RoInitialize(RO_INIT_MULTITHREADED);
-        try { tv::serve(true,quitting,wnd); } catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());}
+        std::string err;
+        if (!tv::serve(true, quitting, wnd, nullptr, nullptr, &err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+        }
         PostMessageW(wnd,WM_CLOSE,0,0); RoUninitialize();
     });
     MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}

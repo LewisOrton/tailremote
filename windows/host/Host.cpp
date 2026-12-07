@@ -4,10 +4,12 @@
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
+#include "WinFs.h"
 #include <iphlpapi.h>
 #include <winsvc.h>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <limits>
 #include <roapi.h>
 #include <thread>
@@ -25,9 +27,7 @@ void replyError(Res& res, std::string_view msg, int status) {
     reply(res, doc, status);
 }
 JsonDoc parseBody(const std::string& text) {
-    auto doc = JsonDoc::parse(text);
-    if (!doc) throw std::invalid_argument("Invalid JSON body");
-    return doc;
+    return JsonDoc::parse(text);
 }
 static std::string trim(std::string s) {
     auto start = s.find_first_not_of(" \t\r\n");
@@ -131,8 +131,8 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     DWORD imgLen = ARRAYSIZE(imgBuf);
     bool imageOk = false;
     if (QueryFullProcessImageNameW(proc, 0, imgBuf, &imgLen)) {
-        std::filesystem::path imgPath(imgBuf, imgBuf + imgLen);
-        imageOk = (_wcsicmp(imgPath.filename().c_str(), L"tailscaled.exe") == 0);
+        auto imgName = fs::filename(std::wstring_view(imgBuf, imgLen));
+        imageOk = (_wcsicmp(imgName.c_str(), L"tailscaled.exe") == 0);
     }
     bool isSystem = false;
     if (imageOk) {
@@ -168,21 +168,29 @@ bool checkBodyLimit(const Req& r, Res& res) {
     return true;
 }
 }
-void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const char* testOutput, const HostTestOptions* options) {
+bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const char* testOutput,
+           const HostTestOptions* options, std::string* errOut) {
     if (!test) options = nullptr;
     const bool physicalModes = !test || testOutput;
     int port = options ? options->port : (test ? 17582 : 17581);
     std::string localHost = "127.0.0.1:" + std::to_string(port);
-    auto web = options && !options->webDirOverride.empty() ? options->webDirOverride : executableDirectory() / "Web";
-    if (!std::filesystem::exists(web / "index.html")) throw std::runtime_error("Missing Web assets");
+    auto web = options && !options->webDirOverride.empty() ? options->webDirOverride : fs::join(executableDirectory(), L"Web");
+    if (!fs::exists(fs::join(web, L"index.html"))) {
+        if (errOut) *errOut = "Missing Web assets";
+        return false;
+    }
     http::Server server;
+    if (!server.wsaOk()) {
+        if (errOut) *errOut = "Winsock initialization failed";
+        return false;
+    }
     std::mutex mutex;
     std::mutex directServerMutex;
     Tailnet net;
     DirectConfig directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && directCfg.enabled && directCfg.token.empty()) {
         directCfg.token = generateDirectToken();
-        try { saveDirectConfig(directCfg); } catch (...) {}
+        if (!directCfg.token.empty()) saveDirectConfig(directCfg);
     }
     std::string directError;
     std::string lastSessionError;
@@ -192,7 +200,7 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::thread directThread;
     std::map<std::string, std::vector<std::chrono::steady_clock::time_point>> authFailures;
     Rtc rtc;
-    Transfer transfer(options ? options->transferDirectory : std::filesystem::path{});
+    Transfer transfer(options ? options->transferDirectory : std::wstring{});
     std::map<std::string, Active> sessions;
     auto refresh = [&] {
         bool wasConnected = false;
@@ -200,36 +208,29 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             std::lock_guard lock(mutex);
             wasConnected = !net.authority.empty();
         }
-        auto attempt = [&]() -> Tailnet {
-            Tailnet current;
+        auto attempt = [&]() -> TailnetResult {
+            TailnetResult r;
             if (test) {
-                current.ip = "127.0.0.1";
-            } else {
-                current = readTailnet();
-                configureServe(current);
+                r.net.ip = "127.0.0.1";
+                return r;
             }
-            return current;
+            r = readTailnet();
+            if (!r.ok()) return r;
+            if (!configureServe(r.net, r.error, &r.errKind)) {
+                if (r.errKind == TailnetErrKind::None) r.errKind = TailnetErrKind::Fatal;
+            }
+            return r;
         };
-        Tailnet current;
-        try {
-            current = attempt();
-        } catch (const TailnetTransientError& e) {
-            if (wasConnected) {
-                for (int i = 0; i < 10 && !quitting; ++i) Sleep(200);
-                if (quitting) return;
-                try {
-                    current = attempt();
-                } catch (const std::exception& retryErr) {
-                    current.authority.clear();
-                    current.error = retryErr.what();
-                }
-            } else {
-                current.authority.clear();
-                current.error = e.what();
-            }
-        } catch (const std::exception& e) {
+        TailnetResult res = attempt();
+        if (!res.ok() && res.errKind == TailnetErrKind::Transient && wasConnected) {
+            for (int i = 0; i < 10 && !quitting; ++i) Sleep(200);
+            if (quitting) return;
+            res = attempt();
+        }
+        Tailnet current = std::move(res.net);
+        if (!res.ok()) {
             current.authority.clear();
-            current.error = e.what();
+            current.error = res.error;
         }
         std::lock_guard lock(mutex);
         net = std::move(current);
@@ -252,9 +253,7 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     };
     auto restoreModes = [&] {
         bool complete=true;
-        try {
-            for (auto& d : available()) if (!modes::restore(d)) complete=false;
-        } catch (...) { complete=false; }
+        for (auto& d : available()) if (!modes::restore(d)) complete=false;
         return complete;
     };
     using Clock = std::chrono::steady_clock;
@@ -325,9 +324,9 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         boundDirectPort = 0;
     };
 
-    auto applyDirectConfigLocked = [&](const DirectConfig& next, bool persist) {
+    auto applyDirectConfigLocked = [&](const DirectConfig& next, bool persist, std::string* applyErr = nullptr) -> bool {
         if (!next.enabled) {
-            if (persist) saveDirectConfig(next);
+            if (persist && !saveDirectConfig(next, applyErr)) return false;
             if (directServer) directServer->stop();
             if (directThread.joinable()) directThread.join();
             directServer.reset();
@@ -335,17 +334,24 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             std::lock_guard lock(mutex);
             directCfg = next;
             directError.clear();
-            return;
+            return true;
         }
         if (directServer && boundDirectPort == next.port) {
-            if (persist) saveDirectConfig(next);
+            if (persist && !saveDirectConfig(next, applyErr)) return false;
             std::lock_guard lock(mutex);
             directCfg = next;
             directError.clear();
-            return;
+            return true;
         }
 
         auto srv = std::make_unique<http::Server>();
+        if (!srv->wsaOk()) {
+            std::string err = "Winsock initialization failed";
+            if (applyErr) *applyErr = err;
+            std::lock_guard lock(mutex);
+            directError = err;
+            return false;
+        }
         srv->set_pre_routing_handler([&](const Req& r, Res& res) {
             DirectConfig cfgCopy;
             {
@@ -494,27 +500,22 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
         if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
+            if (applyErr) *applyErr = err;
             std::lock_guard lock(mutex);
             directError = err;
-            throw std::runtime_error(err);
+            return false;
         }
         // Persist before tearing down the old listener so save failure cleanly rolls back `srv`.
-        if (persist) saveDirectConfig(next);
+        if (persist && !saveDirectConfig(next, applyErr)) {
+            srv->stop();
+            return false;
+        }
         if (directServer) directServer->stop();
         if (directThread.joinable()) directThread.join();
         directServer.reset();
         boundDirectPort = 0;
         http::Server* raw = srv.get();
-        std::thread nextThread;
-        try {
-            nextThread = std::thread([raw] { raw->listen_after_bind(); });
-        } catch (...) {
-            srv->stop();
-            std::lock_guard lock(mutex);
-            directCfg.enabled = false;
-            directError = "Could not start Direct Network listener thread";
-            throw;
-        }
+        std::thread nextThread([raw] { raw->listen_after_bind(); });
         {
             std::lock_guard lock(mutex);
             directCfg = next;
@@ -523,6 +524,7 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         directServer = std::move(srv);
         boundDirectPort = next.port;
         directThread = std::move(nextThread);
+        return true;
     };
 
     struct ProgressiveDiscovery {
@@ -577,7 +579,10 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
         size_t seen = 0;
         if (r.has_param("seen")) {
-            try { seen = static_cast<size_t>(std::stoull(r.get_param_value("seen"))); } catch (...) { seen = 0; }
+            auto val = r.get_param_value("seen");
+            uint64_t parsed = 0;
+            auto [end, ec] = std::from_chars(val.data(), val.data() + val.size(), parsed);
+            if (ec == std::errc{} && end == val.data() + val.size()) seen = static_cast<size_t>(parsed);
         }
         std::thread prevWorker;
         std::vector<TailnetPeer> snapshot;
@@ -618,9 +623,13 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     server.Post("/api/settings", [&](const Req& r,Res& res){
         if (!local(r) || test) return replyError(res, "Local settings required", 403);
         auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
         const bool langChanged = body.isObject() && body.contains("language");
-        saveSettings(body);
+        std::string saveErr;
+        if (!saveSettings(body, &saveErr)) {
+            return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
+        }
         const std::string resolved = resolvedLanguage();
         if (langChanged) {
             auto msgDoc = MutJsonDoc::object();
@@ -642,8 +651,9 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     server.Post("/api/direct", [&](const Req& r, Res& res){
         if (!local(r) || (test && !options)) return replyError(res, "Local access required.", 403);
         auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
-        if (!body.isObject()) throw std::invalid_argument("Expected a JSON object");
+        if (!body.isObject()) return replyError(res, "Expected a JSON object", 400);
         std::vector<std::shared_ptr<Session>> revoked;
         {
             std::lock_guard dlock(directServerMutex);
@@ -663,13 +673,15 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                     return replyError(res, "Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", 400);
                 next.port = static_cast<uint16_t>(p);
             }
-            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty()))
-                next.token = generateDirectToken();
+            if (body.boolean("rotateToken", false) || (next.enabled && next.token.empty())) {
+                std::string tokErr;
+                next.token = generateDirectToken(&tokErr);
+                if (next.token.empty()) return replyError(res, tokErr.empty() ? "Failed to generate random token" : tokErr, 500);
+            }
             const bool revokeDirect = (!next.enabled && prev.enabled) || (next.token != prev.token);
-            try {
-                applyDirectConfigLocked(next, !test);
-            } catch (const std::exception& e) {
-                return replyError(res, e.what(), 500);
+            std::string applyErr;
+            if (!applyDirectConfigLocked(next, !test, &applyErr)) {
+                return replyError(res, applyErr.empty() ? "Could not apply Direct Network settings" : applyErr, 500);
             }
             if (revokeDirect) {
                 std::lock_guard lock(mutex);
@@ -689,11 +701,14 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     });
     if (port == 0) port = server.bind_to_any_port("127.0.0.1");
     else if (!server.bind_to_port("127.0.0.1", port)) port = -1;
-    if (port <= 0) throw std::runtime_error("TailRemote port is already in use");
+    if (port <= 0) {
+        if (errOut) *errOut = "TailRemote port is already in use";
+        return false;
+    }
     localHost = "127.0.0.1:" + std::to_string(port);
     if (!test && directCfg.enabled) {
         std::lock_guard dlock(directServerMutex);
-        try { applyDirectConfigLocked(directCfg, false); } catch (...) {}
+        applyDirectConfigLocked(directCfg, false);
     }
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
@@ -790,5 +805,6 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     joinProgDisc();
     sessions.clear();
     if (physicalModes) restoreModes();
+    return true;
 }
 }

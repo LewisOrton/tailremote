@@ -1,6 +1,7 @@
 #include "InstallerInternal.h"
 #include "I18n.h"
 #include "LzmaBcj.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
@@ -42,10 +43,12 @@ bool isServiceInstalled() {
     return exists;
 }
 
-std::filesystem::path selfPath() {
+namespace fs = tv::fs;
+
+std::wstring selfPath() {
     wchar_t buf[MAX_PATH]{};
     DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return n ? std::filesystem::path(buf, buf + n) : std::filesystem::path();
+    return n ? std::wstring(buf, buf + n) : std::wstring();
 }
 
 std::wstring defaultInstallDir() {
@@ -61,22 +64,20 @@ std::wstring defaultInstallDir() {
     }
     PWSTR pf = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &pf)) && pf) {
-        auto p = (std::filesystem::path(pf) / L"TailRemote").wstring();
+        auto p = fs::join(pf, L"TailRemote");
         CoTaskMemFree(pf);
         return p;
     }
     return L"C:\\Program Files\\TailRemote";
 }
 
-static std::wstring normalizeDirPath(const std::filesystem::path &p) {
-    std::error_code ec;
-    auto norm = std::filesystem::weakly_canonical(p, ec);
-    std::wstring s = (ec ? p.lexically_normal() : norm).wstring();
+static std::wstring normalizeDirPath(const std::wstring &p) {
+    std::wstring s = fs::weaklyCanonical(p);
     while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
     return s;
 }
 
-static bool isRegisteredInstallDir(const std::filesystem::path &candidate) {
+static bool isRegisteredInstallDir(const std::wstring &candidate) {
     std::wstring candNorm = normalizeDirPath(candidate);
     if (candNorm.empty()) return false;
     for (HKEY root : {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER}) {
@@ -92,23 +93,22 @@ static bool isRegisteredInstallDir(const std::filesystem::path &candidate) {
     return false;
 }
 
-bool isSafeInstallDir(const std::filesystem::path &dir, std::wstring &errOut) {
-    if (dir.empty() || !dir.is_absolute()) {
+bool isSafeInstallDir(const std::wstring &dir, std::wstring &errOut) {
+    if (dir.empty() || !fs::isAbsolute(dir)) {
         errOut = L"Please choose a valid absolute install folder.";
         return false;
     }
-    auto norm = dir.lexically_normal();
-    if (norm == norm.root_path()) {
+    auto norm = fs::normalize(dir);
+    if (fs::isRootPath(norm)) {
         errOut = L"Cannot install directly into a drive root.";
         return false;
     }
-    std::error_code ec;
-    if (!std::filesystem::exists(norm, ec)) return true;
-    if (!std::filesystem::is_directory(norm, ec)) {
+    if (!fs::exists(norm)) return true;
+    if (!fs::isDirectory(norm)) {
         errOut = L"Selected path is not a folder.";
         return false;
     }
-    if (std::filesystem::is_empty(norm, ec) && !ec) return true;
+    if (fs::isEmptyDir(norm)) return true;
     if (isRegisteredInstallDir(norm)) return true;
     errOut = L"Selected folder is not empty. Choose an empty folder or the existing TailRemote folder.";
     return false;
@@ -179,18 +179,18 @@ static void updateSystemPath(const std::wstring &dir, bool add) {
     RegCloseKey(key);
 }
 
-static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::filesystem::path &targetExe) {
+static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &targetExe) {
     PWSTR folder = nullptr;
     if (FAILED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) || !folder)
         return;
-    auto linkPath = std::filesystem::path(folder) / L"TailRemote.lnk";
+    auto linkPath = fs::join(folder, L"TailRemote.lnk");
     CoTaskMemFree(folder);
 
     ComPtr<IShellLinkW> link;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))))
         return;
     link->SetPath(targetExe.c_str());
-    link->SetWorkingDirectory(targetExe.parent_path().c_str());
+    link->SetWorkingDirectory(fs::parentPath(targetExe).c_str());
     link->SetDescription(L"TailRemote Remote Desktop");
     link->SetIconLocation(targetExe.c_str(), 0);
     ComPtr<IPersistFile> pf;
@@ -202,17 +202,16 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::filesyste
 static void removeShortcutAt(const KNOWNFOLDERID &folderId) {
     PWSTR folder = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) && folder) {
-        std::error_code ec;
-        std::filesystem::remove(std::filesystem::path(folder) / L"TailRemote.lnk", ec);
+        fs::removePath(fs::join(folder, L"TailRemote.lnk"));
         CoTaskMemFree(folder);
     }
 }
 
-static void createStartMenuShortcut(const std::filesystem::path &targetExe) {
+static void createStartMenuShortcut(const std::wstring &targetExe) {
     createShortcutAt(FOLDERID_CommonPrograms, targetExe);
 }
 
-static void createDesktopShortcut(const std::filesystem::path &targetExe) {
+static void createDesktopShortcut(const std::wstring &targetExe) {
     createShortcutAt(FOLDERID_PublicDesktop, targetExe);
 }
 
@@ -281,7 +280,7 @@ static void enableProcessPrivilege(const wchar_t *privName) {
     CloseHandle(tok);
 }
 
-static bool hardenInstallDirAcl(const std::filesystem::path &targetDir, std::wstring &errOut) {
+static bool hardenInstallDirAcl(const std::wstring &targetDir, std::wstring &errOut) {
     enableProcessPrivilege(SE_TAKE_OWNERSHIP_NAME);
     enableProcessPrivilege(SE_RESTORE_NAME);
 
@@ -305,7 +304,7 @@ static bool hardenInstallDirAcl(const std::filesystem::path &targetDir, std::wst
               GetSecurityDescriptorDacl(sd, &daclPresent, &dacl, &daclDefaulted) && daclPresent && dacl != nullptr;
     DWORD secErr = ok ? ERROR_SUCCESS : GetLastError();
     if (ok) {
-        std::wstring pathStr = targetDir.wstring();
+        std::wstring pathStr = targetDir;
         secErr = SetNamedSecurityInfoW(
             pathStr.data(), SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
@@ -320,8 +319,8 @@ static bool hardenInstallDirAcl(const std::filesystem::path &targetDir, std::wst
     return true;
 }
 
-static std::vector<std::filesystem::path> readManifestLines(const std::filesystem::path &manifestPath) {
-    std::vector<std::filesystem::path> out;
+static std::vector<std::wstring> readManifestLines(const std::wstring &manifestPath) {
+    std::vector<std::wstring> out;
     HANDLE f = CreateFileW(manifestPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return out;
@@ -353,9 +352,8 @@ static std::vector<std::filesystem::path> readManifestLines(const std::filesyste
     return out;
 }
 
-static bool hasReparsePoint(const std::filesystem::path &p) {
-    DWORD attr = GetFileAttributesW(p.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+static bool hasReparsePoint(const std::wstring &p) {
+    return fs::isReparsePoint(p);
 }
 
 static bool parseTarNumStrict(const uint8_t *field, size_t len, uint64_t &out) {
@@ -401,9 +399,9 @@ static bool isReservedDosSegment(std::string_view part) {
     return false;
 }
 
-static bool sanitizeTarPathStrict(const std::string &raw, std::filesystem::path &relOut) {
+static bool sanitizeTarPathStrict(const std::string &raw, std::wstring &relOut) {
     if (raw.empty() || raw[0] == '/' || raw[0] == '\\' || raw.find('\0') != std::string::npos) return false;
-    std::filesystem::path built;
+    std::wstring built;
     size_t pos = 0;
     while (pos < raw.size()) {
         while (pos < raw.size() && (raw[pos] == '/' || raw[pos] == '\\')) ++pos;
@@ -419,19 +417,18 @@ static bool sanitizeTarPathStrict(const std::string &raw, std::filesystem::path 
             if (c < 0x20 || c == ':' || c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*')
                 return false;
         }
-        built /= tv::i18n::toWide(std::string(seg));
+        built = fs::join(built, tv::i18n::toWide(std::string(seg)));
     }
-    if (built.empty() || built.is_absolute()) return false;
+    if (built.empty() || fs::isAbsolute(built)) return false;
     relOut = std::move(built);
     return true;
 }
 
-static bool extractTarStrict(const uint8_t *data, size_t size, const std::filesystem::path &stageDir,
+static bool extractTarStrict(const uint8_t *data, size_t size, const std::wstring &stageDir,
                              std::wstring &errOut) {
     size_t off = 0;
     std::string paxPath, gnuName;
     std::optional<uint64_t> paxSize;
-    std::error_code ec;
     while (off + 512 <= size) {
         const uint8_t *hdr = data + off;
         bool allZero = true;
@@ -544,18 +541,16 @@ static bool extractTarStrict(const uint8_t *data, size_t size, const std::filesy
         gnuName.clear();
         paxSize.reset();
 
-        std::filesystem::path relPath;
+        std::wstring relPath;
         if (!sanitizeTarPathStrict(rawPath, relPath)) {
             errOut = L"Unsafe path in installer payload.";
             return false;
         }
-        auto outPath = stageDir / relPath;
+        auto outPath = fs::join(stageDir, relPath);
         if (type == '5') {
-            std::filesystem::create_directories(outPath, ec);
-            if (ec) { errOut = L"Could not create staged directory."; return false; }
+            if (!fs::createDirectories(outPath)) { errOut = L"Could not create staged directory."; return false; }
         } else {
-            std::filesystem::create_directories(outPath.parent_path(), ec);
-            if (ec) { errOut = L"Could not create staged parent directory."; return false; }
+            if (!fs::createDirectories(fs::parentPath(outPath))) { errOut = L"Could not create staged parent directory."; return false; }
             HANDLE f = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                                    FILE_ATTRIBUTE_NORMAL, nullptr);
             if (f == INVALID_HANDLE_VALUE) { errOut = L"Could not write staged file."; return false; }
@@ -582,7 +577,7 @@ static bool extractTarStrict(const uint8_t *data, size_t size, const std::filesy
 }
 
 static bool extractProtectedPayloadFromSetupExe(const std::wstring &setupExePath,
-                                                std::filesystem::path &stageDirOut,
+                                                std::wstring &stageDirOut,
                                                 std::wstring &errOut) {
     HMODULE mod = LoadLibraryExW(setupExePath.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE);
     if (!mod) {
@@ -620,17 +615,15 @@ static bool extractProtectedPayloadFromSetupExe(const std::wstring &setupExePath
     }
     SIZE_T actualSize = tarData.size();
 
-    wchar_t tmp[MAX_PATH]{};
-    GetTempPathW(ARRAYSIZE(tmp), tmp);
+    std::wstring tmp = fs::tempDirectory();
     LARGE_INTEGER qpc{};
     QueryPerformanceCounter(&qpc);
     uint64_t nonce = (static_cast<uint64_t>(GetCurrentProcessId()) << 32) ^
                      static_cast<uint64_t>(qpc.QuadPart) ^ static_cast<uint64_t>(GetTickCount64());
-    std::filesystem::path stageDir;
+    std::wstring stageDir;
     bool created = false;
     for (uint64_t attempt = 0; attempt < 32; ++attempt) {
-        stageDir = std::filesystem::path(tmp) /
-                   (L"TailRemote-elev-" + std::to_wstring(nonce + attempt * 0x9E3779B97F4A7C15ULL));
+        stageDir = fs::join(tmp, L"TailRemote-elev-" + std::to_wstring(nonce + attempt * 0x9E3779B97F4A7C15ULL));
         if (CreateDirectoryW(stageDir.c_str(), nullptr)) {
             created = true;
             break;
@@ -641,10 +634,9 @@ static bool extractProtectedPayloadFromSetupExe(const std::wstring &setupExePath
         errOut = L"Could not create protected staging directory.";
         return false;
     }
-    std::error_code ec;
     if (!hardenInstallDirAcl(stageDir, errOut) ||
         !extractTarStrict(tarData.data(), actualSize, stageDir, errOut)) {
-        std::filesystem::remove_all(stageDir, ec);
+        fs::removeAll(stageDir);
         return false;
     }
     stageDirOut = std::move(stageDir);
@@ -652,25 +644,24 @@ static bool extractProtectedPayloadFromSetupExe(const std::wstring &setupExePath
 }
 
 bool performInstall(const std::wstring &targetDirStr, bool installService, bool desktopShortcut, std::wstring &errOut) {
-    std::filesystem::path targetDir(targetDirStr);
+    std::wstring targetDir = fs::stripTrailingSeparators(fs::normalize(targetDirStr));
     if (!isSafeInstallDir(targetDir, errOut)) {
         return false;
     }
 
-    std::filesystem::path ownedStageDir;
-    std::filesystem::path sourceRoot;
+    std::wstring ownedStageDir;
+    std::wstring sourceRoot;
     if (!gSetupExe.empty()) {
         if (!extractProtectedPayloadFromSetupExe(gSetupExe, ownedStageDir, errOut)) {
             return false;
         }
         sourceRoot = ownedStageDir;
     } else {
-        sourceRoot = gPayloadDir.empty() ? selfPath().parent_path() : std::filesystem::path(gPayloadDir);
+        sourceRoot = gPayloadDir.empty() ? fs::parentPath(selfPath()) : gPayloadDir;
     }
     auto cleanupOwned = [&] {
         if (!ownedStageDir.empty()) {
-            std::error_code ec;
-            std::filesystem::remove_all(ownedStageDir, ec);
+            fs::removeAll(ownedStageDir);
         }
     };
 
@@ -679,9 +670,9 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         errOut = L"Refusing to install from a symlinked staging directory.";
         return false;
     }
-    if (std::filesystem::exists(sourceRoot / L"TailRemote" / L"TailRemote.exe"))
-        sourceRoot = sourceRoot / L"TailRemote";
-    if (hasReparsePoint(sourceRoot) || !std::filesystem::exists(sourceRoot / L"TailRemote.exe")) {
+    if (fs::exists(fs::join(fs::join(sourceRoot, L"TailRemote"), L"TailRemote.exe")))
+        sourceRoot = fs::join(sourceRoot, L"TailRemote");
+    if (hasReparsePoint(sourceRoot) || !fs::exists(fs::join(sourceRoot, L"TailRemote.exe"))) {
         cleanupOwned();
         errOut = L"Installer payload directory does not contain TailRemote.exe.";
         return false;
@@ -689,9 +680,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
 
     stopRunningInstances();
 
-    std::error_code ec;
-    std::filesystem::create_directories(targetDir, ec);
-    if (ec || hasReparsePoint(targetDir)) {
+    if (!fs::createDirectories(targetDir) || hasReparsePoint(targetDir)) {
         cleanupOwned();
         errOut = L"Could not create install directory.";
         return false;
@@ -705,37 +694,43 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     }
 
     // Read previous install manifest (if upgrading) so retired files can be cleaned up after copy
-    std::vector<std::filesystem::path> previousRelPaths;
-    auto manifestPath = targetDir / L"install-manifest.txt";
-    if (std::filesystem::is_regular_file(manifestPath, ec)) {
+    std::vector<std::wstring> previousRelPaths;
+    auto manifestPath = fs::join(targetDir, L"install-manifest.txt");
+    if (fs::isRegularFile(manifestPath)) {
         previousRelPaths = readManifestLines(manifestPath);
     }
 
     std::vector<std::wstring> installedRelPaths;
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(sourceRoot, ec)) {
-        if (hasReparsePoint(entry.path())) {
-            cleanupOwned();
+    bool copyOk = true;
+    const bool enumOk = fs::forEachRecursive(sourceRoot, [&](const fs::DirEntry &entry) {
+        if (entry.isReparsePoint()) {
             errOut = L"Refusing to copy symlink/reparse point from payload.";
+            copyOk = false;
             return false;
         }
-        auto rel = std::filesystem::relative(entry.path(), sourceRoot, ec);
-        auto dst = targetDir / rel;
-        if (entry.is_directory()) {
-            std::filesystem::create_directories(dst, ec);
-            continue;
+        auto dst = fs::join(targetDir, entry.relPath);
+        if (entry.isDirectory()) {
+            fs::createDirectories(dst);
+            return true;
         }
-        std::filesystem::create_directories(dst.parent_path(), ec);
+        fs::createDirectories(fs::parentPath(dst));
         bool copied = false;
         for (int attempt = 0; attempt < 12; ++attempt) {
-            if (CopyFileW(entry.path().c_str(), dst.c_str(), FALSE)) { copied = true; break; }
+            if (CopyFileW(entry.path.c_str(), dst.c_str(), FALSE)) { copied = true; break; }
             Sleep(250);
         }
         if (!copied) {
-            cleanupOwned();
-            errOut = L"Could not copy " + rel.wstring() + L" (file in use).";
+            errOut = L"Could not copy " + entry.relPath + L" (file in use).";
+            copyOk = false;
             return false;
         }
-        installedRelPaths.push_back(rel.wstring());
+        installedRelPaths.push_back(entry.relPath);
+        return true;
+    });
+    if (!copyOk || !enumOk) {
+        if (errOut.empty()) errOut = L"Could not enumerate payload directory.";
+        cleanupOwned();
+        return false;
     }
     cleanupOwned();
 
@@ -749,29 +744,25 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         };
         std::set<std::wstring> currentSet;
         for (const auto &rel : installedRelPaths) {
-            currentSet.insert(lowerW(std::filesystem::path(rel).lexically_normal().wstring()));
+            currentSet.insert(lowerW(fs::normalize(rel)));
         }
-        std::set<std::filesystem::path> candidateDirs;
+        std::set<std::wstring> candidateDirs;
         for (const auto &oldRel : previousRelPaths) {
-            if (oldRel.empty() || oldRel.is_absolute()) continue;
-            bool safe = true;
-            for (const auto &part : oldRel) {
-                if (part == L".." || part == L".") { safe = false; break; }
-            }
-            if (!safe) continue;
-            auto normRel = oldRel.lexically_normal();
-            if (currentSet.count(lowerW(normRel.wstring())) != 0) continue;
-            auto full = (targetDir / normRel).lexically_normal();
-            std::filesystem::remove(full, ec);
-            for (auto p = full.parent_path(); p != targetDir && p != p.parent_path(); p = p.parent_path()) {
+            if (!fs::isSafeRelative(oldRel)) continue;
+            auto normRel = fs::normalize(oldRel);
+            if (currentSet.count(lowerW(normRel)) != 0) continue;
+            auto full = fs::normalize(fs::join(targetDir, normRel));
+            fs::removePath(full);
+            for (auto p = fs::parentPath(full); _wcsicmp(p.c_str(), targetDir.c_str()) != 0 && p != fs::parentPath(p);
+                 p = fs::parentPath(p)) {
                 candidateDirs.insert(p);
             }
         }
-        std::vector<std::filesystem::path> sortedDirs(candidateDirs.begin(), candidateDirs.end());
+        std::vector<std::wstring> sortedDirs(candidateDirs.begin(), candidateDirs.end());
         std::sort(sortedDirs.begin(), sortedDirs.end(),
-                  [](const auto &a, const auto &b) { return a.wstring().size() > b.wstring().size(); });
+                  [](const auto &a, const auto &b) { return a.size() > b.size(); });
         for (const auto &d : sortedDirs) {
-            std::filesystem::remove(d, ec);
+            fs::removePath(d);
         }
     }
 
@@ -795,22 +786,22 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         }
     }
 
-    auto hostExe = targetDir / L"TailRemote.exe";
+    auto hostExe = fs::join(targetDir, L"TailRemote.exe");
 
     // Add Windows Defender Firewall allow rule for TailRemote.exe
     wchar_t sysDir[MAX_PATH]{};
     GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto netsh = (std::filesystem::path(sysDir) / L"netsh.exe").wstring();
+    auto netsh = fs::join(sysDir, L"netsh.exe");
     runHidden(netsh, L"\"" + netsh + L"\" advfirewall firewall delete rule name=\"TailRemote\"", 10000);
     runHidden(netsh,
               L"\"" + netsh + L"\" advfirewall firewall add rule name=\"TailRemote\" dir=in action=allow program=\"" +
-                  hostExe.wstring() + L"\" enable=yes profile=any",
+                  hostExe + L"\" enable=yes profile=any",
               10000);
 
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
     createStartMenuShortcut(hostExe);
     if (desktopShortcut) createDesktopShortcut(hostExe);
-    updateSystemPath(targetDir.wstring(), true);
+    updateSystemPath(targetDir, true);
 
     // Registry metadata + Add/Remove Programs
     auto setRegSz = [](HKEY root, const wchar_t *sub, const wchar_t *name, const std::wstring &val) {
@@ -821,30 +812,30 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     };
     constexpr auto kAppKey = L"Software\\TailRemote";
     constexpr auto kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TailRemote";
-    setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"InstallLocation", targetDir.wstring());
+    setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"Version", gVersion);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", L"TailRemote");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayVersion", gVersion);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"Publisher", L"TailRemote");
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayIcon", hostExe.wstring());
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"InstallLocation", targetDir.wstring());
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayIcon", hostExe);
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"UninstallString",
-             L"\"" + hostExe.wstring() + L"\" --setup --uninstall");
+             L"\"" + hostExe + L"\" --setup --uninstall");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"QuietUninstallString",
-             L"\"" + hostExe.wstring() + L"\" --setup --uninstall /VERYSILENT");
+             L"\"" + hostExe + L"\" --setup --uninstall /VERYSILENT");
     setRegDw(HKEY_LOCAL_MACHINE, kUninstKey, L"NoModify", 1);
     setRegDw(HKEY_LOCAL_MACHINE, kUninstKey, L"NoRepair", 1);
 
     if (installService) {
         DWORD svcCode = 1;
-        if (!runHidden(hostExe.wstring(), L"\"" + hostExe.wstring() + L"\" --install-service", 20000, &svcCode) ||
+        if (!runHidden(hostExe, L"\"" + hostExe + L"\" --install-service", 20000, &svcCode) ||
             svcCode != 0) {
             errOut = L"Could not install or start the Remote Unlock service (code " + std::to_wstring(svcCode) + L").";
             return false;
         }
     } else if (isServiceInstalled()) {
         DWORD svcCode = 1;
-        if (!runHidden(hostExe.wstring(), L"\"" + hostExe.wstring() + L"\" --uninstall-service", 15000, &svcCode) ||
+        if (!runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000, &svcCode) ||
             svcCode != 0) {
             errOut = L"Could not remove the existing Remote Unlock service (code " + std::to_wstring(svcCode) + L").";
             return false;
@@ -854,32 +845,31 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
 }
 
 bool performUninstall(std::wstring &errOut) {
-    std::filesystem::path targetDir(defaultInstallDir());
-    auto hostExe = targetDir / L"TailRemote.exe";
-    if (std::filesystem::exists(hostExe)) {
-        runHidden(hostExe.wstring(), L"\"" + hostExe.wstring() + L"\" --uninstall-service", 15000);
+    std::wstring targetDir = fs::stripTrailingSeparators(fs::normalize(defaultInstallDir()));
+    auto hostExe = fs::join(targetDir, L"TailRemote.exe");
+    if (fs::exists(hostExe)) {
+        runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000);
     }
     stopRunningInstances();
 
     wchar_t sysDir[MAX_PATH]{};
     GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto netsh = (std::filesystem::path(sysDir) / L"netsh.exe").wstring();
+    auto netsh = fs::join(sysDir, L"netsh.exe");
     runHidden(netsh, L"\"" + netsh + L"\" advfirewall firewall delete rule name=\"TailRemote\"", 10000);
 
     removeShortcuts();
-    updateSystemPath(targetDir.wstring(), false);
+    updateSystemPath(targetDir, false);
     RegDeleteKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"TailRemote");
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\TailRemote");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TailRemote");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"Software\\TailRemote");
 
     // Remove only TailRemote-installed files (manifest-driven, never recursive delete of user files)
-    std::error_code ec;
-    if (!targetDir.empty() && targetDir.is_absolute() && targetDir.lexically_normal() != targetDir.root_path() &&
-        std::filesystem::is_directory(targetDir, ec)) {
-        std::vector<std::filesystem::path> relFiles;
-        auto manifestPath = targetDir / L"install-manifest.txt";
-        if (std::filesystem::is_regular_file(manifestPath, ec)) {
+    if (!targetDir.empty() && fs::isAbsolute(targetDir) && !fs::isRootPath(targetDir) &&
+        fs::isDirectory(targetDir)) {
+        std::vector<std::wstring> relFiles;
+        auto manifestPath = fs::join(targetDir, L"install-manifest.txt");
+        if (fs::isRegularFile(manifestPath)) {
             relFiles = readManifestLines(manifestPath);
         } else {
             // Fallback for legacy installs predating install-manifest.txt
@@ -887,42 +877,36 @@ bool performUninstall(std::wstring &errOut) {
                 L"TailRemote.exe", L"tailremote.com", L"LICENSE", L"THIRD_PARTY_LICENSES.md",
                 L"Uninstall.exe", L"install-manifest.txt",
             };
-            auto webDir = targetDir / L"Web";
-            if (std::filesystem::is_directory(webDir, ec)) {
-                for (const auto &entry : std::filesystem::recursive_directory_iterator(webDir, ec)) {
-                    if (entry.is_regular_file(ec)) {
-                        relFiles.push_back(std::filesystem::relative(entry.path(), targetDir, ec));
+            auto webDir = fs::join(targetDir, L"Web");
+            if (fs::isDirectory(webDir)) {
+                fs::forEachRecursive(webDir, [&](const fs::DirEntry &entry) {
+                    if (entry.isRegularFile()) {
+                        relFiles.push_back(fs::join(L"Web", entry.relPath));
                     }
-                }
+                });
             }
         }
 
-        std::set<std::filesystem::path> candidateDirs;
-        auto isSafeRelative = [](const std::filesystem::path &rel) -> bool {
-            if (rel.empty() || rel.is_absolute()) return false;
-            for (const auto &part : rel) {
-                if (part == L".." || part == L".") return false;
-            }
-            return true;
-        };
-        auto selfNorm = selfPath().lexically_normal();
+        std::set<std::wstring> candidateDirs;
+        auto selfNorm = fs::normalize(selfPath());
         for (const auto &rel : relFiles) {
-            if (!isSafeRelative(rel)) continue;
-            auto full = (targetDir / rel).lexically_normal();
-            if (_wcsicmp(full.wstring().c_str(), selfNorm.wstring().c_str()) == 0) continue;
-            std::filesystem::remove(full, ec);
-            for (auto p = full.parent_path(); p != targetDir && p != p.parent_path(); p = p.parent_path()) {
+            if (!fs::isSafeRelative(rel)) continue;
+            auto full = fs::normalize(fs::join(targetDir, rel));
+            if (_wcsicmp(full.c_str(), selfNorm.c_str()) == 0) continue;
+            fs::removePath(full);
+            for (auto p = fs::parentPath(full); _wcsicmp(p.c_str(), targetDir.c_str()) != 0 && p != fs::parentPath(p);
+                 p = fs::parentPath(p)) {
                 candidateDirs.insert(p);
             }
         }
-        std::filesystem::remove(manifestPath, ec);
+        fs::removePath(manifestPath);
 
-        // Remove empty subdirectories bottom-up (deepest first; remove() refuses non-empty dirs)
-        std::vector<std::filesystem::path> sortedDirs(candidateDirs.begin(), candidateDirs.end());
+        // Remove empty subdirectories bottom-up (deepest first; removePath refuses non-empty dirs)
+        std::vector<std::wstring> sortedDirs(candidateDirs.begin(), candidateDirs.end());
         std::sort(sortedDirs.begin(), sortedDirs.end(),
-                  [](const auto &a, const auto &b) { return a.wstring().size() > b.wstring().size(); });
+                  [](const auto &a, const auto &b) { return a.size() > b.size(); });
         for (const auto &d : sortedDirs) {
-            std::filesystem::remove(d, ec);
+            fs::removePath(d);
         }
 
         // Elevated deferred cleanup: wait for the setup UI (or self) to exit, then delete
@@ -936,18 +920,18 @@ bool performUninstall(std::wstring &errOut) {
             out.push_back(L'\'');
             return out;
         };
-        auto legacyUninstall = (targetDir / L"Uninstall.exe").wstring();
+        auto legacyUninstall = fs::join(targetDir, L"Uninstall.exe");
         MoveFileExW(hostExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 
         DWORD waitPid = gSetupUiPid ? gSetupUiPid : GetCurrentProcessId();
-        auto psExe = (std::filesystem::path(sysDir) / L"WindowsPowerShell" / L"v1.0" / L"powershell.exe").wstring();
+        auto psExe = fs::join(fs::join(fs::join(sysDir, L"WindowsPowerShell"), L"v1.0"), L"powershell.exe");
         std::wstring script =
             L"Wait-Process -Id " + std::to_wstring(waitPid) + L" -ErrorAction SilentlyContinue; "
             L"Start-Sleep -Milliseconds 300; "
-            L"Remove-Item -LiteralPath " + psSingleQuote(hostExe.wstring()) + L"," + psSingleQuote(legacyUninstall) +
+            L"Remove-Item -LiteralPath " + psSingleQuote(hostExe) + L"," + psSingleQuote(legacyUninstall) +
             L" -Force -ErrorAction SilentlyContinue; "
-            L"try { [System.IO.Directory]::Delete(" + psSingleQuote(targetDir.wstring()) + L", $false) } catch {}";
+            L"try { [System.IO.Directory]::Delete(" + psSingleQuote(targetDir) + L", $false) } catch {}";
         std::wstring cleanup = L"\"" + psExe + L"\" -NoProfile -NonInteractive -WindowStyle Hidden -Command \"" + script + L"\"";
         STARTUPINFOW si{};
         si.cb = sizeof(si);

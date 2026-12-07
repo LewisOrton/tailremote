@@ -1,9 +1,9 @@
 #include "Service.h"
 #include "DesktopSync.h"
 #include "Tailnet.h"
+#include "WinFs.h"
 #include <wtsapi32.h>
 #include <cstdio>
-#include <filesystem>
 #include <string>
 #include <thread>
 #include <chrono>
@@ -89,8 +89,8 @@ HANDLE launchHostInSession(DWORD sessionId) {
     if (!SetTokenInformation(dupToken, TokenSessionId, &sessionId, sizeof(sessionId)))
         return nullptr;
 
-    std::wstring cmd = L"\"" + (executableDirectory() / L"TailRemote.exe").wstring() + L"\" --host";
-    std::wstring dir = executableDirectory().wstring();
+    std::wstring dir = executableDirectory();
+    std::wstring cmd = L"\"" + fs::join(dir, L"TailRemote.exe") + L"\" --host";
     wchar_t desktop[] = L"winsta0\\default";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -283,7 +283,7 @@ int installService() {
     stopUserHost();
     ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)};
     if (!scm) return 1;
-    std::wstring binPath = L"\"" + (executableDirectory() / L"TailRemote.exe").wstring() + L"\" --service";
+    std::wstring binPath = L"\"" + fs::join(executableDirectory(), L"TailRemote.exe") + L"\" --service";
     ScHandle svc{OpenServiceW(scm, kServiceName, SERVICE_ALL_ACCESS)};
     if (!svc) {
         svc.h = CreateServiceW(

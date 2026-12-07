@@ -1,4 +1,5 @@
 #include "HttpClient.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <memory>
@@ -136,7 +137,7 @@ bool getString(const std::wstring& url,
 }
 
 bool downloadFile(const std::wstring& url,
-                  const std::filesystem::path& dest,
+                  const std::wstring& dest,
                   std::string& error,
                   const wchar_t* userAgent,
                   uint64_t maxBytes,
@@ -159,11 +160,9 @@ bool downloadFile(const std::wstring& url,
             contentLength = _wcstoui64(clBuf, nullptr, 10);
         }
     }
-    auto part = dest;
-    part += L".part";
-    std::error_code ec;
-    std::filesystem::remove(part, ec);
-    std::filesystem::remove(dest, ec);
+    std::wstring part = dest + L".part";
+    tv::fs::removePath(part);
+    tv::fs::removePath(dest);
     {
         HANDLE f = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f == INVALID_HANDLE_VALUE) {
@@ -172,7 +171,7 @@ bool downloadFile(const std::wstring& url,
         }
         auto closeAndRemove = [&] {
             CloseHandle(f);
-            std::filesystem::remove(part, ec);
+            tv::fs::removePath(part);
         };
         char buf[32768];
         DWORD read = 0;
@@ -210,7 +209,7 @@ bool downloadFile(const std::wstring& url,
         CloseHandle(f);
     }
     if (!MoveFileExW(part.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-        std::filesystem::remove(part, ec);
+        tv::fs::removePath(part);
         error = "Could not finalize downloaded file";
         return false;
     }

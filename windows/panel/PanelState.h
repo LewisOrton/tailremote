@@ -1,7 +1,6 @@
 #pragma once
 
 #include "PanelInternal.h"
-#include <filesystem>
 #include <thread>
 #include <unordered_map>
 

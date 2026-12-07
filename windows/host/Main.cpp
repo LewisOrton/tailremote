@@ -6,6 +6,7 @@
 #include "Tailnet.h"
 #include "Updater.h"
 #include "VirtualDisplay.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <shellapi.h>
 #include <roapi.h>
@@ -100,7 +101,7 @@ HANDLE acquireTrayMutexWithHandoff(bool serviceMode, bool openPanelOnExisting) {
 }
 
 void panel(const wchar_t* params) {
-    auto app = tv::executableDirectory() / L"TailRemote.exe";
+    auto app = tv::fs::join(tv::executableDirectory(), L"TailRemote.exe");
     std::wstring fullParams = L"--panel";
     if (params && *params) {
         fullParams += L" ";
@@ -181,8 +182,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
         });
         int result = 0;
         RoInitialize(RO_INIT_MULTITHREADED);
-        try { tv::serve(false, quitting); }
-        catch (const std::exception& e) { OutputDebugStringA(e.what()); result = 1; }
+        std::string err;
+        if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err)) {
+            OutputDebugStringA(err.c_str());
+            result = 1;
+        }
         RoUninitialize();
         quitting = true;
         if (watcher.joinable()) watcher.detach();
@@ -229,11 +233,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int show) {
     if (!serviceMode) {
         host = std::thread([&]{
             RoInitialize(RO_INIT_MULTITHREADED);
-            try { tv::serve(false, quitting); }
-            catch (const std::exception& e) {
-                std::wstring text = tv::i18n::toWide(e.what());
+            std::string err;
+            if (!tv::serve(false, quitting, nullptr, nullptr, nullptr, &err)) {
+                std::wstring text = tv::i18n::toWide(err);
                 OutputDebugStringW(text.c_str());
-                MessageBoxW(nullptr,text.c_str(),L"TailRemote",MB_ICONERROR);
+                MessageBoxW(nullptr, text.c_str(), L"TailRemote", MB_ICONERROR);
                 result = 1;
             }
             PostMessageW(window,WM_CLOSE,0,0);

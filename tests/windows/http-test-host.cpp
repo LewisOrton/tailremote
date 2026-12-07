@@ -11,8 +11,11 @@ int wmain(int argc, wchar_t** argv) {
     options.transferDirectory = argv[2];
     options.listening = [](int port) { std::cout << port << std::endl; };
     std::thread input([&] { std::string line; std::getline(std::cin, line); quitting = true; });
-    try { tv::serve(true, quitting, nullptr, nullptr, &options); }
-    catch (const std::exception& e) { std::cerr << e.what() << std::endl; std::exit(1); }
+    std::string err;
+    if (!tv::serve(true, quitting, nullptr, nullptr, &options, &err)) {
+        std::cerr << err << std::endl;
+        std::exit(1);
+    }
     input.join();
     RoUninitialize();
 }

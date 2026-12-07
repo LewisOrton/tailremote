@@ -3,7 +3,6 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -66,7 +65,7 @@ struct Response {
     const std::atomic<bool>* stopFlag = nullptr;
     void set_header(std::string key, std::string value) { headers[std::move(key)] = std::move(value); }
     void set_content(std::string data, std::string type);
-    bool file(const std::filesystem::path& path, std::string type);
+    bool file(const std::wstring& path, std::string type);
 };
 
 class Server {
@@ -75,16 +74,15 @@ public:
     using Handler = std::function<void(const Request&, Response&)>;
     using StreamHandler = std::function<void(const Request&, Response&, const ContentReader&)>;
     using PreRoute = std::function<HandlerResponse(const Request&, Response&)>;
-    using ErrorHandler = std::function<void(const Request&, Response&, std::exception_ptr)>;
     Server();
     ~Server();
+    bool wsaOk() const { return wsaOk_; }
     void Get(std::string path, Handler h) { routes.push_back({"GET", std::move(path), std::move(h), {}}); }
     void Delete(std::string path, Handler h) { routes.push_back({"DELETE", std::move(path), std::move(h), {}}); }
     void Post(std::string path, Handler h) { routes.push_back({"POST", std::move(path), std::move(h), {}}); }
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
-    void set_exception_handler(ErrorHandler h) { error = std::move(h); }
-    void mount(const std::filesystem::path& path) { root = std::filesystem::canonical(path); }
+    void mount(const std::wstring& path);
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }
     void listen_after_bind();
@@ -94,10 +92,10 @@ private:
     int bind(const char*, int);
     void serve(SOCKET, std::string, int);
     bool staticFile(const std::string&, Response&) const;
-    std::filesystem::path root;
+    std::wstring root;
     std::vector<Route> routes;
     PreRoute pre;
-    ErrorHandler error;
+    bool wsaOk_ = false;
     SOCKET listener = INVALID_SOCKET;
     std::atomic<bool> stopping_{false};
     std::mutex mutex;

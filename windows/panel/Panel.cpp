@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "WinFs.h"
 
 namespace panel_ui {
 
@@ -704,8 +705,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (err == 0) {
             wchar_t selfPath[MAX_PATH]{};
             GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-            auto hostExe = std::filesystem::path(selfPath).parent_path() / L"TailRemote.exe";
-            if (std::filesystem::exists(hostExe))
+            auto hostExe = tv::fs::join(tv::fs::parentPath(selfPath), L"TailRemote.exe");
+            if (tv::fs::exists(hostExe))
                 ShellExecuteW(nullptr, L"open", hostExe.c_str(), L"--tray", nullptr, SW_SHOWNORMAL);
         }
         model.remoteUnlock = serviceInstalled();

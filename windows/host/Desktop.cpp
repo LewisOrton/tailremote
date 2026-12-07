@@ -8,44 +8,41 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <stdexcept>
 #include "GraphicsCapture.h"
 #include "WgcTrayBridge.h"
 
 namespace tv {
 Desktop::~Desktop() = default;
-void check(HRESULT result, const char* operation) {
-    if (FAILED(result)) {
-        char message[200];
-        std::snprintf(message, sizeof(message), "%s (HRESULT 0x%08lx)", operation, result);
-        throw std::runtime_error(message);
-    }
+std::string formatHr(HRESULT result, const char* operation) {
+    char message[200];
+    std::snprintf(message, sizeof(message), "%s (HRESULT 0x%08lx)", operation, static_cast<unsigned long>(result));
+    return message;
 }
 
-std::vector<Display> displays() {
+std::vector<Display> displays(std::string* err) {
     ComPtr<IDXGIFactory1> factory;
-    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
+    if (!setHrError(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1", err)) return {};
     std::vector<Display> result;
     for (UINT a = 0;; ++a) {
         ComPtr<IDXGIAdapter1> adapter;
         auto hr = factory->EnumAdapters1(a, &adapter);
         if (hr == DXGI_ERROR_NOT_FOUND) break;
-        check(hr, "EnumAdapters1");
+        if (!setHrError(hr, "EnumAdapters1", err)) return {};
         DXGI_ADAPTER_DESC1 gpu{};
-        check(adapter->GetDesc1(&gpu), "Adapter description");
+        if (!setHrError(adapter->GetDesc1(&gpu), "Adapter description", err)) return {};
         for (UINT o = 0;; ++o) {
             ComPtr<IDXGIOutput> output;
             hr = adapter->EnumOutputs(o, &output);
             if (hr == DXGI_ERROR_NOT_FOUND) break;
-            check(hr, "EnumOutputs");
+            if (!setHrError(hr, "EnumOutputs", err)) return {};
             DXGI_OUTPUT_DESC desc{};
-            check(output->GetDesc(&desc), "Output description");
+            if (!setHrError(output->GetDesc(&desc), "Output description", err)) return {};
             if (!desc.AttachedToDesktop) continue;
             MONITORINFO mi{sizeof(mi)};
             GetMonitorInfoW(desc.Monitor, &mi);
             Display item{};
             item.adapter = adapter;
-            check(output.As(&item.output), "DXGI output");
+            if (!setHrError(output.As(&item.output), "DXGI output", err)) return {};
             UINT dpiX = 96, dpiY = 96;
             if (SUCCEEDED(GetDpiForMonitor(desc.Monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX)
                 item.dpi = dpiX;
@@ -171,29 +168,42 @@ bool compileHlsl(const char* entry, const char* target, ComPtr<ID3DBlob>& blob) 
 }
 } // namespace
 
-Desktop::Desktop(const Display& display) : bounds_(display.bounds), displayName_(display.name), outputDevice_(display.output) {
-    check(D3D11CreateDevice(display.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
-          D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-          nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_), "Create capture device");
+std::unique_ptr<Desktop> Desktop::create(const Display& display, std::string* err) {
+    std::unique_ptr<Desktop> d(new Desktop());
+    if (!d->init(display, err)) return nullptr;
+    return d;
+}
+
+bool Desktop::init(const Display& display, std::string* err) {
+    bounds_ = display.bounds;
+    displayName_ = display.name;
+    outputDevice_ = display.output;
+    if (!setHrError(D3D11CreateDevice(display.adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_), "Create capture device", err))
+        return false;
     ComPtr<ID3D10Multithread> protection;
-    check(context_.As(&protection), "D3D multithread protection");
+    if (!setHrError(context_.As(&protection), "D3D multithread protection", err)) return false;
     protection->SetMultithreadProtected(TRUE);
     DXGI_OUTPUT_DESC desc{};
-    check(display.output->GetDesc(&desc), "Get display geometry");
+    if (!setHrError(display.output->GetDesc(&desc), "Get display geometry", err)) return false;
     monitor_ = desc.Monitor;
     DXGI_ADAPTER_DESC1 adapter{};
-    check(display.adapter->GetDesc1(&adapter), "Get capture adapter LUID");
+    if (!setHrError(display.adapter->GetDesc1(&adapter), "Get capture adapter LUID", err)) return false;
     adapterLuid_ = adapter.AdapterLuid;
     monitorCapture_ = !display.window;
     if (monitorCapture_) switchToInputDesktop();
     if (display.window) {
-        graphics_ = std::make_unique<GraphicsCapture>(monitor_, device_.Get(), display.window);
+        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), display.window, false, false, err);
+        if (!graphics_) return false;
     } else if (isSecureDesktopActive()) {
         outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
     } else if (!openDefaultCapture(false)) {
         if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY ||
-            FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
-            graphics_ = std::make_unique<GraphicsCapture>(monitor_, device_.Get());
+            FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
+            graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err);
+            if (!graphics_) return false;
+        }
     }
     const UINT w = display.bounds.right - display.bounds.left, h = display.bounds.bottom - display.bounds.top;
     width_ = std::max(2, int(w) & ~1);
@@ -206,11 +216,13 @@ Desktop::Desktop(const Display& display) : bounds_(display.bounds), displayName_
     target.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (FAILED(device_->CreateTexture2D(&target, nullptr, &surface_))) {
         target.BindFlags = D3D11_BIND_RENDER_TARGET;
-        check(device_->CreateTexture2D(&target, nullptr, &surface_), "Create NV12 surface");
+        if (!setHrError(device_->CreateTexture2D(&target, nullptr, &surface_), "Create NV12 surface", err))
+            return false;
     }
     if (!initNv12Shader()) {
-        initVideoProcessorFallback(w, h);
+        if (!initVideoProcessorFallback(w, h, err)) return false;
     }
+    return true;
 }
 
 const char* Desktop::captureMode() const {
@@ -275,9 +287,9 @@ bool Desktop::initNv12Shader() {
     return true;
 }
 
-void Desktop::initVideoProcessorFallback(UINT srcWidth, UINT srcHeight) {
-    check(device_.As(&video_), "D3D video device");
-    check(context_.As(&processorContext_), "D3D video context");
+bool Desktop::initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err) {
+    if (!setHrError(device_.As(&video_), "D3D video device", err)) return false;
+    if (!setHrError(context_.As(&processorContext_), "D3D video context", err)) return false;
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
     content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
     content.InputWidth = srcWidth;
@@ -286,11 +298,12 @@ void Desktop::initVideoProcessorFallback(UINT srcWidth, UINT srcHeight) {
     content.OutputHeight = height_;
     content.InputFrameRate = content.OutputFrameRate = {60, 1};
     content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
-    check(video_->CreateVideoProcessorEnumerator(&content, &formats_), "Video conversion formats");
-    check(video_->CreateVideoProcessor(formats_.Get(), 0, &processor_), "Video processor");
+    if (!setHrError(video_->CreateVideoProcessorEnumerator(&content, &formats_), "Video conversion formats", err)) return false;
+    if (!setHrError(video_->CreateVideoProcessor(formats_.Get(), 0, &processor_), "Video processor", err)) return false;
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};
     view.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-    check(video_->CreateVideoProcessorOutputView(surface_.Get(), formats_.Get(), &view, &output_), "NV12 output view");
+    if (!setHrError(video_->CreateVideoProcessorOutputView(surface_.Get(), formats_.Get(), &view, &output_), "NV12 output view", err))
+        return false;
     processorContext_->VideoProcessorSetStreamAutoProcessingMode(processor_.Get(), 0, FALSE);
     ComPtr<ID3D11VideoContext1> vc1;
     ComPtr<ID3D11VideoProcessorEnumerator1> enum1;
@@ -313,17 +326,18 @@ void Desktop::initVideoProcessorFallback(UINT srcWidth, UINT srcHeight) {
         processorContext_->VideoProcessorSetOutputColorSpace(processor_.Get(), &color);
         colorConvertMode_ = "video_processor_legacy";
     }
+    return true;
 }
 
 bool Desktop::openDefaultCapture(bool showCursor) {
     // Try the user-session tray bridge first: returns in 0ms when absent (normal user mode or lock screen),
     // and avoids a 2s in-process WGC stall when running as SYSTEM in service mode.
     if (openBridge(showCursor)) return true;
-    try {
-        graphics_ = std::make_unique<GraphicsCapture>(monitor_, device_.Get(), nullptr, showCursor, true);
+    graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, true);
+    if (graphics_) {
         firstWgcFrameBy_ = GetTickCount64() + 2000;
         return true;
-    } catch (...) {}
+    }
     return false;
 }
 
@@ -378,10 +392,11 @@ ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
     return composited_.Get();
 }
 
-CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
+CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::string* err) {
     cursorShape_ = querySystemCursorShape();
     bool sizeMismatch = false;
-    auto convertFrame = [this, &sizeMismatch](ID3D11Texture2D* texture, auto size) {
+    bool convertFailed = false;
+    auto convertFrame = [this, &sizeMismatch, &convertFailed, err](ID3D11Texture2D* texture, auto size) {
         D3D11_TEXTURE2D_DESC desc{};
         texture->GetDesc(&desc);
         if ((monitorCapture_ && (size.Width != bounds_.right - bounds_.left || size.Height != bounds_.bottom - bounds_.top)) ||
@@ -389,12 +404,17 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
             sizeMismatch = true;
             return;
         }
-        convert(texture);
+        if (!convert(texture, err)) convertFailed = true;
     };
     if (wgcBridge_) {
         cursorEmbedded_ = false;
         if (!isSecureDesktopActive()) {
-            auto result = wgcBridge_->read(timeout, showCursor, [this](auto* texture) { convert(texture); });
+            bool convErr = false;
+            auto result = wgcBridge_->read(timeout, showCursor, [this, &convErr, err](auto* texture) {
+                if (!convert(texture, err)) { convErr = true; return false; }
+                return true;
+            });
+            if (convErr) return CaptureResult::Error;
             if (result == BridgeResult::Frame) return CaptureResult::Frame;
             if (result == BridgeResult::Timeout) return CaptureResult::Timeout;
             if (result == BridgeResult::Recreate) return CaptureResult::Recreate;
@@ -407,16 +427,17 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
     if (graphics_) {
         cursorEmbedded_ = false;
         graphics_->setCursor(showCursor);
-        try {
-            if (graphics_->read(timeout, convertFrame)) {
-                firstWgcFrameBy_ = 0;
-                return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
-            }
-            if (!monitorCapture_ || (!isSecureDesktopActive() &&
-                (!firstWgcFrameBy_ || GetTickCount64() < firstWgcFrameBy_)))
-                return CaptureResult::Timeout;
-        } catch (const winrt::hresult_error&) {
-            if (!monitorCapture_) throw;
+        bool readErr = false;
+        if (graphics_->read(timeout, convertFrame, &readErr, err)) {
+            if (convertFailed) return CaptureResult::Error;
+            firstWgcFrameBy_ = 0;
+            return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
+        }
+        if (readErr) {
+            if (!monitorCapture_) return CaptureResult::Error;
+        } else if (!monitorCapture_ || (!isSecureDesktopActive() &&
+            (!firstWgcFrameBy_ || GetTickCount64() < firstWgcFrameBy_))) {
+            return CaptureResult::Timeout;
         }
         graphics_.reset();
         firstWgcFrameBy_ = 0;
@@ -446,7 +467,8 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
     if (hr == DXGI_ERROR_WAIT_TIMEOUT && (received_ || isSecureDesktopActive())) {
         if (showCursor != lastShowCursor_ && lastFrame_) {
             lastShowCursor_ = showCursor;
-            convert(showCursor ? compositeCursor(lastFrame_.Get()) : lastFrame_.Get());
+            if (!convert(showCursor ? compositeCursor(lastFrame_.Get()) : lastFrame_.Get(), err))
+                return CaptureResult::Error;
             return CaptureResult::Frame;
         }
         return CaptureResult::Timeout;
@@ -467,21 +489,22 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
             return CaptureResult::Timeout;
     }
     if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_ACCESS_LOST) {
-        try {
-            graphics_ = std::make_unique<GraphicsCapture>(monitor_, device_.Get(), nullptr, showCursor);
-        } catch (const winrt::hresult_error&) {
+        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor);
+        if (!graphics_) {
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) return CaptureResult::Timeout;
             duplication_.Reset();
-            if (FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
-                return CaptureResult::Timeout;
+            outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
             return CaptureResult::Timeout;
         }
         duplication_.Reset();
-        if (graphics_->read(timeout, convertFrame))
+        bool readErr = false;
+        if (graphics_->read(timeout, convertFrame, &readErr, err)) {
+            if (convertFailed) return CaptureResult::Error;
             return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
-        return CaptureResult::Timeout;
+        }
+        return readErr ? CaptureResult::Error : CaptureResult::Timeout;
     }
-    check(hr, "Acquire desktop frame");
+    if (!setHrError(hr, "Acquire desktop frame", err)) return CaptureResult::Error;
     struct Release { IDXGIOutputDuplication* duplication; ~Release(){ duplication->ReleaseFrame(); } } release{duplication_.Get()};
     if (info.LastMouseUpdateTime.QuadPart != 0) {
         if (info.PointerPosition.Visible) {
@@ -492,7 +515,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
         }
     }
     ComPtr<ID3D11Texture2D> texture;
-    check(resource.As(&texture), "Desktop texture");
+    if (!setHrError(resource.As(&texture), "Desktop texture", err)) return CaptureResult::Error;
     D3D11_TEXTURE2D_DESC frameDesc{};
     texture->GetDesc(&frameDesc);
     if (int(frameDesc.Width) != (bounds_.right - bounds_.left) || int(frameDesc.Height) != (bounds_.bottom - bounds_.top)) {
@@ -505,11 +528,12 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor) {
     }
     if (lastFrame_) context_->CopyResource(lastFrame_.Get(), texture.Get());
     lastShowCursor_ = showCursor;
-    convert(showCursor ? compositeCursor(texture.Get()) : texture.Get());
+    if (!convert(showCursor ? compositeCursor(texture.Get()) : texture.Get(), err))
+        return CaptureResult::Error;
     received_ = true;
     return CaptureResult::Frame;
 }
-void Desktop::convertWithShader(ID3D11Texture2D* texture) {
+bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
     D3D11_TEXTURE2D_DESC srcDesc{};
     texture->GetDesc(&srcDesc);
 
@@ -548,8 +572,10 @@ void Desktop::convertWithShader(ID3D11Texture2D* texture) {
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_DEFAULT;
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            check(device_->CreateTexture2D(&desc, nullptr, &srvScratch_), "Create NV12 shader scratch texture");
-            check(device_->CreateShaderResourceView(srvScratch_.Get(), nullptr, &srvScratchView_), "Create NV12 shader scratch SRV");
+            if (!setHrError(device_->CreateTexture2D(&desc, nullptr, &srvScratch_), "Create NV12 shader scratch texture", err))
+                return false;
+            if (!setHrError(device_->CreateShaderResourceView(srvScratch_.Get(), nullptr, &srvScratchView_), "Create NV12 shader scratch SRV", err))
+                return false;
         }
         context_->CopyResource(srvScratch_.Get(), texture);
         srv = srvScratchView_.Get();
@@ -585,20 +611,21 @@ void Desktop::convertWithShader(ID3D11Texture2D* texture) {
     ID3D11ShaderResourceView* nullSrv = nullptr;
     context_->OMSetRenderTargets(1, &nullRtv, nullptr);
     context_->PSSetShaderResources(0, 1, &nullSrv);
+    return true;
 }
 
-void Desktop::convert(ID3D11Texture2D* texture) {
+bool Desktop::convert(ID3D11Texture2D* texture, std::string* err) {
     if (yRtv_ && uvRtv_ && fullscreenVs_ && yPs_ && uvPs_) {
-        convertWithShader(texture);
-        return;
+        return convertWithShader(texture, err);
     }
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
     view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
     ComPtr<ID3D11VideoProcessorInputView> input;
-    check(video_->CreateVideoProcessorInputView(texture, formats_.Get(), &view, &input), "Desktop input view");
+    if (!setHrError(video_->CreateVideoProcessorInputView(texture, formats_.Get(), &view, &input), "Desktop input view", err))
+        return false;
     D3D11_VIDEO_PROCESSOR_STREAM stream{};
     stream.Enable = TRUE;
     stream.pInputSurface = input.Get();
-    check(processorContext_->VideoProcessorBlt(processor_.Get(), output_.Get(), 0, 1, &stream), "Convert desktop to NV12");
+    return setHrError(processorContext_->VideoProcessorBlt(processor_.Get(), output_.Get(), 0, 1, &stream), "Convert desktop to NV12", err);
 }
 }

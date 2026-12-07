@@ -1,4 +1,5 @@
 #include "HttpServer.h"
+#include "WinFs.h"
 #include <ws2tcpip.h>
 #include <algorithm>
 #include <array>
@@ -394,7 +395,7 @@ void Response::set_content(std::string data, std::string type) {
     body = std::move(data);
     set_header("Content-Type", std::move(type));
 }
-bool Response::file(const std::filesystem::path& path, std::string type) {
+bool Response::file(const std::wstring& path, std::string type) {
     HANDLE raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (raw == INVALID_HANDLE_VALUE) return false;
@@ -423,26 +424,39 @@ bool Response::file(const std::filesystem::path& path, std::string type) {
     };
     return true;
 }
+void Server::mount(const std::wstring& path) {
+    root = fs::canonicalPath(path);
+}
 bool Server::staticFile(const std::string& path, Response& res) const {
     if (root.empty()) return false;
     View rest(path);
     rest.remove_prefix(1);
     if (rest.empty()) rest = "index.html";
-    std::filesystem::path file = root;
+    std::wstring file = root;
     while (!rest.empty()) {
         auto part = take(rest, '/');
-        if (part.empty() || part.ends_with('.') || part.ends_with(' ') ||
+        if (part.empty() || part == "." || part == ".." || part.ends_with('.') || part.ends_with(' ') ||
             part.find_first_of("\\:*?\"<>|") != part.npos) return false;
-        file /= std::filesystem::u8path(part);
+        int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part.data(), int(part.size()), nullptr, 0);
+        if (wlen <= 0) return false;
+        std::wstring wpart(wlen, L'\0');
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, part.data(), int(part.size()), wpart.data(), wlen) <= 0)
+            return false;
+        file = fs::join(file, wpart);
     }
-    std::error_code ec;
-    file = std::filesystem::canonical(file, ec);
-    if (ec || !std::filesystem::is_regular_file(file, ec)) return false;
-    auto relative = file.lexically_relative(root);
-    if (relative.empty() || *relative.begin() == "..") return false;
+    file = fs::canonicalPath(file);
+    if (file.empty() || !fs::isRegularFile(file)) return false;
+    if (!fs::isPathWithinRoot(file, root)) return false;
+    std::wstring wext = fs::extension(file);
+    std::string ext;
+    ext.reserve(wext.size());
+    for (wchar_t c : wext) {
+        if (c < 0x80) ext.push_back(static_cast<char>(c));
+        else { ext.clear(); break; }
+    }
     static const Fields types{{".html","text/html"},{".js","text/javascript"},{".css","text/css"},
                               {".webp","image/webp"},{".png","image/png"},{".svg","image/svg+xml"}};
-    auto it = types.find(lower(file.extension().string()));
+    auto it = types.find(lower(ext));
     return res.file(file, it == types.end() ? "application/octet-stream" : it->second);
 }
 
@@ -466,35 +480,29 @@ void Server::serve(SOCKET s, std::string peer, int port) {
             consumed = chunked ? input.chunks(sink) : input.bytes(req.contentLength, sink);
             return consumed;
         };
-        try {
-            if (status != 200) res.status = status;
-            else if (!expect.empty() && expect != "100-continue") { res.status = 417; close = true; }
-            else if (!pre || pre(req, res) == HandlerResponse::Unhandled) {
-                auto method = req.method == "HEAD" ? "GET" : req.method;
-                auto route = std::find_if(routes.begin(), routes.end(), [&](const Route& r){
-                    return r.method == method && match(r.path, req);
-                });
-                if (route == routes.end()) {
-                    if (method != "GET" || !staticFile(req.path, res)) res.status = 404;
-                } else if (route->stream) route->stream(req, res, read);
-                else {
-                    bool ok = (method == "GET");
-                    if (!ok) {
-                        input.headerDeadline = GetTickCount64() + 30000;
-                        struct BodyDeadlineReset {
-                            Input& in;
-                            ~BodyDeadlineReset() { in.headerDeadline = 0; in.setRecvTimeout(30000); }
-                        } bodyReset{input};
-                        ok = read([&](const char* p, size_t n){ req.body.append(p, n); return true; });
-                    }
-                    if (ok) route->handler(req, res);
-                    else res.status = 400;
+        if (status != 200) res.status = status;
+        else if (!expect.empty() && expect != "100-continue") { res.status = 417; close = true; }
+        else if (!pre || pre(req, res) == HandlerResponse::Unhandled) {
+            auto method = req.method == "HEAD" ? "GET" : req.method;
+            auto route = std::find_if(routes.begin(), routes.end(), [&](const Route& r){
+                return r.method == method && match(r.path, req);
+            });
+            if (route == routes.end()) {
+                if (method != "GET" || !staticFile(req.path, res)) res.status = 404;
+            } else if (route->stream) route->stream(req, res, read);
+            else {
+                bool ok = (method == "GET");
+                if (!ok) {
+                    input.headerDeadline = GetTickCount64() + 30000;
+                    struct BodyDeadlineReset {
+                        Input& in;
+                        ~BodyDeadlineReset() { in.headerDeadline = 0; in.setRecvTimeout(30000); }
+                    } bodyReset{input};
+                    ok = read([&](const char* p, size_t n){ req.body.append(p, n); return true; });
                 }
+                if (ok) route->handler(req, res);
+                else res.status = 400;
             }
-        } catch (...) {
-            res = {};
-            if (error) error(req, res, std::current_exception());
-            else res.status = 500;
         }
         close |= !consumed;
         if (!respond(s, res, req.method == "HEAD", close)) break;
@@ -503,10 +511,11 @@ void Server::serve(SOCKET s, std::string peer, int port) {
 }
 Server::Server() {
     WSADATA data;
-    if (WSAStartup(MAKEWORD(2,2), &data)) throw std::runtime_error("Winsock initialization failed");
+    wsaOk_ = (WSAStartup(MAKEWORD(2, 2), &data) == 0);
 }
-Server::~Server() { stop(); WSACleanup(); }
+Server::~Server() { stop(); if (wsaOk_) WSACleanup(); }
 int Server::bind(const char* address, int port) {
+    if (!wsaOk_) return -1;
     addrinfo hints{}, *ai = nullptr;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -556,24 +565,17 @@ void Server::listen_after_bind() {
             closesocket(s);
             continue;
         }
-        try {
-            workers.insert(s);
-            std::thread([this, s, addr, len]{
-                try {
-                    char host[NI_MAXHOST], port[NI_MAXSERV];
-                    if (!getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host, sizeof(host),
-                                     port, sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV))
-                        serve(s, host, std::atoi(port));
-                } catch (...) {}
-                std::lock_guard finished(mutex);
-                closesocket(s);
-                workers.erase(s);
-                done.notify_all();
-            }).detach();
-        } catch (...) {
-            workers.erase(s);
+        workers.insert(s);
+        std::thread([this, s, addr, len]{
+            char host[NI_MAXHOST], port[NI_MAXSERV];
+            if (!getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host, sizeof(host),
+                             port, sizeof(port), NI_NUMERICHOST | NI_NUMERICSERV))
+                serve(s, host, std::atoi(port));
+            std::lock_guard finished(mutex);
             closesocket(s);
-        }
+            workers.erase(s);
+            done.notify_all();
+        }).detach();
     }
     done.wait(lock, [&]{ return workers.empty(); });
 }

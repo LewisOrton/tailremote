@@ -28,18 +28,25 @@ struct Display {
     ComPtr<IDXGIOutput1> output;
 };
 
-std::vector<Display> displays();
-void check(HRESULT result, const char* operation);
+std::vector<Display> displays(std::string* err = nullptr);
+std::string formatHr(HRESULT result, const char* operation);
+inline bool setHrError(HRESULT result, const char* operation, std::string* err) {
+    if (SUCCEEDED(result)) return true;
+    if (err) *err = formatHr(result, operation);
+    return false;
+}
 
-enum class CaptureResult { Timeout, Frame, Recreate };
+enum class CaptureResult { Timeout, Frame, Recreate, Error };
 
 class Desktop {
 public:
-    explicit Desktop(const Display& display);
+    static std::unique_ptr<Desktop> create(const Display& display, std::string* err = nullptr);
     ~Desktop();
     // Acquires and converts on the same D3D11 device.
-    CaptureResult captureFrame(unsigned timeout, bool showCursor = false);
-    bool capture(unsigned timeout, bool showCursor = false) { return captureFrame(timeout, showCursor) == CaptureResult::Frame; }
+    CaptureResult captureFrame(unsigned timeout, bool showCursor = false, std::string* err = nullptr);
+    bool capture(unsigned timeout, bool showCursor = false, std::string* err = nullptr) {
+        return captureFrame(timeout, showCursor, err) == CaptureResult::Frame;
+    }
     ID3D11Device* device() const { return device_.Get(); }
     ID3D11Texture2D* texture() const { return surface_.Get(); }
     int width() const { return width_; }
@@ -50,14 +57,16 @@ public:
     const char* colorConvertMode() const { return colorConvertMode_; }
 
 private:
+    Desktop() = default;
+    bool init(const Display& display, std::string* err);
     bool openBridge(bool showCursor);
     ULONGLONG firstWgcFrameBy_{};
     ULONGLONG nextBridgeRetryAt_{};
     bool openDefaultCapture(bool showCursor);
     bool initNv12Shader();
-    void initVideoProcessorFallback(UINT srcWidth, UINT srcHeight);
-    void convert(ID3D11Texture2D* texture);
-    void convertWithShader(ID3D11Texture2D* texture);
+    bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
+    bool convert(ID3D11Texture2D* texture, std::string* err);
+    bool convertWithShader(ID3D11Texture2D* texture, std::string* err);
     ID3D11Texture2D* compositeCursor(ID3D11Texture2D* texture);
     HMONITOR monitor_{};
     RECT bounds_{};

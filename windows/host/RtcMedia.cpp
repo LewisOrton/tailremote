@@ -33,18 +33,16 @@ VideoPipeline::VideoPipeline(Display display,
 
         auto refreshDisplay = [&]() -> bool {
             if (currentDisplay.window) return true;
-            try {
-                for (const auto& d : displays()) {
-                    if (d.id == currentDisplay.id) {
-                        const bool boundsChanged =
-                            d.bounds.left != currentDisplay.bounds.left || d.bounds.top != currentDisplay.bounds.top ||
-                            d.bounds.right != currentDisplay.bounds.right || d.bounds.bottom != currentDisplay.bounds.bottom;
-                        currentDisplay = d;
-                        if (boundsChanged && onBoundsChanged) onBoundsChanged(d.bounds);
-                        return true;
-                    }
+            for (const auto& d : displays()) {
+                if (d.id == currentDisplay.id) {
+                    const bool boundsChanged =
+                        d.bounds.left != currentDisplay.bounds.left || d.bounds.top != currentDisplay.bounds.top ||
+                        d.bounds.right != currentDisplay.bounds.right || d.bounds.bottom != currentDisplay.bounds.bottom;
+                    currentDisplay = d;
+                    if (boundsChanged && onBoundsChanged) onBoundsChanged(d.bounds);
+                    return true;
                 }
-            } catch (...) {}
+            }
             return false;
         };
 
@@ -73,7 +71,9 @@ VideoPipeline::VideoPipeline(Display display,
                 }
             }
 
-            try {
+            std::string iterErr;
+            bool iterFailed = false;
+            {
                 std::unique_ptr<Desktop> desktop;
                 std::unique_ptr<Encoder> encoder;
                 std::string implementation;
@@ -84,28 +84,16 @@ VideoPipeline::VideoPipeline(Display display,
                 if (pendingSwitch) {
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
                     const int initRate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
-                    try {
-                        desktop = std::make_unique<Desktop>(*pendingSwitch);
+                    std::string switchErr;
+                    desktop = Desktop::create(*pendingSwitch, &switchErr);
+                    if (desktop) {
                         encoder = selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                                initFps, initRate, implementation, failed);
-                        openedFps = initFps;
-                        appliedBitrate = initRate;
-                    } catch (const std::exception& e) {
+                                                initFps, initRate, implementation, failed, &switchErr);
+                    }
+                    if (!desktop || !encoder) {
                         {
                             std::lock_guard lock(stats->mutex);
-                            stats->error = e.what();
-                        }
-                        {
-                            std::lock_guard lk(switchMutex_);
-                            completedSeq_ = pendingSeq;
-                            switchOk_ = false;
-                        }
-                        switchCv_.notify_all();
-                        continue;
-                    } catch (...) {
-                        {
-                            std::lock_guard lock(stats->mutex);
-                            stats->error = "Failed to open target display";
+                            stats->error = switchErr.empty() ? "Failed to open target display" : switchErr;
                         }
                         {
                             std::lock_guard lk(switchMutex_);
@@ -115,6 +103,8 @@ VideoPipeline::VideoPipeline(Display display,
                         switchCv_.notify_all();
                         continue;
                     }
+                    openedFps = initFps;
+                    appliedBitrate = initRate;
                     {
                         std::lock_guard lk(switchMutex_);
                         if (cancelledSeq_ >= pendingSeq) {
@@ -139,91 +129,104 @@ VideoPipeline::VideoPipeline(Display display,
                     if (onBoundsChanged) onBoundsChanged(currentDisplay.bounds);
                     switchCv_.notify_all();
                 } else {
-                    desktop = std::make_unique<Desktop>(currentDisplay);
+                    desktop = Desktop::create(currentDisplay, &iterErr);
+                    if (!desktop) {
+                        iterFailed = true;
+                    }
                 }
 
-                const char* lastCaptureMode = desktop->captureMode();
-                {
-                    std::lock_guard lock(stats->mutex);
-                    stats->capture = lastCaptureMode;
-                    stats->colorConvert = desktop->colorConvertMode();
-                }
-
-                bool valid = false;
-                auto lastSent = std::chrono::steady_clock::time_point{};
-                auto next = std::chrono::steady_clock::now();
-
-                while (!stop.stop_requested()) {
+                if (!iterFailed) {
+                    const char* lastCaptureMode = desktop->captureMode();
                     {
-                        std::lock_guard lk(switchMutex_);
-                        if (pendingDisplay_) {
-                            switchRequested = true;
+                        std::lock_guard lock(stats->mutex);
+                        stats->capture = lastCaptureMode;
+                        stats->colorConvert = desktop->colorConvertMode();
+                    }
+
+                    bool valid = false;
+                    auto lastSent = std::chrono::steady_clock::time_point{};
+                    auto next = std::chrono::steady_clock::now();
+
+                    while (!stop.stop_requested()) {
+                        {
+                            std::lock_guard lk(switchMutex_);
+                            if (pendingDisplay_) {
+                                switchRequested = true;
+                                break;
+                            }
+                        }
+                        const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
+                        const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
+                        const auto beforeCapture = std::chrono::steady_clock::now();
+                        const auto frameInterval = std::chrono::microseconds(1000000 / fps);
+                        unsigned waitMs = 100;
+                        if (valid) {
+                            if (kfPending || beforeCapture - lastSent >= std::chrono::milliseconds(250)) {
+                                waitMs = 0;
+                            } else {
+                                const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(next - beforeCapture).count();
+                                const auto capMs = std::clamp<long long>(frameInterval.count() / 1000, 1, 16);
+                                waitMs = static_cast<unsigned>(std::clamp<long long>(remMs > 0 ? remMs : capMs, 1, 16));
+                            }
+                        }
+                        auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed), &iterErr);
+                        const auto now = std::chrono::steady_clock::now();
+                        const char* captureMode = desktop->captureMode();
+                        if (captureMode != lastCaptureMode) {
+                            lastCaptureMode = captureMode;
+                            std::lock_guard lock(stats->mutex);
+                            stats->capture = captureMode;
+                        }
+                        const bool embedded = desktop->cursorEmbedded();
+                        if (embedded != lastCursorEmbedded) {
+                            lastCursorEmbedded = embedded;
+                            if (onCursorEmbedded) onCursorEmbedded(embedded);
+                        }
+                        const char* shape = desktop->cursorShape();
+                        if (shape != lastCursorShape) {
+                            lastCursorShape = shape;
+                            if (onCursorShape) onCursorShape(shape);
+                        }
+                        if (res == CaptureResult::Error) {
+                            iterFailed = true;
                             break;
                         }
-                    }
-                    const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
-                    const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
-                    const auto beforeCapture = std::chrono::steady_clock::now();
-                    const auto frameInterval = std::chrono::microseconds(1000000 / fps);
-                    unsigned waitMs = 100;
-                    if (valid) {
-                        if (kfPending || beforeCapture - lastSent >= std::chrono::milliseconds(250)) {
-                            waitMs = 0;
-                        } else {
-                            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(next - beforeCapture).count();
-                            const auto capMs = std::clamp<long long>(frameInterval.count() / 1000, 1, 16);
-                            waitMs = static_cast<unsigned>(std::clamp<long long>(remMs > 0 ? remMs : capMs, 1, 16));
+                        if (res == CaptureResult::Recreate) {
+                            recreateRequested = true;
+                            break;
                         }
-                    }
-                    auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed));
-                    const auto now = std::chrono::steady_clock::now();
-                    const char* captureMode = desktop->captureMode();
-                    if (captureMode != lastCaptureMode) {
-                        lastCaptureMode = captureMode;
-                        std::lock_guard lock(stats->mutex);
-                        stats->capture = captureMode;
-                    }
-                    const bool embedded = desktop->cursorEmbedded();
-                    if (embedded != lastCursorEmbedded) {
-                        lastCursorEmbedded = embedded;
-                        if (onCursorEmbedded) onCursorEmbedded(embedded);
-                    }
-                    const char* shape = desktop->cursorShape();
-                    if (shape != lastCursorShape) {
-                        lastCursorShape = shape;
-                        if (onCursorShape) onCursorShape(shape);
-                    }
-                    if (res == CaptureResult::Recreate) {
-                        recreateRequested = true;
-                        break;
-                    }
-                    const bool changed = (res == CaptureResult::Frame);
-                    if (changed) consecutiveErrors = 0;
-                    valid |= changed;
+                        const bool changed = (res == CaptureResult::Frame);
+                        if (changed) consecutiveErrors = 0;
+                        valid |= changed;
 
-                    bool encoded = false;
-                    // Resend a still frame periodically for keyframe requests and initial connect.
-                    if (valid && (changed || kfPending || now - lastSent >= std::chrono::milliseconds(250))) {
-                        const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
-                        bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
-                        if (encoder && openedFps != fps) {
-                            encoder.reset();
-                            failed.clear();
-                        }
-                        try {
+                        bool encoded = false;
+                        // Resend a still frame periodically for keyframe requests and initial connect.
+                        if (valid && (changed || kfPending || now - lastSent >= std::chrono::milliseconds(250))) {
+                            const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
+                            bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
+                            if (encoder && openedFps != fps) {
+                                encoder.reset();
+                                failed.clear();
+                            }
                             auto encStart = std::chrono::steady_clock::now();
+                            std::string encErr;
+                            bool encOk = true;
                             if (!encoder) {
                                 encoder = selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
-                                                        fps, rate, implementation, failed);
-                                openedFps = fps;
-                                appliedBitrate = rate;
-                                key = true;
-                                std::lock_guard lock(stats->mutex);
-                                stats->backend = implementation;
-                                stats->width = desktop->width();
-                                stats->height = desktop->height();
-                                stats->targetBitrate = rate;
-                                stats->error.clear();
+                                                        fps, rate, implementation, failed, &encErr);
+                                if (!encoder) {
+                                    encOk = false;
+                                } else {
+                                    openedFps = fps;
+                                    appliedBitrate = rate;
+                                    key = true;
+                                    std::lock_guard lock(stats->mutex);
+                                    stats->backend = implementation;
+                                    stats->width = desktop->width();
+                                    stats->height = desktop->height();
+                                    stats->targetBitrate = rate;
+                                    stats->error.clear();
+                                }
                             } else if (appliedBitrate != rate) {
                                 encoder->setBitrate(rate);
                                 appliedBitrate = rate;
@@ -231,62 +234,66 @@ VideoPipeline::VideoPipeline(Display display,
                                 stats->targetBitrate = rate;
                             }
 
-                            const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(now - epoch).count();
-                            const uint32_t rtpTs90k = static_cast<uint32_t>((static_cast<uint64_t>(elapsedUs) * 90ULL) / 1000ULL);
-                            encoder->encode(desktop->texture(), rtpTs90k, key, [&](const EncodedPacket& p) {
-                                if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
-                                std::lock_guard lock(stats->mutex);
-                                stats->targetBitrate = appliedBitrate;
-                                stats->frames++;
-                                stats->seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - encStart).count();
-                            });
-                            lastSent = now;
-                            encoded = true;
-                        } catch (const std::exception& e) {
-                            {
-                                std::lock_guard lock(stats->mutex);
-                                stats->error = e.what();
+                            if (encOk) {
+                                const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(now - epoch).count();
+                                const uint32_t rtpTs90k = static_cast<uint32_t>((static_cast<uint64_t>(elapsedUs) * 90ULL) / 1000ULL);
+                                encOk = encoder->encode(desktop->texture(), rtpTs90k, key, [&](const EncodedPacket& p) {
+                                    if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
+                                    std::lock_guard lock(stats->mutex);
+                                    stats->targetBitrate = appliedBitrate;
+                                    stats->frames++;
+                                    stats->seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - encStart).count();
+                                }, &encErr);
                             }
-                            if (encoder) {
-                                failed.push_back(implementation);
-                                encoder.reset();
-                                stats->forceKeyFrame.store(true, std::memory_order_release);
-                            } else {
-                                throw;
-                            }
-                        }
-                    }
 
-                    if (encoded) {
-                        next = std::max(next + frameInterval, std::chrono::steady_clock::now());
-                        std::unique_lock lk(switchMutex_);
-                        switchCv_.wait_until(lk, next, [&] {
-                            return stop.stop_requested() || pendingDisplay_.has_value();
-                        });
-                        if (pendingDisplay_) {
-                            switchRequested = true;
-                            break;
+                            if (encOk) {
+                                lastSent = now;
+                                encoded = true;
+                            } else {
+                                {
+                                    std::lock_guard lock(stats->mutex);
+                                    stats->error = encErr;
+                                }
+                                if (encoder) {
+                                    failed.push_back(implementation);
+                                    encoder.reset();
+                                    stats->forceKeyFrame.store(true, std::memory_order_release);
+                                } else {
+                                    iterErr = encErr;
+                                    iterFailed = true;
+                                    break;
+                                }
+                            }
                         }
-                    } else if (std::chrono::steady_clock::now() - beforeCapture < std::chrono::milliseconds(1)) {
-                        next = std::chrono::steady_clock::now() + std::min(frameInterval, std::chrono::microseconds(16000));
-                        std::unique_lock lk(switchMutex_);
-                        switchCv_.wait_until(lk, next, [&] {
-                            return stop.stop_requested() || pendingDisplay_.has_value();
-                        });
-                        if (pendingDisplay_) {
-                            switchRequested = true;
-                            break;
+
+                        if (encoded) {
+                            next = std::max(next + frameInterval, std::chrono::steady_clock::now());
+                            std::unique_lock lk(switchMutex_);
+                            switchCv_.wait_until(lk, next, [&] {
+                                return stop.stop_requested() || pendingDisplay_.has_value();
+                            });
+                            if (pendingDisplay_) {
+                                switchRequested = true;
+                                break;
+                            }
+                        } else if (std::chrono::steady_clock::now() - beforeCapture < std::chrono::milliseconds(1)) {
+                            next = std::chrono::steady_clock::now() + std::min(frameInterval, std::chrono::microseconds(16000));
+                            std::unique_lock lk(switchMutex_);
+                            switchCv_.wait_until(lk, next, [&] {
+                                return stop.stop_requested() || pendingDisplay_.has_value();
+                            });
+                            if (pendingDisplay_) {
+                                switchRequested = true;
+                                break;
+                            }
                         }
                     }
                 }
-            } catch (const std::exception& e) {
+            }
+            if (iterFailed) {
                 ++consecutiveErrors;
                 std::lock_guard lock(stats->mutex);
-                stats->error = e.what();
-            } catch (...) {
-                ++consecutiveErrors;
-                std::lock_guard lock(stats->mutex);
-                stats->error = "Windows capture failed";
+                stats->error = iterErr.empty() ? "Windows capture failed" : iterErr;
             }
             if (stop.stop_requested()) break;
             if (switchRequested) {

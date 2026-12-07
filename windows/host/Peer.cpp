@@ -142,20 +142,18 @@ std::vector<TailnetPeer> availableDesktops(
         for (size_t i = 0; i < count; ++i) {
             const TailnetPeer& peer = desktopPeers[base + i];
             workers.emplace_back([&probePeer, &found, &foundMutex, &onPartial, peer]() {
-                try {
-                    if (auto item = probePeer(peer)) {
-                        std::vector<TailnetPeer> snapshot;
-                        {
-                            std::lock_guard lock(foundMutex);
-                            found.push_back(std::move(*item));
-                            sortPeersByName(found);
-                            if (onPartial) snapshot = found;
-                        }
-                        if (onPartial && !snapshot.empty()) {
-                            onPartial(snapshot);
-                        }
+                if (auto item = probePeer(peer)) {
+                    std::vector<TailnetPeer> snapshot;
+                    {
+                        std::lock_guard lock(foundMutex);
+                        found.push_back(std::move(*item));
+                        sortPeersByName(found);
+                        if (onPartial) snapshot = found;
                     }
-                } catch (...) {}
+                    if (onPartial && !snapshot.empty()) {
+                        onPartial(snapshot);
+                    }
+                }
             });
         }
         for (auto& w : workers) {
@@ -164,10 +162,10 @@ std::vector<TailnetPeer> availableDesktops(
     }
     // Re-read Tailscale status once after probing so Active/CurAddr/Relay reflect the fresh traffic.
     if (!found.empty()) {
-        try {
-            auto latest = readTailnet();
+        auto latestRes = readTailnet();
+        if (latestRes.ok()) {
             std::unordered_map<std::string, std::string> pathById, pathByDns;
-            for (const auto& node : latest.peers) {
+            for (const auto& node : latestRes.net.peers) {
                 auto path = node.activeNetworkPath();
                 if (path.empty()) continue;
                 if (!node.id.empty()) pathById[node.id] = path;
@@ -180,7 +178,7 @@ std::vector<TailnetPeer> availableDesktops(
                     p.networkPath = it2->second;
                 }
             }
-        } catch (...) {}
+        }
         sortPeersByName(found);
     }
     return found;

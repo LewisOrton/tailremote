@@ -2,6 +2,7 @@
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
+#include "WinFs.h"
 #include <objbase.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -15,25 +16,31 @@ void replyEmpty(Res& res, int status = 200) {
     res.status = status;
     res.set_content("{}", "application/json");
 }
-std::string id() {
-    GUID value{}; check(CoCreateGuid(&value), "Session ID");
+bool generateId(std::string& out, std::string* err = nullptr) {
+    GUID value{};
+    if (!setHrError(CoCreateGuid(&value), "Session ID", err)) return false;
     wchar_t str[40]{}; StringFromGUID2(value, str, 40);
-    std::string result;
-    for (auto c : std::wstring_view(str).substr(1, 36)) result += char(c);
-    return result;
+    out.clear();
+    for (auto c : std::wstring_view(str).substr(1, 36)) out += char(c);
+    return true;
 }
-int frameRate(JsonVal value) {
+bool parseFrameRate(JsonVal value, int& out, std::string* err = nullptr) {
     if (value.isInt()) {
         int64_t v = value.i64();
-        for (int fps : {30, 60, 90, 120}) if (v == fps) return fps;
+        for (int fps : {30, 60, 90, 120}) if (v == fps) { out = fps; return true; }
     }
-    throw std::invalid_argument("Unsupported frame rate");
+    if (err) *err = "Unsupported frame rate";
+    return false;
 }
-int bitrateLimit(JsonVal body) {
+bool parseBitrateLimit(JsonVal body, int& out, std::string* err = nullptr) {
     auto value = body["maxBitrateMbps"];
-    if (value.isNull()) return 50000000;
-    if (!value.isInt()) throw std::invalid_argument("Expected an integer bitrate limit");
-    return int(std::clamp(value.num(), 1., 50.)) * 1000000;
+    if (value.isNull()) { out = 50000000; return true; }
+    if (!value.isInt()) {
+        if (err) *err = "Expected an integer bitrate limit";
+        return false;
+    }
+    out = int(std::clamp(value.num(), 1., 50.)) * 1000000;
+    return true;
 }
 std::string renderAppleTouchIconPng() {
     HMODULE mod = GetModuleHandleW(nullptr);
@@ -122,7 +129,7 @@ std::string cachedAppleTouchIconPng() {
     }
     return cached;
 }
-std::string readSmallFile(const std::filesystem::path& path, size_t maxBytes = 512 * 1024) {
+std::string readSmallFile(const std::wstring& path, size_t maxBytes = 512 * 1024) {
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return {};
@@ -184,7 +191,7 @@ void writeUpdateStatus(MutJsonVal out, const updater::RemoteSnapshot& s) {
 }
 
 void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
-                          const bool& physicalModes, const std::filesystem::path& web,
+                          const bool& physicalModes, const std::wstring& web,
                           const std::function<bool(const Req&)>& local,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
@@ -194,11 +201,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
-    srv.set_exception_handler([](const Req&, Res& res, std::exception_ptr error){
-        try { std::rethrow_exception(error); }
-        catch(const std::exception& e) { replyError(res, e.what(), 400); }
-        catch(...) { replyError(res, "Windows operation failed", 500); }
-    });
     srv.Get("/api/device", [&, ownerOf](const Req& r, Res& res){
         const std::string caller = ownerOf(r);
         bool viewing = false;
@@ -357,23 +359,30 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if(d==list.end()) return replyError(res, "Display unavailable", 404);
         if(r.method=="GET" || r.method=="HEAD") {
             auto doc = MutJsonDoc::array();
-            modes::writeChoices(doc.root(), *d);
+            std::string choiceErr;
+            if (!modes::writeChoices(doc.root(), *d, &choiceErr)) {
+                return replyError(res, choiceErr.empty() ? "Display is no longer available" : choiceErr, 400);
+            }
             return reply(res, doc);
         }
         auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
-        if(!body.isObject()) throw std::invalid_argument("Expected a mode request");
+        if(!body.isObject()) return replyError(res, "Expected a mode request", 400);
         const bool isVirt = vdd::isVirtualOutput(d->name);
         bool ok = false;
         if(body.boolean("restore",false)) {
             ok = isVirt ? true : modes::restore(*d);
         } else {
-            auto dimension=[&](const char* field){
+            auto dimension=[&](const char* field, int& outVal) -> bool {
                 auto v=body[field];
-                if(!v.isInt() || v.i64()<1 || v.i64()>32768) throw std::invalid_argument("Invalid display dimensions");
-                return v.i32();
+                if(!v.isInt() || v.i64()<1 || v.i64()>32768) return false;
+                outVal = v.i32();
+                return true;
             };
-            int reqW = dimension("width"), reqH = dimension("height");
+            int reqW = 0, reqH = 0;
+            if (!dimension("width", reqW) || !dimension("height", reqH))
+                return replyError(res, "Invalid display dimensions", 400);
             bool hiDPI = body.boolean("hiDPI",false);
             if (isVirt) {
                 std::string vErr;
@@ -381,7 +390,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (!ok) return replyError(res, vErr.empty() ? "Could not update virtual display mode." : vErr, 422);
             } else {
                 int scale = hiDPI ? 2 : 1;
-                ok = modes::change(*d, reqW * scale, reqH * scale);
+                std::string modeErr;
+                ok = modes::change(*d, reqW * scale, reqH * scale, &modeErr);
+                if (!ok && !modeErr.empty()) return replyError(res, modeErr, 400);
             }
         }
         if(!ok) return replyError(res, "This monitor does not support that resolution at a compatible refresh rate.", 422);
@@ -413,15 +424,19 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Post("/api/displays", [&](const Req& r, Res& res) {
         if (!physicalModes) return replyError(res, "Virtual displays unavailable", 404);
         auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
-        if (!body.isObject()) throw std::invalid_argument("Expected a virtual display request");
-        auto dim = [&](const char* field, int fallback) {
+        if (!body.isObject()) return replyError(res, "Expected a virtual display request", 400);
+        auto dim = [&](const char* field, int fallback, int& outVal) -> bool {
             auto v = body[field];
-            if (v.isNull()) return fallback;
-            if (!v.isInt() || v.i64() < 640 || v.i64() > 32768) throw std::invalid_argument("Invalid display dimensions");
-            return v.i32();
+            if (v.isNull()) { outVal = fallback; return true; }
+            if (!v.isInt() || v.i64() < 640 || v.i64() > 32768) return false;
+            outVal = v.i32();
+            return true;
         };
-        int reqW = dim("width", 1920), reqH = dim("height", 1080);
+        int reqW = 1920, reqH = 1080;
+        if (!dim("width", 1920, reqW) || !dim("height", 1080, reqH))
+            return replyError(res, "Invalid display dimensions", 400);
         bool hiDPI = body.boolean("hiDPI", false);
         if (!vdd::isDriverInstalled()) {
             if (vdd::isProcessElevated()) {
@@ -521,14 +536,18 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!isDirect && !test && local(r)) return replyError(res, "Open TailRemote from another tailnet device", 403);
         if (!test) wakeDisplay();
         auto offerDoc = parseBody(r.body);
+        if (!offerDoc) return replyError(res, "Invalid JSON body", 400);
         auto offer = offerDoc.root();
-        if (!offer.isObject()) throw std::invalid_argument("Expected an offer object");
-        int fps = frameRate(offer["fps"]);
-        int cap = bitrateLimit(offer);
+        if (!offer.isObject()) return replyError(res, "Expected an offer object", 400);
+        std::string parseErr;
+        int fps = 60, cap = 50000000;
+        if (!parseFrameRate(offer["fps"], fps, &parseErr) || !parseBitrateLimit(offer, cap, &parseErr))
+            return replyError(res, parseErr, 400);
 
-        std::string ip, dns, key = id();
+        std::string ip, dns, key, idErr;
+        if (!generateId(key, &idErr)) return replyError(res, idErr, 400);
         auto owner = ownerOf(r);
-        if (!offer["displayID"].isString()) throw std::invalid_argument("Missing displayID");
+        if (!offer["displayID"].isString()) return replyError(res, "Missing displayID", 400);
         const auto displayID = offer.str("displayID");
         const bool showCursor = offer.boolean("showCursor", false);
         Display targetDisplay{};
@@ -543,7 +562,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                 if (ip.empty()) return replyError(res, "No active IPv4 interface available for Direct Network.", 500);
             } else {
                 ip = net.ip;
-                if (ip.empty()) throw std::runtime_error("No Tailscale IPv4 address");
+                if (ip.empty()) return replyError(res, "No Tailscale IPv4 address", 400);
                 if (!test) {
                     for (const auto& peer : net.peers) for (const auto& address : peer.ips)
                         if (address == owner) dns = peer.dns;
@@ -556,6 +575,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         // Construct Session outside `mutex` so capture/encoder init never stalls HTTP handlers.
         std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
+        if (!session->valid()) {
+            return replyError(res, "TailRTC initialization failed", 400);
+        }
         int rejectStatus = 0;
         const char* rejectMsg = nullptr;
         {
@@ -575,47 +597,45 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             session.reset();
             return replyError(res, rejectMsg, rejectStatus);
         }
-        try {
-            if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
-                std::lock_guard lock(mutex);
-                sessions.erase(key);
-                auto doc = MutJsonDoc::object();
-                doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
-                return reply(res, doc, 409);
-            }
+        auto failOffer = [&](const std::string& msg) {
             {
                 std::lock_guard lock(mutex);
-                if (!sessions.contains(key)) return replyError(res, "Session closed", 404);
+                sessions.erase(key);
+                lastSessionError = msg;
+                lastSessionErrorAtMs = GetTickCount64();
             }
-            if (!offer["sdp"].isString()) throw std::invalid_argument("Missing sdp");
-            std::string codec = offer.str("codec");
-            std::string preferred = offer.str("preferredCodec");
-            auto sdp = session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), codec, preferred, isDirect);
-            if (isDirect) {
-                std::lock_guard lock(mutex);
-                if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token) ||
-                    sessions.find(key) == sessions.end()) {
-                    sessions.erase(key);
-                    return replyError(res, "Authentication required.", 401);
-                }
-            }
+            return replyError(res, msg, 400);
+        };
+        if (!isDirect && !test && reverseActive(dns, offer.boolean("switchDirection",false))) {
+            std::lock_guard lock(mutex);
+            sessions.erase(key);
             auto doc = MutJsonDoc::object();
-            doc.root().set("sessionID", key)
-                      .set("sdp", sdp);
-            reply(res, doc);
-        } catch (const std::exception& e) {
-            std::lock_guard lock(mutex);
-            sessions.erase(key);
-            lastSessionError = e.what();
-            lastSessionErrorAtMs = GetTickCount64();
-            throw;
-        } catch (...) {
-            std::lock_guard lock(mutex);
-            sessions.erase(key);
-            lastSessionError = "Session offer failed";
-            lastSessionErrorAtMs = GetTickCount64();
-            throw;
+            doc.root().set("code", "reverse-control").set("error", "The other desktop is controlling this one.");
+            return reply(res, doc, 409);
         }
+        {
+            std::lock_guard lock(mutex);
+            if (!sessions.contains(key)) return replyError(res, "Session closed", 404);
+        }
+        if (!offer["sdp"].isString()) return failOffer("Missing sdp");
+        std::string codec = offer.str("codec");
+        std::string preferred = offer.str("preferredCodec");
+        std::string sdp, ansErr;
+        if (!session->answer(offer.str("sdp"), ip, offer.boolean("audio",false), sdp, ansErr, codec, preferred, isDirect)) {
+            return failOffer(ansErr.empty() ? "Session offer failed" : ansErr);
+        }
+        if (isDirect) {
+            std::lock_guard lock(mutex);
+            if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token) ||
+                sessions.find(key) == sessions.end()) {
+                sessions.erase(key);
+                return replyError(res, "Authentication required.", 401);
+            }
+        }
+        auto doc = MutJsonDoc::object();
+        doc.root().set("sessionID", key)
+                  .set("sdp", sdp);
+        reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {
         std::shared_ptr<Session> session;
@@ -643,28 +663,48 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (r.method == "DELETE") return replyEmpty(res);
         if (r.method == "POST" && r.path.ends_with("/stream")) {
             const auto bodyDoc = parseBody(r.body);
+            if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             const auto body = bodyDoc.root();
             std::optional<int> fps, cap;
             std::optional<bool> showCursor;
-            if (!body["fps"].isNull()) fps = frameRate(body["fps"]);
-            if (body.boolean("updateBitrate",false)) cap = bitrateLimit(body);
+            std::string parseErr;
+            if (!body["fps"].isNull()) {
+                int v = 0;
+                if (!parseFrameRate(body["fps"], v, &parseErr)) return replyError(res, parseErr, 400);
+                fps = v;
+            }
+            if (body.boolean("updateBitrate",false)) {
+                int v = 0;
+                if (!parseBitrateLimit(body, v, &parseErr)) return replyError(res, parseErr, 400);
+                cap = v;
+            }
             if (body["showCursor"].isBool()) showCursor = body.boolean("showCursor");
-            session->updateStream(fps, cap, showCursor);
+            if (!session->updateStream(fps, cap, showCursor, &parseErr)) return replyError(res, parseErr, 400);
             return replyEmpty(res);
         }
         if (r.method == "POST" && r.path.ends_with("/display")) {
             if (session->expired()) return replyError(res, "Session closed", 404);
             const auto bodyDoc = parseBody(r.body);
+            if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
             const auto body = bodyDoc.root();
-            if (!body.isObject()) throw std::invalid_argument("Expected a display switch object");
+            if (!body.isObject()) return replyError(res, "Expected a display switch object", 400);
             std::string displayID;
             if (body["displayId"].isString()) displayID = body.str("displayId");
             else if (body["displayID"].isString()) displayID = body.str("displayID");
-            if (displayID.empty()) throw std::invalid_argument("Missing displayId");
+            if (displayID.empty()) return replyError(res, "Missing displayId", 400);
             std::optional<int> fps, cap;
             std::optional<bool> showCursor;
-            if (!body["fps"].isNull()) fps = frameRate(body["fps"]);
-            if (body.boolean("updateBitrate", false)) cap = bitrateLimit(body);
+            std::string parseErr;
+            if (!body["fps"].isNull()) {
+                int v = 0;
+                if (!parseFrameRate(body["fps"], v, &parseErr)) return replyError(res, parseErr, 400);
+                fps = v;
+            }
+            if (body.boolean("updateBitrate", false)) {
+                int v = 0;
+                if (!parseBitrateLimit(body, v, &parseErr)) return replyError(res, parseErr, 400);
+                cap = v;
+            }
             if (body["showCursor"].isBool()) showCursor = body.boolean("showCursor");
             auto outputs = available();
             auto d = std::find_if(outputs.begin(), outputs.end(), [&](const auto& disp) { return disp.id == displayID; });
@@ -684,9 +724,14 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         if (r.method == "POST") {
             auto bodyDoc = parseBody(r.body);
-            if (!bodyDoc["sdp"].isString()) throw std::invalid_argument("Missing sdp");
+            if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
+            if (!bodyDoc["sdp"].isString()) return replyError(res, "Missing sdp", 400);
+            std::string sdp, ansErr;
+            if (!session->answer(bodyDoc.root().str("sdp"), ip, true, sdp, ansErr, "", "", sessDirect)) {
+                return replyError(res, ansErr, 400);
+            }
             auto outDoc = MutJsonDoc::object();
-            outDoc.root().set("sdp", session->answer(bodyDoc.root().str("sdp"), ip, true, "", "", sessDirect));
+            outDoc.root().set("sdp", sdp);
             return reply(res, outDoc);
         }
         auto& s = *session->stats;
@@ -712,22 +757,26 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     });
     srv.Post("/api/clipboard", [&](const Req& r, Res& res){
         auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
         if (!body.isObject())
-            throw std::invalid_argument("Expected clipboard payload");
+            return replyError(res, "Expected clipboard payload", 400);
+        std::string cbErr;
+        bool ok = false;
         if (body["html"].isString()) {
-            transfer.setClipboardHtml(body.str("html"), body["text"].isString() ? body.str("text") : "");
+            ok = transfer.setClipboardHtml(body.str("html"), body["text"].isString() ? body.str("text") : "", &cbErr);
         } else if (body["text"].isString()) {
-            transfer.setClipboardText(body.str("text"));
+            ok = transfer.setClipboardText(body.str("text"), &cbErr);
         } else if (body["files"].isArray()) {
             std::vector<std::string> files;
             body["files"].forEachArray([&](JsonVal item) {
                 if (item.isString()) files.push_back(item.str());
             });
-            transfer.setClipboardFiles(files);
+            ok = transfer.setClipboardFiles(files, &cbErr);
         } else {
-            throw std::invalid_argument("Expected clipboard text, html, or files");
+            return replyError(res, "Expected clipboard text, html, or files", 400);
         }
+        if (!ok) return replyError(res, cbErr.empty() ? "Clipboard write failed." : cbErr, 400);
         replyEmpty(res);
     });
     srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
@@ -737,10 +786,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         for (auto& c : destination) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (destination != "desktop" && destination != "clipboard") destination = "downloads";
         Transfer::UploadFile upload;
-        try {
-            upload = transfer.createUploadFile(filename, destination);
-        } catch (const std::exception& e) {
-            replyError(res, e.what(), 500);
+        std::string uploadErr;
+        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr)) {
+            replyError(res, uploadErr.empty() ? "Could not create destination file" : uploadErr, 500);
             return;
         }
         uint64_t bytes = 0;
@@ -773,7 +821,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             return;
         }
         CloseHandle(upload.handle);
-        auto leaf = upload.path.filename().wstring();
+        auto leaf = fs::filename(upload.path);
         int n = WideCharToMultiByte(CP_UTF8, 0, leaf.data(), int(leaf.size()), nullptr, 0, nullptr, nullptr);
         std::string utf8Name(n, '\0');
         if (n > 0) WideCharToMultiByte(CP_UTF8, 0, leaf.data(), int(leaf.size()), utf8Name.data(), n, nullptr, nullptr);
@@ -808,7 +856,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Post("/api/sessions/{session}/display", sessionRoute);
     srv.Delete("/api/sessions/{session}", sessionRoute);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
-        if (res.file(web / "icon-180.png", "image/png")) return;
+        if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
         auto png = cachedAppleTouchIconPng();
         if (png.empty()) { res.status = 404; return; }
         res.set_content(std::move(png), "image/png");
@@ -822,20 +870,18 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             allowInline = res.headers.contains("Set-Cookie") || isDirectCookieValid(r, tok);
         }
         if (allowInline && r.method == "GET") {
-            std::string html = readSmallFile(web / "index.html");
+            std::string html = readSmallFile(fs::join(web, L"index.html"));
             auto pos = html.find("<script");
             if (!html.empty() && pos != std::string::npos) {
-                try {
-                    auto statusDoc = buildStatusDoc(r);
-                    std::string safeJson = escapeInlineJson(statusDoc.dump());
-                    html.insert(pos, "<script>window.__trInitialStatus=" + safeJson + ";</script>");
-                    res.set_header("Cache-Control", "no-store");
-                    res.set_content(std::move(html), "text/html; charset=utf-8");
-                    return;
-                } catch (...) {}
+                auto statusDoc = buildStatusDoc(r);
+                std::string safeJson = escapeInlineJson(statusDoc.dump());
+                html.insert(pos, "<script>window.__trInitialStatus=" + safeJson + ";</script>");
+                res.set_header("Cache-Control", "no-store");
+                res.set_content(std::move(html), "text/html; charset=utf-8");
+                return;
             }
         }
-        if (!res.file(web / "index.html", "text/html; charset=utf-8")) res.status = 404;
+        if (!res.file(fs::join(web, L"index.html"), "text/html; charset=utf-8")) res.status = 404;
     };
     srv.Get("/", serveIndexHtml);
     srv.Get("/index.html", serveIndexHtml);

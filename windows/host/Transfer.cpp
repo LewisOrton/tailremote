@@ -1,5 +1,6 @@
 #include "Transfer.h"
 #include "I18n.h"
+#include "WinFs.h"
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -13,7 +14,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
-#include <stdexcept>
 
 namespace tv {
 namespace {
@@ -37,7 +37,8 @@ struct ScopedHGlobal {
     HGLOBAL release() { HGLOBAL out = h; h = nullptr; return out; }
 };
 
-bool isLocalSystemProcess() {
+// Returns: 1 = LocalSystem, 0 = normal user, -1 = error.
+int queryLocalSystemProcess() {
     static const int cached = []() -> int {
         HANDLE tok = nullptr;
         if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return -1;
@@ -54,8 +55,17 @@ bool isLocalSystemProcess() {
         CloseHandle(tok);
         return state;
     }();
-    if (cached < 0) throw std::runtime_error("Could not determine process identity.");
-    return cached == 1;
+    return cached;
+}
+
+bool isLocalSystemProcess(bool& out, std::string* err = nullptr) {
+    int state = queryLocalSystemProcess();
+    if (state < 0) {
+        if (err) *err = "Could not determine process identity.";
+        return false;
+    }
+    out = (state == 1);
+    return true;
 }
 
 HANDLE querySessionUserToken() {
@@ -73,19 +83,25 @@ HANDLE querySessionUserToken() {
 struct SessionUserImpersonation {
     bool impersonating = false;
     bool ok = true;
+    std::string error;
     explicit SessionUserImpersonation(bool requireInService = true) {
-        if (!isLocalSystemProcess()) return;
+        bool isSys = false;
+        if (!isLocalSystemProcess(isSys, &error)) {
+            ok = false;
+            return;
+        }
+        if (!isSys) return;
         HANDLE tok = querySessionUserToken();
         if (!tok) {
             ok = false;
-            if (requireInService) throw std::runtime_error("Active user session unavailable for clipboard file access.");
+            if (requireInService) error = "Active user session unavailable for clipboard file access.";
             return;
         }
         impersonating = ImpersonateLoggedOnUser(tok) != FALSE;
         CloseHandle(tok);
         if (!impersonating) {
             ok = false;
-            if (requireInService) throw std::runtime_error("Failed to impersonate session user.");
+            if (requireInService) error = "Failed to impersonate session user.";
         }
     }
     ~SessionUserImpersonation() {
@@ -97,48 +113,50 @@ struct SessionUserImpersonation {
     SessionUserImpersonation& operator=(const SessionUserImpersonation&) = delete;
 };
 
-std::filesystem::path knownFolder(REFKNOWNFOLDERID id);
+bool knownFolder(REFKNOWNFOLDERID id, std::wstring& out, std::string* err = nullptr);
 
-std::filesystem::path clipboardTempDir() {
-    if (isLocalSystemProcess()) {
+bool clipboardTempDir(std::wstring& out, std::string* err = nullptr) {
+    bool isSys = false;
+    if (!isLocalSystemProcess(isSys, err)) return false;
+    std::wstring base;
+    if (isSys) {
         // In service mode, never silently fall back to C:\Windows\TEMP (unreadable by user apps).
-        return knownFolder(FOLDERID_LocalAppData) / L"Temp" / L"TailRemoteClipboard";
+        if (!knownFolder(FOLDERID_LocalAppData, base, err)) return false;
+        out = fs::join(fs::join(base, L"Temp"), L"TailRemoteClipboard");
+        return true;
     }
-    try {
-        return knownFolder(FOLDERID_LocalAppData) / L"Temp" / L"TailRemoteClipboard";
-    } catch (...) {
-        std::error_code ec;
-        return std::filesystem::temp_directory_path(ec) / L"TailRemoteClipboard";
+    if (knownFolder(FOLDERID_LocalAppData, base)) {
+        out = fs::join(fs::join(base, L"Temp"), L"TailRemoteClipboard");
+        return true;
     }
+    out = fs::join(fs::tempDirectory(), L"TailRemoteClipboard");
+    return true;
 }
 
-bool isReparsePoint(const std::filesystem::path& p) {
+bool isReparsePoint(const std::wstring& p) {
     DWORD attrs = GetFileAttributesW(p.c_str());
     return attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
-void cleanupStaleClipboardTempFilesInDir(const std::filesystem::path& dir) {
-    std::error_code ec;
-    if (!std::filesystem::exists(dir, ec) || ec || isReparsePoint(dir)) return;
-    const auto now = std::filesystem::file_time_type::clock::now();
-    constexpr auto kMaxAge = std::chrono::hours(24);
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-        if (ec) break;
-        if (isReparsePoint(entry.path()) || !entry.is_regular_file(ec)) continue;
-        auto mtime = entry.last_write_time(ec);
-        if (!ec && now - mtime > kMaxAge) {
-            std::filesystem::remove(entry.path(), ec);
+void cleanupStaleClipboardTempFilesInDir(const std::wstring& dir) {
+    if (!fs::exists(dir) || isReparsePoint(dir)) return;
+    FILETIME nowFt{};
+    GetSystemTimeAsFileTime(&nowFt);
+    const uint64_t now100ns = (static_cast<uint64_t>(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
+    constexpr uint64_t kMaxAge100ns = 24ULL * 3600ULL * 10'000'000ULL;
+    fs::forEachDirEntry(dir, [&](const fs::DirEntry& entry) {
+        if (entry.isReparsePoint() || !entry.isRegularFile()) return;
+        const uint64_t mtime100ns = (static_cast<uint64_t>(entry.lastWriteTime.dwHighDateTime) << 32) |
+                                    entry.lastWriteTime.dwLowDateTime;
+        if (now100ns > mtime100ns && (now100ns - mtime100ns) > kMaxAge100ns) {
+            fs::removePath(entry.path);
         }
-    }
+    });
 }
 
 void cleanupStaleClipboardTempFiles() {
-    std::filesystem::path dir;
-    try {
-        dir = clipboardTempDir();
-    } catch (...) {
-        return;
-    }
+    std::wstring dir;
+    if (!clipboardTempDir(dir)) return;
     SessionUserImpersonation impersonate(/*requireInService=*/false);
     if (!impersonate.ok) return;
     cleanupStaleClipboardTempFilesInDir(dir);
@@ -197,21 +215,27 @@ bool openClipboardRetry(HWND owner = nullptr) {
     return false;
 }
 
-std::filesystem::path knownFolder(REFKNOWNFOLDERID id) {
+bool knownFolder(REFKNOWNFOLDERID id, std::wstring& out, std::string* err) {
+    bool isSys = false;
+    if (!isLocalSystemProcess(isSys, err)) return false;
     HANDLE userToken = querySessionUserToken();
-    if (isLocalSystemProcess() && !userToken)
-        throw std::runtime_error("Could not resolve session user folder");
+    if (isSys && !userToken) {
+        if (err) *err = "Could not resolve session user folder";
+        return false;
+    }
 
     PWSTR p = nullptr;
     HRESULT hr = SHGetKnownFolderPath(id, 0, userToken, &p);
-    if (FAILED(hr) && userToken && !isLocalSystemProcess())
+    if (FAILED(hr) && userToken && !isSys)
         hr = SHGetKnownFolderPath(id, 0, nullptr, &p);
     if (userToken) CloseHandle(userToken);
-    if (FAILED(hr) || !p)
-        throw std::runtime_error("Could not resolve destination folder");
-    std::filesystem::path result(p);
+    if (FAILED(hr) || !p) {
+        if (err) *err = "Could not resolve destination folder";
+        return false;
+    }
+    out.assign(p);
     CoTaskMemFree(p);
-    return result;
+    return true;
 }
 
 std::wstring sanitizeFilename(const std::string& raw) {
@@ -232,8 +256,9 @@ std::wstring sanitizeFilename(const std::string& raw) {
     return decoded;
 }
 
-Transfer::UploadFile createExclusiveFile(const std::filesystem::path& dir, const std::wstring& filename) {
-    auto tryCreate = [](const std::filesystem::path& candidate) -> HANDLE {
+bool createExclusiveFile(const std::wstring& dir, const std::wstring& filename,
+                         Transfer::UploadFile& out, std::string* err) {
+    auto tryCreate = [](const std::wstring& candidate) -> HANDLE {
         return CreateFileW(
             candidate.c_str(),
             GENERIC_WRITE | DELETE,
@@ -243,26 +268,28 @@ Transfer::UploadFile createExclusiveFile(const std::filesystem::path& dir, const
             FILE_ATTRIBUTE_NORMAL,
             nullptr);
     };
-    auto candidate = dir / filename;
+    auto fail = [&]() {
+        if (err) *err = "Could not create destination file";
+        return false;
+    };
+    auto candidate = fs::join(dir, filename);
     HANDLE h = tryCreate(candidate);
-    if (h != INVALID_HANDLE_VALUE) return {h, candidate};
-    if (GetLastError() != ERROR_FILE_EXISTS)
-        throw std::runtime_error("Could not create destination file");
+    if (h != INVALID_HANDLE_VALUE) { out = {h, std::move(candidate)}; return true; }
+    if (GetLastError() != ERROR_FILE_EXISTS) return fail();
 
-    auto stem = candidate.stem().wstring();
-    auto ext = candidate.extension().wstring();
+    auto stem = fs::stem(candidate);
+    auto ext = fs::extension(candidate);
     for (int i = 1; i <= 999; ++i) {
-        auto next = dir / (stem + L" (" + std::to_wstring(i) + L")" + ext);
+        auto next = fs::join(dir, stem + L" (" + std::to_wstring(i) + L")" + ext);
         h = tryCreate(next);
-        if (h != INVALID_HANDLE_VALUE) return {h, next};
-        if (GetLastError() != ERROR_FILE_EXISTS)
-            throw std::runtime_error("Could not create destination file");
+        if (h != INVALID_HANDLE_VALUE) { out = {h, std::move(next)}; return true; }
+        if (GetLastError() != ERROR_FILE_EXISTS) return fail();
     }
-    auto fallback = dir / (utf8ToWide(randomToken()) + L"-" + filename);
+    auto fallback = fs::join(dir, utf8ToWide(randomToken()) + L"-" + filename);
     h = tryCreate(fallback);
-    if (h == INVALID_HANDLE_VALUE)
-        throw std::runtime_error("Could not create destination file");
-    return {h, fallback};
+    if (h == INVALID_HANDLE_VALUE) return fail();
+    out = {h, std::move(fallback)};
+    return true;
 }
 bool htmlContainsMedia(std::string_view html) {
     std::string lower;
@@ -314,10 +341,10 @@ std::string formatCfHtml(const std::string& html) {
 }
 } // namespace
 
-Transfer::Transfer(const std::filesystem::path& fixtureDirectory)
+Transfer::Transfer(const std::wstring& fixtureDirectory)
     : fixtureDirectory_(fixtureDirectory), lastSeq_(GetClipboardSequenceNumber()) {
     if (!fixtureDirectory_.empty()) {
-        downloads_.emplace_back("known", DownloadEntry{fixtureDirectory_ / L"文件 café.png", "文件 café.png"});
+        downloads_.emplace_back("known", DownloadEntry{fs::join(fixtureDirectory_, L"文件 café.png"), "文件 café.png"});
     } else cleanupStaleClipboardTempFiles();
 }
 
@@ -342,55 +369,57 @@ std::string Transfer::clipboardText() const {
     return text;
 }
 
-void Transfer::setClipboardText(const std::string& text) {
+bool Transfer::setClipboardText(const std::string& text, std::string* err) {
+    auto fail = [&](const char* msg) { if (err) *err = msg; return false; };
     if (text.size() > kMaxClipboardTextBytes)
-        throw std::runtime_error("Clipboard text exceeds 2 MB limit.");
+        return fail("Clipboard text exceeds 2 MB limit.");
     auto wide = utf8ToWide(text);
     const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
     HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!mem) throw std::bad_alloc();
+    if (!mem) return fail("Clipboard memory allocation failed.");
     if (void* ptr = GlobalLock(mem)) {
         std::memcpy(ptr, wide.c_str(), bytes);
         GlobalUnlock(mem);
     } else {
         GlobalFree(mem);
-        throw std::runtime_error("Clipboard memory lock failed.");
+        return fail("Clipboard memory lock failed.");
     }
     std::lock_guard lock(mutex_);
     ClipboardOwner owner;
     if (!owner.hwnd || !openClipboardRetry(owner.hwnd)) {
         GlobalFree(mem);
-        throw std::runtime_error("Windows clipboard is busy.");
+        return fail("Windows clipboard is busy.");
     }
     if (!EmptyClipboard() || !SetClipboardData(CF_UNICODETEXT, mem)) {
         CloseClipboard();
         GlobalFree(mem);
-        throw std::runtime_error("Failed to write clipboard text.");
+        return fail("Failed to write clipboard text.");
     }
     CloseClipboard();
     lastSeq_ = GetClipboardSequenceNumber();
+    return true;
 }
 
-void Transfer::setClipboardHtml(const std::string& html, const std::string& text) {
+bool Transfer::setClipboardHtml(const std::string& html, const std::string& text, std::string* err) {
+    auto fail = [&](const char* msg) { if (err) *err = msg; return false; };
     if (html.size() > kMaxClipboardTextBytes || text.size() > kMaxClipboardTextBytes ||
         html.size() + text.size() > kMaxClipboardTextBytes) {
-        throw std::runtime_error("Clipboard content exceeds 2 MB limit.");
+        return fail("Clipboard content exceeds 2 MB limit.");
     }
     if (html.empty()) {
-        setClipboardText(text);
-        return;
+        return setClipboardText(text, err);
     }
     const UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format");
-    if (htmlFmt == 0) throw std::runtime_error("Failed to register HTML clipboard format.");
+    if (htmlFmt == 0) return fail("Failed to register HTML clipboard format.");
 
     const std::string cfHtml = formatCfHtml(html);
     ScopedHGlobal htmlMem(GlobalAlloc(GMEM_MOVEABLE, cfHtml.size() + 1));
-    if (!htmlMem) throw std::bad_alloc();
+    if (!htmlMem) return fail("Clipboard memory allocation failed.");
     if (void* ptr = GlobalLock(htmlMem.h)) {
         std::memcpy(ptr, cfHtml.c_str(), cfHtml.size() + 1);
         GlobalUnlock(htmlMem.h);
     } else {
-        throw std::runtime_error("Clipboard memory lock failed.");
+        return fail("Clipboard memory lock failed.");
     }
 
     ScopedHGlobal textMem;
@@ -398,28 +427,28 @@ void Transfer::setClipboardHtml(const std::string& html, const std::string& text
         auto wide = utf8ToWide(text);
         const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
         textMem = ScopedHGlobal(GlobalAlloc(GMEM_MOVEABLE, bytes));
-        if (!textMem) throw std::bad_alloc();
+        if (!textMem) return fail("Clipboard memory allocation failed.");
         if (void* ptr = GlobalLock(textMem.h)) {
             std::memcpy(ptr, wide.c_str(), bytes);
             GlobalUnlock(textMem.h);
         } else {
-            throw std::runtime_error("Clipboard memory lock failed.");
+            return fail("Clipboard memory lock failed.");
         }
     }
 
     std::lock_guard lock(mutex_);
     ClipboardOwner owner;
     if (!owner.hwnd || !openClipboardRetry(owner.hwnd)) {
-        throw std::runtime_error("Windows clipboard is busy.");
+        return fail("Windows clipboard is busy.");
     }
     if (!EmptyClipboard()) {
         CloseClipboard();
-        throw std::runtime_error("Failed to empty clipboard.");
+        return fail("Failed to empty clipboard.");
     }
     if (!SetClipboardData(htmlFmt, htmlMem.h)) {
         lastSeq_ = GetClipboardSequenceNumber();
         CloseClipboard();
-        throw std::runtime_error("Failed to write clipboard HTML.");
+        return fail("Failed to write clipboard HTML.");
     }
     htmlMem.release();
     if (textMem) {
@@ -429,6 +458,7 @@ void Transfer::setClipboardHtml(const std::string& html, const std::string& text
     }
     lastSeq_ = GetClipboardSequenceNumber();
     CloseClipboard();
+    return true;
 }
 
 struct DecodedClipboardImage {
@@ -440,13 +470,13 @@ struct DecodedClipboardImage {
 constexpr size_t kMaxEncodedClipboardImageBytes = 32u * 1024u * 1024u;
 constexpr uint64_t kMaxDecodedClipboardImageBytes = 64u * 1024u * 1024u;
 
-bool isImageExtension(const std::filesystem::path& path) {
-    auto ext = path.extension().wstring();
+bool isImageExtension(const std::wstring& path) {
+    auto ext = fs::extension(path);
     for (auto& ch : ext) ch = static_cast<wchar_t>(std::towlower(ch));
     return ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".webp" || ext == L".gif" || ext == L".bmp";
 }
 
-std::vector<BYTE> readBoundedFileBytes(const std::filesystem::path& path, size_t maxBytes) {
+std::vector<BYTE> readBoundedFileBytes(const std::wstring& path, size_t maxBytes) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return {};
@@ -470,7 +500,7 @@ std::vector<BYTE> readBoundedFileBytes(const std::filesystem::path& path, size_t
     return buf;
 }
 
-DecodedClipboardImage prepareClipboardImage(const std::filesystem::path& path) {
+DecodedClipboardImage prepareClipboardImage(const std::wstring& path) {
     DecodedClipboardImage out;
     static std::mutex imageDecodeMutex;
     std::lock_guard decodeLock(imageDecodeMutex);
@@ -554,40 +584,45 @@ DecodedClipboardImage prepareClipboardImage(const std::filesystem::path& path) {
     return out;
 }
 
-void Transfer::setClipboardFiles(const std::vector<std::string>& filenames) {
-    const auto dir = fixtureDirectory_.empty() ? clipboardTempDir() : fixtureDirectory_;
-    std::vector<std::filesystem::path> filePaths;
+bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std::string* err) {
+    auto fail = [&](const char* msg) { if (err) *err = msg; return false; };
+    std::wstring dir;
+    if (fixtureDirectory_.empty()) {
+        if (!clipboardTempDir(dir, err)) return false;
+    } else {
+        dir = fixtureDirectory_;
+    }
     std::vector<std::wstring> paths;
-    filePaths.reserve(filenames.size());
     paths.reserve(filenames.size());
     size_t totalChars = 1; // trailing double-null terminator
     DecodedClipboardImage decodedImg;
     {
         SessionUserImpersonation impersonate(/*requireInService=*/fixtureDirectory_.empty());
+        if (!impersonate.ok) {
+            if (err) *err = impersonate.error.empty() ? "Active user session unavailable for clipboard file access." : impersonate.error;
+            return false;
+        }
         for (const auto& raw : filenames) {
             auto wide = utf8ToWide(raw);
             if (wide.empty() || wide == L"." || wide == L".." || wide.find_first_of(L"/\\:") != std::wstring::npos)
                 continue;
-            auto full = dir / wide;
-            std::error_code ec;
-            if (std::filesystem::is_symlink(full, ec) || !std::filesystem::is_regular_file(full, ec)) continue;
-            auto pathStr = full.wstring();
-            totalChars += pathStr.size() + 1;
-            filePaths.push_back(full);
-            paths.push_back(std::move(pathStr));
+            auto full = fs::join(dir, wide);
+            if (fs::isReparsePoint(full) || !fs::isRegularFile(full)) continue;
+            totalChars += full.size() + 1;
+            paths.push_back(std::move(full));
         }
-        if (paths.empty()) throw std::invalid_argument("No valid clipboard files.");
+        if (paths.empty()) return fail("No valid clipboard files.");
 
         // For a single image (e.g. pasted screenshot), also prepare verified PNG + CF_DIBV5
         // while impersonating the session user so browsers, chat apps, Paint, Office paste inline.
-        if (filePaths.size() == 1 && isImageExtension(filePaths[0])) {
-            decodedImg = prepareClipboardImage(filePaths[0]);
+        if (paths.size() == 1 && isImageExtension(paths[0])) {
+            decodedImg = prepareClipboardImage(paths[0]);
         }
     }
 
     const size_t bytes = sizeof(DROPFILES) + totalChars * sizeof(wchar_t);
     ScopedHGlobal dropMem(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes));
-    if (!dropMem) throw std::bad_alloc();
+    if (!dropMem) return fail("Clipboard memory allocation failed.");
     if (auto* df = static_cast<DROPFILES*>(GlobalLock(dropMem.h))) {
         df->pFiles = sizeof(DROPFILES);
         df->fWide = TRUE;
@@ -599,17 +634,17 @@ void Transfer::setClipboardFiles(const std::vector<std::string>& filenames) {
         *dst = L'\0';
         GlobalUnlock(dropMem.h);
     } else {
-        throw std::runtime_error("Clipboard memory lock failed.");
+        return fail("Clipboard memory lock failed.");
     }
 
     std::lock_guard lock(mutex_);
     ClipboardOwner owner;
     if (!owner.hwnd || !openClipboardRetry(owner.hwnd)) {
-        throw std::runtime_error("Windows clipboard is busy.");
+        return fail("Windows clipboard is busy.");
     }
     if (!EmptyClipboard()) {
         CloseClipboard();
-        throw std::runtime_error("Failed to empty clipboard.");
+        return fail("Failed to empty clipboard.");
     }
     // Publish preferred image formats first (Windows synthesizes CF_DIB/CF_BITMAP from CF_DIBV5),
     // then CF_HDROP for File Explorer / file-attachment consumers.
@@ -622,43 +657,51 @@ void Transfer::setClipboardFiles(const std::vector<std::string>& filenames) {
     if (!SetClipboardData(CF_HDROP, dropMem.h)) {
         lastSeq_ = GetClipboardSequenceNumber();
         CloseClipboard();
-        throw std::runtime_error("Failed to write clipboard files.");
+        return fail("Failed to write clipboard files.");
     }
     dropMem.release();
     lastSeq_ = GetClipboardSequenceNumber();
     CloseClipboard();
+    return true;
 }
 
-Transfer::UploadFile Transfer::createUploadFile(const std::string& rawFilename, const std::string& destination) const {
-    std::filesystem::path dir;
+bool Transfer::createUploadFile(const std::string& rawFilename, const std::string& destination,
+                                UploadFile& out, std::string* err) const {
+    std::wstring dir;
     if (!fixtureDirectory_.empty()) {
         dir = fixtureDirectory_;
-        return createExclusiveFile(dir, sanitizeFilename(rawFilename));
+        return createExclusiveFile(dir, sanitizeFilename(rawFilename), out, err);
     }
     if (destination == "desktop") {
-        dir = knownFolder(FOLDERID_Desktop);
+        if (!knownFolder(FOLDERID_Desktop, dir, err)) return false;
     } else if (destination == "clipboard") {
-        dir = clipboardTempDir();
+        if (!clipboardTempDir(dir, err)) return false;
     } else {
-        dir = knownFolder(FOLDERID_Downloads);
+        if (!knownFolder(FOLDERID_Downloads, dir, err)) return false;
     }
     SessionUserImpersonation impersonate(/*requireInService=*/true);
-    if (destination == "clipboard") {
-        std::filesystem::create_directories(dir);
+    if (!impersonate.ok) {
+        if (err) *err = impersonate.error.empty() ? "Active user session unavailable for clipboard file access." : impersonate.error;
+        return false;
     }
-    auto created = createExclusiveFile(dir, sanitizeFilename(rawFilename));
+    if (destination == "clipboard") {
+        if (!fs::createDirectories(dir)) {
+            if (err) *err = "Could not create clipboard directory";
+            return false;
+        }
+    }
+    if (!createExclusiveFile(dir, sanitizeFilename(rawFilename), out, err)) return false;
     if (destination == "clipboard") {
         cleanupStaleClipboardTempFilesInDir(dir);
     }
-    return created;
+    return true;
 }
 
 std::optional<Transfer::DownloadEntry> Transfer::lookupDownload(const std::string& token) const {
     std::lock_guard lock(mutex_);
     for (const auto& [key, entry] : downloads_) {
         if (key == token) {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(entry.path, ec)) return entry;
+            if (fs::isRegularFile(entry.path)) return entry;
             return std::nullopt;
         }
     }
@@ -684,22 +727,18 @@ std::optional<std::string> Transfer::pollClipboard() {
                     std::wstring pathBuf(len + 1, L'\0');
                     if (DragQueryFileW(drop, 0, pathBuf.data(), len + 1)) {
                         pathBuf.resize(len);
-                        std::filesystem::path p(pathBuf);
-                        std::error_code ec;
-                        if (std::filesystem::is_regular_file(p, ec)) {
-                            uint64_t sz = std::filesystem::file_size(p, ec);
-                            if (!ec && sz > 0) {
-                                std::string token = randomToken();
-                                std::string name = wideToUtf8(p.filename().wstring());
-                                if (downloads_.size() >= 8) downloads_.erase(downloads_.begin());
-                                downloads_.emplace_back(token, DownloadEntry{p, name});
-                                auto doc = MutJsonDoc::object();
-                                doc.root().set("type", "clipboard-file")
-                                          .set("name", name)
-                                          .set("size", sz)
-                                          .set("token", token);
-                                return doc.dump();
-                            }
+                        uint64_t sz = 0;
+                        if (fs::isRegularFile(pathBuf) && fs::fileSize(pathBuf, sz) && sz > 0) {
+                            std::string token = randomToken();
+                            std::string name = wideToUtf8(fs::filename(pathBuf));
+                            if (downloads_.size() >= 8) downloads_.erase(downloads_.begin());
+                            downloads_.emplace_back(token, DownloadEntry{pathBuf, name});
+                            auto doc = MutJsonDoc::object();
+                            doc.root().set("type", "clipboard-file")
+                                      .set("name", name)
+                                      .set("size", sz)
+                                      .set("token", token);
+                            return doc.dump();
                         }
                     }
                 }

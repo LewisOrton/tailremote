@@ -21,11 +21,11 @@ struct DirectInterface {
 };
 
 bool isValidDirectPort(int port);
-std::string generateDirectToken();
+std::string generateDirectToken(std::string* err = nullptr);
 bool constantTimeEqual(std::string_view a, std::string_view b);
 
 DirectConfig loadDirectConfig();
-void saveDirectConfig(const DirectConfig& cfg);
+bool saveDirectConfig(const DirectConfig& cfg, std::string* err = nullptr);
 
 std::vector<DirectInterface> listDirectInterfaces();
 std::string resolveDirectHostIP(const std::string& hostHeader, const std::string& clientIP);

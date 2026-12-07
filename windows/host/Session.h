@@ -35,15 +35,17 @@ class Session {
 public:
     Session(Rtc&, Display, int fps, int maxBitrate, bool showCursor = false);
     ~Session();
+    bool valid() const { return transport_ != nullptr; }
 
-    void updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
-                      std::optional<bool> showCursor = std::nullopt);
+    bool updateStream(std::optional<int> fps, std::optional<int> maxBitrate,
+                      std::optional<bool> showCursor = std::nullopt, std::string* err = nullptr);
     bool switchDisplay(Display display, std::optional<int> fps, std::optional<int> maxBitrate,
                        std::optional<bool> showCursor = std::nullopt);
     std::string currentDisplayId() const;
-    std::string answer(const std::string& offer, const std::string& ip, bool audio,
-                       const std::string& codec = "", const std::string& preferredCodec = "",
-                       bool direct = false);
+    bool answer(const std::string& offer, const std::string& ip, bool audio,
+                std::string& sdpOut, std::string& errOut,
+                const std::string& codec = "", const std::string& preferredCodec = "",
+                bool direct = false);
     std::shared_ptr<StreamStats> stats = std::make_shared<StreamStats>();
     SessionDiag diagnostics() const;
     bool expired() const;

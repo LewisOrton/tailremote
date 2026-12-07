@@ -2,6 +2,7 @@
 #include "HttpClient.h"
 #include "I18n.h"
 #include "Updater.h"
+#include "WinFs.h"
 #include <windows.h>
 #include <winhttp.h>
 #include <setupapi.h>
@@ -11,7 +12,7 @@
 #include "Json.h"
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
+#include <cwchar>
 #include <memory>
 
 namespace tv::vdd {
@@ -57,7 +58,7 @@ bool httpGetString(const std::wstring& url, std::string& out, int timeoutMs) {
     return tv::http::getString(url, out, err, L"TailRemote-VDD/1.0", nullptr, 2 * 1024 * 1024, timeoutMs, timeoutMs);
 }
 
-bool httpDownloadFile(const std::wstring& url, const std::filesystem::path& dest, std::string& error) {
+bool httpDownloadFile(const std::wstring& url, const std::wstring& dest, std::string& error) {
     return tv::http::downloadFile(url, dest, error, L"TailRemote-VDD/1.0", 64ULL * 1024ULL * 1024ULL, 10000, 15000);
 }
 
@@ -78,13 +79,16 @@ bool runHiddenProcess(const std::wstring& exe, const std::wstring& cmdLine, DWOR
     return wait == WAIT_OBJECT_0;
 }
 
-std::filesystem::path findFileRecursive(const std::filesystem::path& root, const wchar_t* filename) {
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(root, ec)) {
-        if (entry.is_regular_file() && _wcsicmp(entry.path().filename().c_str(), filename) == 0)
-            return entry.path();
-    }
-    return {};
+std::wstring findFileRecursive(const std::wstring& root, const wchar_t* filename) {
+    std::wstring found;
+    fs::forEachRecursive(root, [&](const fs::DirEntry& entry) {
+        if (entry.isRegularFile() && _wcsicmp(entry.name.c_str(), filename) == 0) {
+            found = entry.path;
+            return false;
+        }
+        return true;
+    });
+    return found;
 }
 
 std::wstring findVirtualDisplayDeviceName(bool attachedOnly = true) {
@@ -304,7 +308,7 @@ bool applyModeToDevice(const std::wstring& deviceName, int targetW, int targetH)
            ChangeDisplaySettingsExW(deviceName.c_str(), &best, nullptr, 0, nullptr) == DISP_CHANGE_SUCCESSFUL;
 }
 
-bool installRootMttVddDevice(const std::filesystem::path& infPath) {
+bool installRootMttVddDevice(const std::wstring& infPath) {
     if (isDriverInstalled()) return true;
 
     GUID classGuid = GUID_DEVCLASS_DISPLAY;
@@ -438,8 +442,7 @@ bool sendPipeCommand(const std::wstring& command, std::string* response) {
 }
 
 bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::string& error) {
-    std::error_code ec;
-    std::filesystem::create_directories(kConfigDir, ec);
+    fs::createDirectories(kConfigDir);
 
     std::string xml;
     xml.reserve(1536);
@@ -494,8 +497,8 @@ bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::
            "  </iddcx>\n"
            "</vdd_settings>\n";
 
-    const std::filesystem::path target(kConfigFile);
-    const std::filesystem::path tmp = std::filesystem::path(kConfigFile).wstring() + L".tmp";
+    const std::wstring target(kConfigFile);
+    const std::wstring tmp = target + L".tmp";
     {
         HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (f == INVALID_HANDLE_VALUE) {
@@ -515,13 +518,13 @@ bool writeSettingsXml(int monitorCount, int customWidth, int customHeight, std::
         }
         CloseHandle(f);
         if (!ok) {
-            std::filesystem::remove(tmp, ec);
+            fs::removePath(tmp);
             error = "Failed to flush vdd_settings.xml";
             return false;
         }
     }
     if (!MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        std::filesystem::remove(tmp, ec);
+        fs::removePath(tmp);
         error = "Could not replace vdd_settings.xml";
         return false;
     }
@@ -679,8 +682,8 @@ bool isProcessElevated() {
 
 namespace {
 struct PreparedDriver {
-    std::filesystem::path stageDir;
-    std::filesystem::path driverDir;
+    std::wstring stageDir;
+    std::wstring driverDir;
     std::string error;
     bool ok = false;
 };
@@ -691,13 +694,10 @@ PreparedDriver prepareVerifiedDriverPackage(const std::wstring& stagePrefix,
     if (onStage) onStage("downloading");
     auto spec = resolveDriverSpec();
 
-    wchar_t tmp[MAX_PATH]{};
-    GetTempPathW(ARRAYSIZE(tmp), tmp);
-    auto workDir = std::filesystem::path(tmp) / L"TailRemoteVDD";
-    auto zipPath = workDir / (L"VirtualDisplayDriver-" + i18n::toWide(spec.version) + L".zip");
-    out.stageDir = workDir / (stagePrefix + std::to_wstring(GetCurrentProcessId()));
-    std::error_code ec;
-    std::filesystem::create_directories(workDir, ec);
+    auto workDir = fs::join(fs::tempDirectory(), L"TailRemoteVDD");
+    auto zipPath = fs::join(workDir, L"VirtualDisplayDriver-" + i18n::toWide(spec.version) + L".zip");
+    out.stageDir = fs::join(workDir, stagePrefix + std::to_wstring(GetCurrentProcessId()));
+    fs::createDirectories(workDir);
 
     bool downloaded = false;
     std::string lastErr;
@@ -715,24 +715,24 @@ PreparedDriver prepareVerifiedDriverPackage(const std::wstring& stagePrefix,
     }
 
     if (onStage) onStage("verifying");
-    std::string actualSha = updater::computeFileSha256(zipPath.wstring());
+    std::string actualSha = updater::computeFileSha256(zipPath);
     if (actualSha.empty() || toLowerAscii(actualSha) != toLowerAscii(spec.sha256)) {
-        std::filesystem::remove(zipPath, ec);
+        fs::removePath(zipPath);
         out.error = "Driver SHA-256 verification failed.";
         return out;
     }
 
-    std::filesystem::remove_all(out.stageDir, ec);
-    std::filesystem::create_directories(out.stageDir, ec);
+    fs::removeAll(out.stageDir);
+    fs::createDirectories(out.stageDir);
     wchar_t sysDir[MAX_PATH]{};
     GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto tarExe = std::filesystem::path(sysDir) / L"tar.exe";
+    auto tarExe = fs::join(sysDir, L"tar.exe");
     DWORD tarExit = 1;
-    if (!runHiddenProcess(tarExe.wstring(),
-                          L"\"" + tarExe.wstring() + L"\" -xf \"" + zipPath.wstring() + L"\" -C \"" + out.stageDir.wstring() + L"\"",
+    if (!runHiddenProcess(tarExe,
+                          L"\"" + tarExe + L"\" -xf \"" + zipPath + L"\" -C \"" + out.stageDir + L"\"",
                           30000, &tarExit) ||
         tarExit != 0) {
-        std::filesystem::remove_all(out.stageDir, ec);
+        fs::removeAll(out.stageDir);
         out.error = "Failed to extract Virtual Display Driver archive.";
         return out;
     }
@@ -741,17 +741,17 @@ PreparedDriver prepareVerifiedDriverPackage(const std::wstring& stagePrefix,
     auto dllPath = findFileRecursive(out.stageDir, L"MttVDD.dll");
     auto catPath = findFileRecursive(out.stageDir, L"MttVDD.cat");
     if (infPath.empty() || dllPath.empty() || catPath.empty()) {
-        std::filesystem::remove_all(out.stageDir, ec);
+        fs::removeAll(out.stageDir);
         out.error = "Driver package is missing required MttVDD files.";
         return out;
     }
-    if (!updater::isAuthenticodeSigned(dllPath.wstring()) || !updater::isAuthenticodeSigned(catPath.wstring())) {
-        std::filesystem::remove_all(out.stageDir, ec);
+    if (!updater::isAuthenticodeSigned(dllPath) || !updater::isAuthenticodeSigned(catPath)) {
+        fs::removeAll(out.stageDir);
         out.error = "Virtual Display Driver Authenticode signature check failed.";
         return out;
     }
 
-    out.driverDir = infPath.parent_path();
+    out.driverDir = fs::parentPath(infPath);
     out.ok = true;
     return out;
 }
@@ -770,13 +770,12 @@ InstallResult downloadAndInstallDriverSilent(int initialWidth, int initialHeight
     }
     int code = runInstallVdd({
         L"--install-vdd",
-        prep.driverDir.wstring(),
+        prep.driverDir,
         createDisplay ? L"1" : L"0",
         std::to_wstring(std::clamp(initialWidth, 640, 5120)),
         std::to_wstring(std::clamp(initialHeight, 480, 2880))
     });
-    std::error_code ec;
-    std::filesystem::remove_all(prep.stageDir, ec);
+    fs::removeAll(prep.stageDir);
     if (code != 0) {
         res.error = (code == 6)
             ? "Virtual Display Driver installed, but failed to apply the requested display mode."
@@ -803,15 +802,14 @@ InstallResult downloadAndInstallDriver(HWND parentHwnd,
     if (onStage) onStage("installing");
     wchar_t selfPath[MAX_PATH]{};
     GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-    auto hostExe = std::filesystem::path(selfPath).parent_path() / L"TailRemote.exe";
-    std::error_code ec;
-    if (!std::filesystem::exists(hostExe)) {
-        std::filesystem::remove_all(prep.stageDir, ec);
+    auto hostExe = fs::join(fs::parentPath(selfPath), L"TailRemote.exe");
+    if (!fs::exists(hostExe)) {
+        fs::removeAll(prep.stageDir);
         res.error = "TailRemote.exe not found next to panel.";
         return res;
     }
 
-    std::wstring params = L"--install-vdd \"" + prep.driverDir.wstring() + L"\" " +
+    std::wstring params = L"--install-vdd \"" + prep.driverDir + L"\" " +
                           (createDisplay ? L"1 " : L"0 ") +
                           std::to_wstring(std::clamp(initialWidth, 640, 5120)) + L" " +
                           std::to_wstring(std::clamp(initialHeight, 480, 2880));
@@ -826,7 +824,7 @@ InstallResult downloadAndInstallDriver(HWND parentHwnd,
 
     if (!ShellExecuteExW(&sei)) {
         DWORD err = GetLastError();
-        std::filesystem::remove_all(prep.stageDir, ec);
+        fs::removeAll(prep.stageDir);
         if (err == ERROR_CANCELLED) {
             res.cancelled = true;
             res.error = "Administrator approval was cancelled.";
@@ -845,7 +843,7 @@ InstallResult downloadAndInstallDriver(HWND parentHwnd,
         DWORD code = 1;
         GetExitCodeProcess(sei.hProcess, &code);
         CloseHandle(sei.hProcess);
-        std::filesystem::remove_all(prep.stageDir, ec);
+        fs::removeAll(prep.stageDir);
         if (code != 0) {
             res.error = "Virtual Display Driver installation failed (code " + std::to_string(code) + ").";
             return res;
@@ -859,28 +857,31 @@ InstallResult downloadAndInstallDriver(HWND parentHwnd,
 int runInstallVdd(const std::vector<std::wstring>& args) {
     // args: ["--install-vdd", driverDir, initialCount, width, height]
     if (args.size() < 2) return 2;
-    std::filesystem::path driverDir(args[1]);
+    std::wstring driverDir = args[1];
     int initialCount = (args.size() >= 3 && args[2] == L"1") ? 1 : 0;
     int width = 1920, height = 1080;
     if (args.size() >= 5) {
-        try {
-            width = std::clamp(std::stoi(args[3]), 640, 5120);
-            height = std::clamp(std::stoi(args[4]), 480, 2880);
-        } catch (...) {}
+        wchar_t* endW = nullptr;
+        wchar_t* endH = nullptr;
+        long w = std::wcstol(args[3].c_str(), &endW, 10);
+        long h = std::wcstol(args[4].c_str(), &endH, 10);
+        if (endW && endW != args[3].c_str() && endH && endH != args[4].c_str()) {
+            width = std::clamp(static_cast<int>(w), 640, 5120);
+            height = std::clamp(static_cast<int>(h), 480, 2880);
+        }
     }
 
-    auto infPath = driverDir / L"MttVDD.inf";
-    if (!std::filesystem::exists(infPath)) return 3;
+    auto infPath = fs::join(driverDir, L"MttVDD.inf");
+    if (!fs::exists(infPath)) return 3;
 
     // 1. Create C:\VirtualDisplayDriver and grant Users modify permission so future
     //    add/remove/resize operations work without UAC.
-    std::error_code ec;
-    std::filesystem::create_directories(kConfigDir, ec);
+    fs::createDirectories(kConfigDir);
     wchar_t sysDir[MAX_PATH]{};
     GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto icacls = std::filesystem::path(sysDir) / L"icacls.exe";
-    runHiddenProcess(icacls.wstring(),
-                     L"\"" + icacls.wstring() + L"\" \"" + std::wstring(kConfigDir) + L"\" /grant *S-1-5-32-545:(OI)(CI)M /Q",
+    auto icacls = fs::join(sysDir, L"icacls.exe");
+    runHiddenProcess(icacls,
+                     L"\"" + icacls + L"\" \"" + std::wstring(kConfigDir) + L"\" /grant *S-1-5-32-545:(OI)(CI)M /Q",
                      15000);
 
     // 2. Write initial vdd_settings.xml before starting the device so it boots with the exact desired count/mode
@@ -888,10 +889,10 @@ int runInstallVdd(const std::vector<std::wstring>& args) {
     if (!writeSettingsXml(initialCount, width, height, xmlErr)) return 4;
 
     // 3. Stage driver into Windows Driver Store via pnputil
-    auto pnputil = std::filesystem::path(sysDir) / L"pnputil.exe";
+    auto pnputil = fs::join(sysDir, L"pnputil.exe");
     DWORD pnpCode = 0;
-    runHiddenProcess(pnputil.wstring(),
-                     L"\"" + pnputil.wstring() + L"\" /add-driver \"" + infPath.wstring() + L"\" /install",
+    runHiddenProcess(pnputil,
+                     L"\"" + pnputil + L"\" /add-driver \"" + infPath + L"\" /install",
                      45000, &pnpCode);
 
     // 4. Register and bind Root\MttVDD device node if not already present

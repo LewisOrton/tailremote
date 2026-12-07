@@ -10,16 +10,18 @@
 #include <wmcodecdsp.h>
 #include <algorithm>
 #include <cstdio>
-#include <stdexcept>
 
 namespace tv {
 namespace {
 
-void requireHr(HRESULT hr, const char* op) {
-    if (SUCCEEDED(hr)) return;
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "%s (HRESULT 0x%08lX)", op, static_cast<unsigned long>(hr));
-    throw std::runtime_error(buf);
+bool requireHr(HRESULT hr, const char* op, std::string* err) {
+    if (SUCCEEDED(hr)) return true;
+    if (err) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%s (HRESULT 0x%08lX)", op, static_cast<unsigned long>(hr));
+        *err = buf;
+    }
+    return false;
 }
 
 std::string wideToUtf8(const wchar_t* w) {
@@ -50,14 +52,15 @@ void setBool(ICodecAPI* api, const GUID& prop, bool val) {
     api->SetValue(&prop, &v);
 }
 
-LUID adapterLuid(ID3D11Device* device) {
+bool adapterLuid(ID3D11Device* device, LUID& out, std::string* err) {
     ComPtr<IDXGIDevice> dxgi;
-    requireHr(device->QueryInterface(IID_PPV_ARGS(&dxgi)), "Query IDXGIDevice");
+    if (!requireHr(device->QueryInterface(IID_PPV_ARGS(&dxgi)), "Query IDXGIDevice", err)) return false;
     ComPtr<IDXGIAdapter> adapter;
-    requireHr(dxgi->GetAdapter(&adapter), "Get DXGI adapter");
+    if (!requireHr(dxgi->GetAdapter(&adapter), "Get DXGI adapter", err)) return false;
     DXGI_ADAPTER_DESC desc{};
-    requireHr(adapter->GetDesc(&desc), "Get adapter desc");
-    return desc.AdapterLuid;
+    if (!requireHr(adapter->GetDesc(&desc), "Get adapter desc", err)) return false;
+    out = desc.AdapterLuid;
+    return true;
 }
 
 } // namespace
@@ -87,8 +90,9 @@ Encoder::~Encoder() {
     if (mfStarted_) MFShutdown();
 }
 
-void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate, ID3D11Device* encodeDevice) {
-    requireHr(MFStartup(MF_VERSION, MFSTARTUP_LITE), "MFStartup");
+bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate,
+                   ID3D11Device* encodeDevice, std::string* err) {
+    if (!requireHr(MFStartup(MF_VERSION, MFSTARTUP_LITE), "MFStartup", err)) return false;
     mfStarted_ = true;
 
     software_ = (backend == "h264_mf_software");
@@ -115,7 +119,8 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_STAGING;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        check(device->CreateTexture2D(&desc, nullptr, &staging_), "Create fallback readback surface");
+        if (!setHrError(device->CreateTexture2D(&desc, nullptr, &staging_), "Create fallback readback surface", err))
+            return false;
     }
 
     const GUID outSubtype = hevc ? MFVideoFormat_HEVC : MFVideoFormat_H264;
@@ -125,24 +130,30 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
     if (software_) {
-        requireHr(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                            nullptr, &outInfo, &activates, &count),
-                  "Enumerate software video encoder");
+        if (!requireHr(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+                                 MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                                 nullptr, &outInfo, &activates, &count),
+                       "Enumerate software video encoder", err))
+            return false;
     } else {
         ComPtr<IMFAttributes> enumAttrs;
-        requireHr(MFCreateAttributes(&enumAttrs, 1), "Create MFT enum attributes");
-        LUID luid = adapterLuid(encodeDevice);
-        requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)), "Set adapter LUID");
-        requireHr(MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER,
-                           MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-                           &inInfo, &outInfo, enumAttrs.Get(), &activates, &count),
-                  "Enumerate hardware video encoder for adapter");
+        if (!requireHr(MFCreateAttributes(&enumAttrs, 1), "Create MFT enum attributes", err)) return false;
+        LUID luid{};
+        if (!adapterLuid(encodeDevice, luid, err)) return false;
+        if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
+                       "Set adapter LUID", err))
+            return false;
+        if (!requireHr(MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER,
+                                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+                                &inInfo, &outInfo, enumAttrs.Get(), &activates, &count),
+                       "Enumerate hardware video encoder for adapter", err))
+            return false;
     }
 
     if (count == 0 || !activates) {
         if (activates) CoTaskMemFree(activates);
-        throw std::runtime_error("No Media Foundation encoder available for " + backend);
+        if (err) *err = "No Media Foundation encoder available for " + backend;
+        return false;
     }
 
     HRESULT actHr = E_FAIL;
@@ -162,14 +173,14 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
     for (UINT32 i = 0; i < count; ++i) activates[i]->Release();
     CoTaskMemFree(activates);
-    if (!mft_) requireHr(actHr, "Activate video encoder MFT");
+    if (!mft_) return requireHr(actHr, "Activate video encoder MFT", err);
 
     ComPtr<IMFAttributes> mftAttrs;
     if (SUCCEEDED(mft_->GetAttributes(&mftAttrs)) && mftAttrs) {
         UINT32 isAsync = 0;
         if (SUCCEEDED(mftAttrs->GetUINT32(MF_TRANSFORM_ASYNC, &isAsync)) && isAsync) {
-            requireHr(mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "Unlock async MFT");
-            requireHr(mft_.As(&events_), "Query IMFMediaEventGenerator");
+            if (!requireHr(mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE), "Unlock async MFT", err)) return false;
+            if (!requireHr(mft_.As(&events_), "Query IMFMediaEventGenerator", err)) return false;
             async_ = true;
         }
     }
@@ -178,10 +189,11 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         ComPtr<ID3D10Multithread> mt;
         if (SUCCEEDED(encodeDevice_->QueryInterface(IID_PPV_ARGS(&mt)))) mt->SetMultithreadProtected(TRUE);
         UINT resetToken = 0;
-        requireHr(MFCreateDXGIDeviceManager(&resetToken, &dxgiManager_), "MFCreateDXGIDeviceManager");
-        requireHr(dxgiManager_->ResetDevice(encodeDevice_.Get(), resetToken), "ResetDevice on DXGI manager");
-        requireHr(mft_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(dxgiManager_.Get())),
-                  "Attach D3D11 device manager to MFT");
+        if (!requireHr(MFCreateDXGIDeviceManager(&resetToken, &dxgiManager_), "MFCreateDXGIDeviceManager", err)) return false;
+        if (!requireHr(dxgiManager_->ResetDevice(encodeDevice_.Get(), resetToken), "ResetDevice on DXGI manager", err)) return false;
+        if (!requireHr(mft_->ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, reinterpret_cast<ULONG_PTR>(dxgiManager_.Get())),
+                       "Attach D3D11 device manager to MFT", err))
+            return false;
 
         pool_.resize(4);
         D3D11_TEXTURE2D_DESC td{};
@@ -194,7 +206,7 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         for (auto& tex : pool_) {
-            requireHr(encodeDevice_->CreateTexture2D(&td, nullptr, &tex), "Create encoder NV12 texture");
+            if (!requireHr(encodeDevice_->CreateTexture2D(&td, nullptr, &tex), "Create encoder NV12 texture", err)) return false;
         }
     }
 
@@ -218,14 +230,15 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonQualityVsSpeed, 50);
 
     ComPtr<IMFMediaType> outType;
-    requireHr(MFCreateMediaType(&outType), "Create output media type");
-    requireHr(outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set output major type");
-    requireHr(outType->SetGUID(MF_MT_SUBTYPE, outSubtype), "Set output subtype");
-    requireHr(outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(bitrate)), "Set output bitrate");
-    requireHr(MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, w, h), "Set output frame size");
-    requireHr(MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, fps_, 1), "Set output frame rate");
-    requireHr(MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "Set output PAR");
-    requireHr(outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive), "Set output interlace");
+    if (!requireHr(MFCreateMediaType(&outType), "Create output media type", err) ||
+        !requireHr(outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set output major type", err) ||
+        !requireHr(outType->SetGUID(MF_MT_SUBTYPE, outSubtype), "Set output subtype", err) ||
+        !requireHr(outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(bitrate)), "Set output bitrate", err) ||
+        !requireHr(MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, w, h), "Set output frame size", err) ||
+        !requireHr(MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, fps_, 1), "Set output frame rate", err) ||
+        !requireHr(MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "Set output PAR", err) ||
+        !requireHr(outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive), "Set output interlace", err))
+        return false;
     outType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
     outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
@@ -241,21 +254,22 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         outType->DeleteItem(MF_MT_MPEG2_PROFILE);
         hr = mft_->SetOutputType(outStreamId_, outType.Get(), 0);
     }
-    if (FAILED(hr)) requireHr(hr, ("SetOutputType [" + friendlyName_ + "]").c_str());
+    if (FAILED(hr)) return requireHr(hr, ("SetOutputType [" + friendlyName_ + "]").c_str(), err);
 
     ComPtr<IMFMediaType> inType;
-    requireHr(MFCreateMediaType(&inType), "Create input media type");
-    requireHr(inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set input major type");
-    requireHr(inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12), "Set input subtype");
-    requireHr(MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, w, h), "Set input frame size");
-    requireHr(MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, fps_, 1), "Set input frame rate");
-    requireHr(MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "Set input PAR");
-    requireHr(inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive), "Set input interlace");
+    if (!requireHr(MFCreateMediaType(&inType), "Create input media type", err) ||
+        !requireHr(inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video), "Set input major type", err) ||
+        !requireHr(inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12), "Set input subtype", err) ||
+        !requireHr(MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, w, h), "Set input frame size", err) ||
+        !requireHr(MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, fps_, 1), "Set input frame rate", err) ||
+        !requireHr(MFSetAttributeRatio(inType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1), "Set input PAR", err) ||
+        !requireHr(inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive), "Set input interlace", err))
+        return false;
     inType->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
     inType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     inType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
     inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-    requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType");
+    if (!requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType", err)) return false;
 
     // Re-apply low-latency & bitrate after media types for drivers that validate post-SetOutputType.
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
@@ -263,12 +277,12 @@ void Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
 
     MFT_OUTPUT_STREAM_INFO streamInfo{};
-    requireHr(mft_->GetOutputStreamInfo(outStreamId_, &streamInfo), "GetOutputStreamInfo");
+    if (!requireHr(mft_->GetOutputStreamInfo(outStreamId_, &streamInfo), "GetOutputStreamInfo", err)) return false;
     providesSamples_ = (streamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
     outBufferSize_ = std::max<DWORD>(streamInfo.cbSize, 1024 * 1024);
 
-    requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Begin streaming");
-    requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Start of stream");
+    if (!requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0), "Begin streaming", err)) return false;
+    return requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Start of stream", err);
 }
 
 void Encoder::setBitrate(int bitrate) {
@@ -277,22 +291,22 @@ void Encoder::setBitrate(int bitrate) {
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
 }
 
-void Encoder::drainOutput(const Packet& callback) {
+bool Encoder::drainOutput(const Packet& callback, std::string* err) {
     MFT_OUTPUT_DATA_BUFFER outBuf{};
     outBuf.dwStreamID = outStreamId_;
     ComPtr<IMFSample> allocSample;
     if (!providesSamples_) {
-        requireHr(MFCreateSample(&allocSample), "Create output sample");
+        if (!requireHr(MFCreateSample(&allocSample), "Create output sample", err)) return false;
         ComPtr<IMFMediaBuffer> buf;
-        requireHr(MFCreateMemoryBuffer(outBufferSize_, &buf), "Create output buffer");
-        requireHr(allocSample->AddBuffer(buf.Get()), "Add output buffer");
+        if (!requireHr(MFCreateMemoryBuffer(outBufferSize_, &buf), "Create output buffer", err)) return false;
+        if (!requireHr(allocSample->AddBuffer(buf.Get()), "Add output buffer", err)) return false;
         outBuf.pSample = allocSample.Get();
     }
 
     DWORD status = 0;
     HRESULT hr = mft_->ProcessOutput(0, 1, &outBuf, &status);
     if (outBuf.pEvents) outBuf.pEvents->Release();
-    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return;
+    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) return true;
     if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
         ComPtr<IMFMediaType> newType;
         if (SUCCEEDED(mft_->GetOutputAvailableType(outStreamId_, 0, &newType))) {
@@ -303,9 +317,9 @@ void Encoder::drainOutput(const Packet& callback) {
                 outBufferSize_ = std::max<DWORD>(info.cbSize, 1024 * 1024);
             }
         }
-        return;
+        return true;
     }
-    requireHr(hr, "ProcessOutput");
+    if (!requireHr(hr, "ProcessOutput", err)) return false;
 
     ComPtr<IMFSample> sample;
     if (providesSamples_) {
@@ -313,13 +327,13 @@ void Encoder::drainOutput(const Packet& callback) {
     } else {
         sample = allocSample;
     }
-    if (!sample) return;
+    if (!sample) return true;
 
     ComPtr<IMFMediaBuffer> contig;
-    requireHr(sample->ConvertToContiguousBuffer(&contig), "ConvertToContiguousBuffer");
+    if (!requireHr(sample->ConvertToContiguousBuffer(&contig), "ConvertToContiguousBuffer", err)) return false;
     BYTE* ptr = nullptr;
     DWORD curLen = 0;
-    requireHr(contig->Lock(&ptr, nullptr, &curLen), "Lock output buffer");
+    if (!requireHr(contig->Lock(&ptr, nullptr, &curLen), "Lock output buffer", err)) return false;
 
     LONGLONG sampleTime = 0;
     sample->GetSampleTime(&sampleTime);
@@ -334,35 +348,32 @@ void Encoder::drainOutput(const Packet& callback) {
     UINT32 cleanPoint = 0;
     sample->GetUINT32(MFSampleExtension_CleanPoint, &cleanPoint);
 
-    try {
-        callback(EncodedPacket{ptr, curLen, outPts, cleanPoint != 0});
-    } catch (...) {
-        contig->Unlock();
-        throw;
-    }
+    callback(EncodedPacket{ptr, curLen, outPts, cleanPoint != 0});
     contig->Unlock();
+    return true;
 }
 
-void Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback) {
+bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback, std::string* err) {
     ComPtr<IMFSample> sample;
-    requireHr(MFCreateSample(&sample), "MFCreateSample");
+    if (!requireHr(MFCreateSample(&sample), "MFCreateSample", err)) return false;
     ComPtr<IMFMediaBuffer> buffer;
 
     if (software_) {
         captureContext_->CopyResource(staging_.Get(), texture);
         D3D11_MAPPED_SUBRESOURCE src{};
-        check(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read fallback frame");
+        if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read fallback frame", err))
+            return false;
         const DWORD nv12Size = static_cast<DWORD>(width_ * height_ * 3 / 2);
         HRESULT hr = MFCreateMemoryBuffer(nv12Size, &buffer);
         if (FAILED(hr)) {
             captureContext_->Unmap(staging_.Get(), 0);
-            requireHr(hr, "MFCreateMemoryBuffer");
+            return requireHr(hr, "MFCreateMemoryBuffer", err);
         }
         BYTE* dst = nullptr;
         hr = buffer->Lock(&dst, nullptr, nullptr);
         if (FAILED(hr)) {
             captureContext_->Unmap(staging_.Get(), 0);
-            requireHr(hr, "Lock software buffer");
+            return requireHr(hr, "Lock software buffer", err);
         }
         auto* row = static_cast<const uint8_t*>(src.pData);
         for (int y = 0; y < height_ * 3 / 2; ++y) {
@@ -377,13 +388,16 @@ void Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
         if (staging_) {
             captureContext_->CopyResource(staging_.Get(), texture);
             D3D11_MAPPED_SUBRESOURCE src{};
-            check(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read cross-GPU frame");
+            if (!setHrError(captureContext_->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &src), "Read cross-GPU frame", err))
+                return false;
             context_->UpdateSubresource(dstTex, 0, nullptr, src.pData, src.RowPitch, 0);
             captureContext_->Unmap(staging_.Get(), 0);
         } else {
             context_->CopySubresourceRegion(dstTex, 0, 0, 0, 0, texture, 0, nullptr);
         }
-        requireHr(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), dstTex, 0, FALSE, &buffer), "MFCreateDXGISurfaceBuffer");
+        if (!requireHr(MFCreateDXGISurfaceBuffer(__uuidof(ID3D11Texture2D), dstTex, 0, FALSE, &buffer),
+                       "MFCreateDXGISurfaceBuffer", err))
+            return false;
         ComPtr<IMF2DBuffer> buf2d;
         if (SUCCEEDED(buffer.As(&buf2d))) {
             DWORD len = 0;
@@ -391,41 +405,41 @@ void Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
         }
     }
 
-    requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer");
+    if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
     const LONGLONG frameDur = 10000000LL / fps_;
     const LONGLONG mfTime = frameIndex_++ * frameDur;
     ptsRing_[ptsWrite_++ & 63u] = {mfTime, pts, true};
-    requireHr(sample->SetSampleTime(mfTime), "SetSampleTime");
-    requireHr(sample->SetSampleDuration(frameDur), "SetSampleDuration");
+    if (!requireHr(sample->SetSampleTime(mfTime), "SetSampleTime", err)) return false;
+    if (!requireHr(sample->SetSampleDuration(frameDur), "SetSampleDuration", err)) return false;
 
     if (async_) {
         while (!pendingNeedInput_) {
             ComPtr<IMFMediaEvent> evt;
-            requireHr(events_->GetEvent(0, &evt), "GetEvent (wait input)");
+            if (!requireHr(events_->GetEvent(0, &evt), "GetEvent (wait input)", err)) return false;
             MediaEventType type = MEUnknown;
-            requireHr(evt->GetType(&type), "GetEvent type");
+            if (!requireHr(evt->GetType(&type), "GetEvent type", err)) return false;
             if (type == METransformNeedInput) {
                 pendingNeedInput_ = true;
             } else if (type == METransformHaveOutput) {
-                drainOutput(callback);
+                if (!drainOutput(callback, err)) return false;
             } else if (type == MEError) {
                 HRESULT errHr = E_FAIL;
                 evt->GetStatus(&errHr);
-                requireHr(errHr, "Async MFT error event");
+                return requireHr(errHr, "Async MFT error event", err);
             }
         }
         pendingNeedInput_ = false;
         if (key) setU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-        requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (async)");
+        if (!requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (async)", err)) return false;
 
         // Wait until either output is ready or MFT asks for the next input (initial priming).
         for (;;) {
             ComPtr<IMFMediaEvent> evt;
-            requireHr(events_->GetEvent(0, &evt), "GetEvent (wait output)");
+            if (!requireHr(events_->GetEvent(0, &evt), "GetEvent (wait output)", err)) return false;
             MediaEventType type = MEUnknown;
-            requireHr(evt->GetType(&type), "GetEvent type");
+            if (!requireHr(evt->GetType(&type), "GetEvent type", err)) return false;
             if (type == METransformHaveOutput) {
-                drainOutput(callback);
+                if (!drainOutput(callback, err)) return false;
                 break;
             } else if (type == METransformNeedInput) {
                 pendingNeedInput_ = true;
@@ -433,21 +447,22 @@ void Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
             } else if (type == MEError) {
                 HRESULT errHr = E_FAIL;
                 evt->GetStatus(&errHr);
-                requireHr(errHr, "Async MFT error event");
+                return requireHr(errHr, "Async MFT error event", err);
             }
         }
     } else {
         if (key) setU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-        requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (sync)");
+        if (!requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (sync)", err)) return false;
         for (;;) {
             bool got = false;
-            drainOutput([&](const EncodedPacket& p) {
+            if (!drainOutput([&](const EncodedPacket& p) {
                 got = true;
                 callback(p);
-            });
+            }, err)) return false;
             if (!got) break;
         }
     }
+    return true;
 }
 
 } // namespace tv

@@ -20,7 +20,7 @@ std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
 bool isDirectCookieValid(const Req& req, const std::string& token);
 void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
-                          const bool& physicalModes, const std::filesystem::path& web,
+                          const bool& physicalModes, const std::wstring& web,
                           const std::function<bool(const Req&)>& local,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,

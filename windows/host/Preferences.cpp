@@ -1,11 +1,11 @@
 #include <windows.h>
 #include <powrprof.h>
 #include <wtsapi32.h>
-#include <filesystem>
 #include "Json.h"
 #include "I18n.h"
 #include "SettingsStore.h"
 #include "Tailnet.h"
+#include "WinFs.h"
 
 namespace tv {
 namespace {
@@ -48,24 +48,34 @@ std::wstring read(const wchar_t* path, const wchar_t* field) {
     value.resize(wcsnlen(value.c_str(), value.size()));
     return value;
 }
-void save(const wchar_t* path, const wchar_t* field, const std::wstring& value) {
+bool save(const wchar_t* path, const wchar_t* field, const std::wstring& value, std::string* err = nullptr) {
     auto hive = openActiveUserHive(KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
-    if (RegSetKeyValueW(hive.key, path, field, REG_SZ, value.c_str(), DWORD((value.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS)
-        throw std::runtime_error("Failed to save user preference");
+    if (RegSetKeyValueW(hive.key, path, field, REG_SZ, value.c_str(), DWORD((value.size() + 1) * sizeof(wchar_t))) != ERROR_SUCCESS) {
+        if (err) *err = "Failed to save user preference";
+        return false;
+    }
+    return true;
 }
 bool removeValue(const wchar_t* path, const wchar_t* field) {
     auto hive = openActiveUserHive(KEY_SET_VALUE);
     LSTATUS st = RegDeleteKeyValueW(hive.key, path, field);
     return st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND;
 }
-std::wstring loginCommand() { return L"\"" + (executableDirectory() / L"TailRemote.exe").wstring() + L"\" --tray"; }
+std::wstring loginCommand() {
+    auto dir = executableDirectory();
+    if (dir.empty()) return {};
+    return L"\"" + fs::join(dir, L"TailRemote.exe") + L"\" --tray";
+}
 void markLoginItemConfigured() {
     auto hive = openActiveUserHive(KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
     DWORD one = 1;
     RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
 }
 }
-bool launchAtLogin() { return _wcsicmp(read(run, L"TailRemote").c_str(), loginCommand().c_str()) == 0; }
+bool launchAtLogin() {
+    auto cmd = loginCommand();
+    return !cmd.empty() && _wcsicmp(read(run, L"TailRemote").c_str(), cmd.c_str()) == 0;
+}
 void ensureDefaultLaunchAtLogin() {
     auto hive = openActiveUserHive(KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_CREATE_SUB_KEY);
     DWORD configured = 0, size = sizeof(configured);
@@ -73,11 +83,11 @@ void ensureDefaultLaunchAtLogin() {
                      nullptr, &configured, &size) == ERROR_SUCCESS && configured != 0) {
         return;
     }
-    try {
-        if (!launchAtLogin()) save(run, L"TailRemote", loginCommand());
+    auto cmd = loginCommand();
+    if (cmd.empty()) return;
+    if (launchAtLogin() || save(run, L"TailRemote", cmd)) {
         DWORD one = 1;
         RegSetKeyValueW(hive.key, appUserKey, configuredLoginVal, REG_DWORD, &one, sizeof(one));
-    } catch (...) {
     }
 }
 std::string deviceName() {
@@ -108,17 +118,25 @@ std::string skippedUpdateVersion() {
         return v.str();
     return {};
 }
-void saveSettings(JsonVal settings) {
+bool saveSettings(JsonVal settings, std::string* err) {
     if (auto login = settings["launchAtLogin"]; login.isBool()) {
-        if (login.boolean()) save(run, L"TailRemote", loginCommand());
-        else if (!removeValue(run, L"TailRemote"))
-            throw std::runtime_error("Could not disable login startup");
+        if (login.boolean()) {
+            auto cmd = loginCommand();
+            if (cmd.empty()) {
+                if (err) *err = "Cannot resolve executable directory";
+                return false;
+            }
+            if (!save(run, L"TailRemote", cmd, err)) return false;
+        } else if (!removeValue(run, L"TailRemote")) {
+            if (err) *err = "Could not disable login startup";
+            return false;
+        }
         markLoginItemConfigured();
     }
     auto langVal = settings["language"];
     auto skippedVal = settings["skippedUpdateVersion"];
     if (langVal.isString() || skippedVal.isString()) {
-        settings::update([&](MutJsonVal root) {
+        if (!settings::update([&](MutJsonVal root) {
             if (langVal.isString())
                 root.set("language", i18n::normalizePreference(langVal.str()));
             if (skippedVal.isString()) {
@@ -126,7 +144,10 @@ void saveSettings(JsonVal settings) {
                 if (v.empty()) root.erase("skippedUpdateVersion");
                 else root.set("skippedUpdateVersion", v);
             }
-        });
+        }, err)) {
+            return false;
+        }
     }
+    return true;
 }
 }

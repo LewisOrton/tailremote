@@ -10,7 +10,6 @@
 #include <array>
 #include <cstdio>
 #include <set>
-#include <stdexcept>
 
 namespace tv {
 namespace {
@@ -79,10 +78,12 @@ bool isValidDirectPort(int port) {
     return port >= 1024 && port <= 65535 && port != 7443 && port != 17581;
 }
 
-std::string generateDirectToken() {
+std::string generateDirectToken(std::string* err) {
     uint8_t bytes[16]{};
-    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0)
-        throw std::runtime_error("Failed to generate random token");
+    if (BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
+        if (err) *err = "Failed to generate random token";
+        return {};
+    }
     static constexpr char hex[] = "0123456789abcdef";
     std::string out;
     out.reserve(32);
@@ -103,26 +104,23 @@ bool constantTimeEqual(std::string_view a, std::string_view b) {
 
 DirectConfig loadDirectConfig() {
     DirectConfig cfg;
-    try {
-        auto doc = settings::read();
-        auto sub = doc["directNetwork"];
-        if (!sub.isObject()) return cfg;
-        cfg.enabled = sub.boolean("enabled", false);
-        int port = sub.i32("port", int(DirectConfig::kDefaultPort));
-        cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
-        cfg.token = sub.str("token");
-    } catch (...) {
-    }
+    auto doc = settings::read();
+    auto sub = doc["directNetwork"];
+    if (!sub.isObject()) return cfg;
+    cfg.enabled = sub.boolean("enabled", false);
+    int port = sub.i32("port", int(DirectConfig::kDefaultPort));
+    cfg.port = isValidDirectPort(port) ? static_cast<uint16_t>(port) : DirectConfig::kDefaultPort;
+    cfg.token = sub.str("token");
     return cfg;
 }
 
-void saveDirectConfig(const DirectConfig& cfg) {
-    settings::update([&](MutJsonVal root) {
+bool saveDirectConfig(const DirectConfig& cfg, std::string* err) {
+    return settings::update([&](MutJsonVal root) {
         auto sub = root.addObj("directNetwork");
         sub.set("enabled", cfg.enabled)
            .set("port", cfg.port)
            .set("token", cfg.token);
-    });
+    }, err);
 }
 
 std::vector<DirectInterface> listDirectInterfaces() {

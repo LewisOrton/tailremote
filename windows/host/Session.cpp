@@ -3,7 +3,6 @@
 #include <timeapi.h>
 #include <algorithm>
 #include <cctype>
-#include <stdexcept>
 #include <string_view>
 
 namespace tv {
@@ -47,7 +46,7 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 
     transport_ = tailrtc_create(&cfg);
     if (!transport_) {
-        throw std::runtime_error("TailRTC initialization failed");
+        return;
     }
     if (timeBeginPeriod(1) == TIMERR_NOERROR) {
         timerPeriodActive_ = true;
@@ -56,7 +55,8 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
 }
 
 Session::~Session() {
-    http::globalTransferPacer().sessionEnded();
+    const bool hadTransport = (transport_ != nullptr);
+    if (hadTransport) http::globalTransferPacer().sessionEnded();
     loopback_.stop();
     std::unique_ptr<VideoPipeline> videoToStop;
     {
@@ -185,13 +185,18 @@ void Session::syncAudioLocked(bool wantAudio) {
     }
 }
 
-std::string Session::answer(const std::string& offer, const std::string& ip, bool audio,
-                            const std::string& codec, const std::string& preferredCodec, bool direct) {
+bool Session::answer(const std::string& offer, const std::string& ip, bool audio,
+                     std::string& sdpOut, std::string& errOut,
+                     const std::string& codec, const std::string& preferredCodec, bool direct) {
     std::lock_guard lock(negotiation_);
-    if (!transport_) throw std::runtime_error("Session is closed");
+    if (!transport_) {
+        errOut = "Session is closed";
+        return false;
+    }
     if (ip.empty()) {
-        throw std::runtime_error(direct ? "No local network interface IP available"
-                                        : "No Tailscale IPv4 address available");
+        errOut = direct ? "No local network interface IP available"
+                        : "No Tailscale IPv4 address available";
+        return false;
     }
 
     auto extractSdpAttr = [](const std::string& sdp, std::string_view key) -> std::string {
@@ -220,10 +225,12 @@ std::string Session::answer(const std::string& offer, const std::string& ip, boo
         const bool wantH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
                               (autoSelect && (prefUpper == "H265" || prefUpper == "HEVC") && rtc_.hevc);
         if (!autoSelect && (requested == "H265" || requested == "HEVC") && !rtc_.hevc) {
-            throw std::invalid_argument("Unsupported host codec: " + requested);
+            errOut = "Unsupported host codec: " + requested;
+            return false;
         }
         if (!autoSelect && requested != "H264" && requested != "H265" && requested != "HEVC") {
-            throw std::invalid_argument("Unsupported host codec: " + requested);
+            errOut = "Unsupported host codec: " + requested;
+            return false;
         }
 
         tailrtc_set_preferred_codec(transport_, wantH265 ? "H265" : "H264");
@@ -234,7 +241,8 @@ std::string Session::answer(const std::string& offer, const std::string& ip, boo
         int rc = tailrtc_handle_offer(transport_, offer.c_str(), hostIps, 1,
                                       answerBuf.data(), answerBuf.size());
         if (rc != 0) {
-            throw std::invalid_argument("Invalid SDP offer (code " + std::to_string(rc) + ")");
+            errOut = "Invalid SDP offer (code " + std::to_string(rc) + ")";
+            return false;
         }
         remoteIceUfrag_ = extractSdpAttr(offer, "a=ice-ufrag:");
         remoteIcePwd_ = extractSdpAttr(offer, "a=ice-pwd:");
@@ -252,12 +260,14 @@ std::string Session::answer(const std::string& offer, const std::string& ip, boo
         const std::string newPwd = extractSdpAttr(offer, "a=ice-pwd:");
         if ((!remoteIceUfrag_.empty() && !newUfrag.empty() && newUfrag != remoteIceUfrag_) ||
             (!remoteIcePwd_.empty() && !newPwd.empty() && newPwd != remoteIcePwd_)) {
-            throw std::invalid_argument("ICE restart requires a new session");
+            errOut = "ICE restart requires a new session";
+            return false;
         }
         int rc = tailrtc_renegotiate_offer(transport_, offer.c_str(), hostIps, 1,
                                            answerBuf.data(), answerBuf.size());
         if (rc != 0) {
-            throw std::invalid_argument("SDP renegotiation failed (code " + std::to_string(rc) + ")");
+            errOut = "SDP renegotiation failed (code " + std::to_string(rc) + ")";
+            return false;
         }
         tailrtc_stats_t st{};
         tailrtc_get_stats(transport_, &st);
@@ -265,7 +275,8 @@ std::string Session::answer(const std::string& offer, const std::string& ip, boo
     }
 
     answerBuf.resize(std::strlen(answerBuf.c_str()));
-    return answerBuf;
+    sdpOut = std::move(answerBuf);
+    return true;
 }
 
 void Session::configureStream(int fps, int cap) {
@@ -291,12 +302,16 @@ void Session::configureStream(int fps, int cap) {
     stats->maxBitrate = cap;
 }
 
-void Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor) {
+bool Session::updateStream(std::optional<int> fps, std::optional<int> cap, std::optional<bool> showCursor, std::string* err) {
     std::lock_guard lock(negotiation_);
-    if (!rateConfigured_) throw std::runtime_error("Stream is not ready");
+    if (!rateConfigured_) {
+        if (err) *err = "Stream is not ready";
+        return false;
+    }
     if (showCursor) stats->showCursor.store(*showCursor, std::memory_order_relaxed);
     const int nextFps = fps.value_or(fps_), nextCap = cap.value_or(maxBitrate_);
     if (fps_ != nextFps || maxBitrate_ != nextCap) configureStream(nextFps, nextCap);
+    return true;
 }
 
 bool Session::switchDisplay(Display display, std::optional<int> fps, std::optional<int> cap,

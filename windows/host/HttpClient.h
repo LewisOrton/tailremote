@@ -1,6 +1,5 @@
 #pragma once
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <string>
 
@@ -16,7 +15,7 @@ bool getString(const std::wstring& url,
                int recvTimeoutMs = 15000);
 
 bool downloadFile(const std::wstring& url,
-                  const std::filesystem::path& dest,
+                  const std::wstring& dest,
                   std::string& error,
                   const wchar_t* userAgent = L"TailRemote/1.0",
                   uint64_t maxBytes = 256ULL * 1024ULL * 1024ULL,

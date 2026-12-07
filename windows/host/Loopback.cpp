@@ -4,7 +4,6 @@
 #include <mmdeviceapi.h>
 #include <opus/tail_opus_celt.h>
 #include <cstdio>
-#include <stdexcept>
 #include <vector>
 
 namespace tv {
@@ -27,26 +26,30 @@ bool Loopback::start(PacketCallback onPacket) {
                 SetEvent(readyEvent);
             }
         };
-        TailOpusEnc* encoder = nullptr;
-        try {
-            encoder = tail_opus_enc_create(48000, 2, 64000);
-            if (!encoder) {
-                throw std::runtime_error("Opus CELT encoder initialization failed");
-            }
+        auto checkAudio = [&](HRESULT hr, const char* op) -> bool {
+            if (SUCCEEDED(hr)) return true;
+            std::fprintf(stderr, "WASAPI: %s\n", formatHr(hr, op).c_str());
+            return false;
+        };
+        TailOpusEnc* encoder = tail_opus_enc_create(48000, 2, 64000);
+        if (!encoder) {
+            std::fprintf(stderr, "WASAPI: Opus CELT encoder initialization failed\n");
+        }
+        ComPtr<IMMDeviceEnumerator> endpoints;
+        ComPtr<IMMDevice> speaker;
+        ComPtr<IAudioClient> audio;
+        ComPtr<IAudioCaptureClient> capture;
+        WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
 
-            ComPtr<IMMDeviceEnumerator> endpoints;
-            check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&endpoints)), "Audio endpoints");
-            ComPtr<IMMDevice> speaker;
-            check(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker");
-            ComPtr<IAudioClient> audio;
-            check(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback");
-            WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
-            check(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+        if (encoder &&
+            checkAudio(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&endpoints)), "Audio endpoints") &&
+            checkAudio(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker") &&
+            checkAudio(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback") &&
+            checkAudio(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
                 AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                200000, 0, &fmt, nullptr), "Initialize system audio");
-            ComPtr<IAudioCaptureClient> capture;
-            check(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service");
-            check(audio->Start(), "Start system audio");
+                200000, 0, &fmt, nullptr), "Initialize system audio") &&
+            checkAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
+            checkAudio(audio->Start(), "Start system audio")) {
             running_.store(true, std::memory_order_release);
             signalReady(true);
 
@@ -69,11 +72,11 @@ bool Loopback::start(PacketCallback onPacket) {
 
             while (!stop.stop_requested()) {
                 UINT32 size = 0;
-                check(capture->GetNextPacketSize(&size), "Read audio endpoint");
+                if (!checkAudio(capture->GetNextPacketSize(&size), "Read audio endpoint")) break;
                 if (!size) { Sleep(3); continue; }
                 BYTE* data = nullptr;
                 DWORD flags = 0;
-                check(capture->GetBuffer(&data, &size, &flags, nullptr, nullptr), "Read system audio");
+                if (!checkAudio(capture->GetBuffer(&data, &size, &flags, nullptr, nullptr), "Read system audio")) break;
                 const size_t samples = size_t(size) * 2;
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
                     pending.insert(pending.end(), samples, 0);
@@ -107,11 +110,6 @@ bool Loopback::start(PacketCallback onPacket) {
                 }
             }
             audio->Stop();
-        } catch (const std::exception& e) {
-            std::fprintf(stderr, "WASAPI: %s\n", e.what());
-            signalReady(false);
-        } catch (...) {
-            signalReady(false);
         }
         signalReady(false);
         if (encoder) tail_opus_enc_destroy(encoder);

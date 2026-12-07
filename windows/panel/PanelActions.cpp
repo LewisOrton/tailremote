@@ -1,4 +1,5 @@
 #include "PanelState.h"
+#include "WinFs.h"
 
 namespace panel_ui {
 namespace {
@@ -328,7 +329,7 @@ void connectPeer(size_t i) {
     DWORD len = ARRAYSIZE(browser);
     if (SUCCEEDED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, L"https", L"open", browser, &len)) &&
         len > 0) {
-        auto fname = std::filesystem::path(browser).filename().wstring();
+        auto fname = tv::fs::filename(browser);
         for (auto &ch : fname)
             ch = towlower(ch);
         if (fname == L"msedge.exe" || fname == L"chrome.exe" || fname == L"brave.exe" ||
@@ -363,7 +364,7 @@ void activate(int id) {
         std::thread([owner, enable] {
             wchar_t selfPath[MAX_PATH]{};
             GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
-            auto hostExe = std::filesystem::path(selfPath).parent_path() / L"TailRemote.exe";
+            auto hostExe = tv::fs::join(tv::fs::parentPath(selfPath), L"TailRemote.exe");
             SHELLEXECUTEINFOW sei{sizeof sei};
             sei.fMask = SEE_MASK_NOCLOSEPROCESS;
             sei.hwnd = owner;

@@ -19,6 +19,9 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
+  foreach(_flag_var CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_MINSIZEREL)
+    string(REGEX REPLACE "(^| )[/-]EH[ascr-]+" "" ${_flag_var} "${${_flag_var}}")
+  endforeach()
   add_compile_options(
     $<$<CONFIG:Release>:/O1>
     $<$<CONFIG:Release>:/Ob1>
@@ -27,10 +30,12 @@ if(MSVC)
     $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>>:/GL>
     $<$<CONFIG:Release>:/Zc:inline>
     $<$<COMPILE_LANGUAGE:CXX>:/GR->
+    $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->
   )
   add_compile_definitions(
     $<$<COMPILE_LANGUAGE:CXX>:_USE_STD_VECTOR_ALGORITHMS=0>
     $<$<COMPILE_LANGUAGE:CXX>:_HAS_STATIC_RTTI=0>
+    $<$<COMPILE_LANGUAGE:CXX>:_HAS_EXCEPTIONS=0>
   )
   add_link_options(
     $<$<CONFIG:Release>:/OPT:REF>
@@ -41,7 +46,9 @@ if(MSVC)
   set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
 endif()
 
+add_library(noeh_stubs OBJECT host/NoEhStubs.cpp)
 add_library(media STATIC host/WgcTrayBridge.cpp host/Desktop.cpp host/Encoder.cpp host/EncoderSelection.cpp)
+target_sources(media INTERFACE $<TARGET_OBJECTS:noeh_stubs>)
 target_include_directories(media PUBLIC host)
 target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 if(MSVC)
