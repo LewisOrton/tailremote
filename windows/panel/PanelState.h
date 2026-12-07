@@ -37,7 +37,7 @@ extern float currentCardH, targetCardH;
 extern float toggleAnim;
 extern bool userResized;
 extern LARGE_INTEGER animLastQpc, animQpcFreq;
-extern bool tsCopied, directCopied;
+extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
 extern std::vector<Peer> peers;
@@ -80,6 +80,7 @@ void saveShareTab(ShareTab tab);
 
 // PanelLayout.cpp
 bool isTailscaleHttpsRequired();
+bool isTailscaleUnexpectedError();
 float desiredCardHeight();
 void fitWindowHeight();
 void layoutDevices();
@@ -99,7 +100,10 @@ void apply(Snapshot next);
 
 // PanelActions.cpp
 std::wstring currentDirectShareUrl();
-void copyTextToClipboard(const std::wstring &text, int feedbackBtn = 0, UINT timerId = 0);
+void copyTextToClipboard(const std::wstring &text, int feedbackBtn = 0, UINT timerId = 0,
+                         tv::i18n::Key copiedKey = tv::i18n::Key::BtnCopied, UINT durationMs = 1600);
+void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
+                  int feedbackBtn, UINT timerId);
 void copy();
 void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);

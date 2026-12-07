@@ -226,6 +226,27 @@ static void drawControl(int id) {
         COLORREF fg = hot ? theme.accentHover : accent;
         drawText(name, fmtSemiBold.Get(), startX, 0.0f, tw + pxf(2.0f), float(bh), fg);
         drawArrowUpRight(startX + tw + gap + arrowW * 0.5f, float(bh) * 0.5f, fg);
+    } else if (id == TsCopyAiBtn || id == DirCopyAiBtn) {
+        const bool isCopied = (id == TsCopyAiBtn) ? tsAiCopied : dirAiCopied;
+        COLORREF fill = isCopied ? goodPill
+                        : pressed ? tint
+                        : hot     ? btnHover
+                                  : card;
+        COLORREF edge = isCopied ? good : (hot ? muted : line);
+        fillRoundRect(0.0f, 0.0f, float(bw), float(bh), pxf(8.0f), fill, edge, 1.0f, 1.0f);
+        auto name = controls[id].text;
+        float tw = measureTextWidth(name, fmtSemiBold.Get());
+        COLORREF fg = isCopied ? goodText : ink;
+        if (isCopied) {
+            float gap = pxf(6.0f), iconW = pxf(10.0f);
+            float totalW = iconW + gap + tw;
+            float startX = std::max(pxf(10.0f), (float(bw) - totalW) * 0.5f);
+            drawCheckIcon(startX + iconW * 0.5f, float(bh) * 0.5f, fg);
+            drawText(name, fmtSemiBold.Get(), startX + iconW + gap, 0.0f, tw + pxf(2.0f), float(bh), fg);
+        } else {
+            drawText(name, fmtSemiBold.Get(), pxf(8.0f), 0.0f, float(bw) - pxf(16.0f), float(bh), fg,
+                     DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     } else if (id == DirResetBtn) {
         COLORREF fill = !enabled ? bg : pressed ? tint : hot ? btnHover : card;
         COLORREF edge = !enabled ? line : hot ? muted : line;
@@ -373,9 +394,28 @@ static void drawControl(int id) {
                 const float cx = subX + textW + iconGap + iconR;
                 const float cy = pxf(38.0f);
                 auto ringBr = makeBrush(warnOrange, 0.85f);
+                auto qBr = makeBrush(warnOrange, 0.95f);
                 rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), iconR, iconR), ringBr.Get(), pxf(1.0f));
-                drawText(L"?", fmtSmall.Get(), cx - iconR, cy - iconR - pxf(0.5f), iconR * 2.0f, iconR * 2.0f,
-                         warnOrange, DWRITE_TEXT_ALIGNMENT_CENTER);
+                ComPtr<ID2D1PathGeometry> qGeom;
+                if (theme.d2dFactory && SUCCEEDED(theme.d2dFactory->CreatePathGeometry(&qGeom))) {
+                    ComPtr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(qGeom->Open(&sink))) {
+                        sink->BeginFigure(D2D1::Point2F(cx - pxf(1.45f), cy - pxf(1.75f)), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddBezier(D2D1::BezierSegment(
+                            D2D1::Point2F(cx - pxf(1.45f), cy - pxf(3.2f)),
+                            D2D1::Point2F(cx + pxf(1.55f), cy - pxf(3.2f)),
+                            D2D1::Point2F(cx + pxf(1.55f), cy - pxf(1.65f))));
+                        sink->AddBezier(D2D1::BezierSegment(
+                            D2D1::Point2F(cx + pxf(1.55f), cy - pxf(0.6f)),
+                            D2D1::Point2F(cx, cy - pxf(0.55f)),
+                            D2D1::Point2F(cx, cy + pxf(0.45f))));
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sink->Close();
+                        auto st = roundStroke();
+                        rt->DrawGeometry(qGeom.Get(), qBr.Get(), pxf(1.1f), st.Get());
+                    }
+                }
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy + pxf(2.55f)), pxf(0.68f), pxf(0.68f)), qBr.Get());
             } else {
                 drawText(sub, fmtSmall.Get(), subX, pxf(29.0f),
                          std::max(pxf(50.0f), btnX - subX - pxf(12.0f)), pxf(18.0f), isViewing ? good : muted);
@@ -604,8 +644,9 @@ void paint() {
                            model.deviceType == "desktop");
         } else if (model.directEnabled && cardH >= 120.0f) {
             auto divBr = makeBrush(dividerLine);
-            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(cardTopF + 61.0f)),
-                            D2D1::Point2F(pxf(float(width - 36)), pxf(cardTopF + 61.0f)), divBr.Get(), 1.0f);
+            const float divY = cardTopF + (model.directError.empty() ? 61.0f : 103.0f);
+            rt->DrawLine(D2D1::Point2F(pxf(36.0f), pxf(divY)),
+                            D2D1::Point2F(pxf(float(width - 36)), pxf(divY)), divBr.Get(), 1.0f);
         }
 
         // My Devices grouped inset card with true Gaussian soft shadow
@@ -618,8 +659,9 @@ void paint() {
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         rt->PushAxisAlignedClip(D2D1::RectF(0, float(px(82)-scrollY), float(client.right),
                                             pxf(82 + cardH)-scrollY), D2D1_ANTIALIAS_MODE_ALIASED);
-        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, DirectTitle, DirToggle, DirectSubtitle,
-                       DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn, DirQrBtn})
+        for (int id : {HostLabel, HintLabel, Copy, QR, TsOpenConsole, TsCopyAiBtn, DirectTitle, DirToggle,
+                       DirectSubtitle, DirCopyAiBtn, DirPortPill, DirAddrCombo, NoInterface, DirCopyBtn, DirResetBtn,
+                       DirQrBtn})
             drawControl(id);
         rt->PopAxisAlignedClip();
         drawControl(PeersTitle);

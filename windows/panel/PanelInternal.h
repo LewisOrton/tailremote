@@ -74,6 +74,8 @@ enum ID {
     WinCloseBtn = 29,
     FooterVersion = 30,
     TsOpenConsole = 31,
+    TsCopyAiBtn = 32,
+    DirCopyAiBtn = 33,
     StatusLabel, SectionLabel, HostLabel, HintLabel, DirectTitle, DirectSubtitle, NoInterface,
     PeersTitle, EmptyLabel, FirstPeer
 };

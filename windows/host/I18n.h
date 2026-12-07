@@ -119,6 +119,12 @@ enum class Key {
     TailscaleHttpsRequired,
     TailscaleOpenConsole,
 
+    // AI troubleshooting
+    AiCopyBtn,
+    AiCopiedBtn,
+    AiDirectFailed,
+    AiTailscaleFailed,
+
     Count
 };
 

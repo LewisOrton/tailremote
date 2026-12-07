@@ -124,7 +124,12 @@ constexpr Table kEn = {
     "Close",
 
     "Enable HTTPS Certificates in Tailscale Admin",
-    "Open Console"
+    "Open Console",
+
+    "Copy for AI",
+    "Copied · Paste to AI",
+    "Direct network couldn’t start on this port.",
+    "Tailscale connection hit an unexpected issue."
 };
 
 constexpr Table kZhHans = {
@@ -223,7 +228,12 @@ constexpr Table kZhHans = {
     "关闭",
 
     "请在 Tailscale 控制台开启 HTTPS 证书",
-    "打开控制台"
+    "打开控制台",
+
+    "复制给 AI 排错",
+    "已复制 · 粘贴给 AI",
+    "局域网直连无法在此端口启动。",
+    "Tailscale 连接遇到异常。"
 };
 
 constexpr Table kZhHant = {
@@ -322,7 +332,12 @@ constexpr Table kZhHant = {
     "關閉",
 
     "請在 Tailscale 控制台開啟 HTTPS 憑證",
-    "開啟控制台"
+    "開啟控制台",
+
+    "複製給 AI 排錯",
+    "已複製 · 貼給 AI",
+    "區域網路直連無法在此連接埠啟動。",
+    "Tailscale 連線遇到異常。"
 };
 
 constexpr Table kJa = {
@@ -421,7 +436,12 @@ constexpr Table kJa = {
     "閉じる",
 
     "Tailscale 管理画面で HTTPS 証明書を有効にしてください",
-    "管理画面を開く"
+    "管理画面を開く",
+
+    "AI にコピーして診断",
+    "コピー済み · AI に貼り付け",
+    "このポートでダイレクト接続を開始できませんでした。",
+    "Tailscale の接続で予期しないエラーが発生しました。"
 };
 
 constexpr Table kKo = {
@@ -520,7 +540,12 @@ constexpr Table kKo = {
     "닫기",
 
     "Tailscale 관리 콘솔에서 HTTPS 인증서를 활성화하세요",
-    "콘솔 열기"
+    "콘솔 열기",
+
+    "AI에 복사하여 해결",
+    "복사됨 · AI에 붙여넣기",
+    "이 포트에서 직접 연결을 시작할 수 없습니다.",
+    "Tailscale 연결 중 예기치 않은 문제가 발생했습니다."
 };
 
 constexpr Table kDe = {
@@ -619,7 +644,12 @@ constexpr Table kDe = {
     "Schließen",
 
     "HTTPS-Zertifikate in der Tailscale-Konsole aktivieren",
-    "Konsole öffnen"
+    "Konsole öffnen",
+
+    "Für KI kopieren",
+    "Kopiert · In KI einfügen",
+    "Direktverbindung konnte auf diesem Port nicht gestartet werden.",
+    "Bei der Tailscale-Verbindung ist ein Fehler aufgetreten."
 };
 
 constexpr Table kFr = {
@@ -718,7 +748,12 @@ constexpr Table kFr = {
     "Fermer",
 
     "Activez les certificats HTTPS dans la console Tailscale",
-    "Ouvrir la console"
+    "Ouvrir la console",
+
+    "Copier pour l’IA",
+    "Copié · Coller dans l’IA",
+    "La connexion directe n’a pas pu démarrer sur ce port.",
+    "La connexion Tailscale a rencontré une erreur inattendue."
 };
 
 constexpr Table kEs = {
@@ -817,7 +852,12 @@ constexpr Table kEs = {
     "Cerrar",
 
     "Activa los certificados HTTPS en la consola de Tailscale",
-    "Abrir consola"
+    "Abrir consola",
+
+    "Copiar para IA",
+    "Copiado · Pegar en IA",
+    "No se pudo iniciar la conexión directa en este puerto.",
+    "La conexión de Tailscale encontró un error inesperado."
 };
 
 constexpr Table kPt = {
@@ -916,7 +956,12 @@ constexpr Table kPt = {
     "Fechar",
 
     "Ative os certificados HTTPS no console do Tailscale",
-    "Abrir console"
+    "Abrir console",
+
+    "Copiar para IA",
+    "Copiado · Colar na IA",
+    "Não foi possível iniciar a conexão direta nesta porta.",
+    "A conexão do Tailscale encontrou um erro inesperado."
 };
 
 constexpr std::array<const Table*, kLangCount> kTables = {

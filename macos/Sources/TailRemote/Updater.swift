@@ -223,9 +223,11 @@ final class AppUpdater {
         } catch {
             if manual {
                 state = .idle
-                showInfoAlert(
+                showErrorAlert(
                     title: AppLanguage.t("update.checkFailedTitle"),
-                    body: error.localizedDescription
+                    summary: AppLanguage.t("ai.updateFailed"),
+                    rawError: error.localizedDescription,
+                    context: "App update check"
                 )
             } else {
                 NSLog("TailRemote update check: %@", error.localizedDescription)
@@ -347,6 +349,25 @@ final class AppUpdater {
         okButton.keyEquivalent = "\r"
         NonModalAlert.present(alert, tag: "update-info")
     }
+
+    private func showErrorAlert(title: String, summary: String, rawError: String, context: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = summary
+        let okButton = alert.addButton(withTitle: AppLanguage.t("update.ok"))
+        okButton.keyEquivalent = "\r"
+        alert.addButton(withTitle: AppLanguage.t("ai.copy"))
+        let status = "currentVersion=\(currentVersion), manifestURL=\(Self.manifestURL.absoluteString)"
+        NonModalAlert.present(alert, tag: "update-error", onButton: { response, button in
+            guard response == .alertSecondButtonReturn else { return false }
+            AITroubleshoot.copyPrompt(context: context, error: rawError, status: status)
+            alert.informativeText = AppLanguage.t("ai.copied")
+            button.title = AppLanguage.t("share.copied")
+            button.isEnabled = false
+            return true
+        })
+    }
 }
 
 /// Presents an `NSAlert` without calling `runModal()`, avoiding nested modal run-loops
@@ -356,12 +377,19 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
     private static var active: [NonModalAlert] = []
     private let alert: NSAlert
     private let tag: String?
+    private let onButton: ((NSApplication.ModalResponse, NSButton) -> Bool)?
     private let onResponse: (NSApplication.ModalResponse) -> Void
     private var completed = false
 
-    private init(alert: NSAlert, tag: String?, onResponse: @escaping (NSApplication.ModalResponse) -> Void) {
+    private init(
+        alert: NSAlert,
+        tag: String?,
+        onButton: ((NSApplication.ModalResponse, NSButton) -> Bool)?,
+        onResponse: @escaping (NSApplication.ModalResponse) -> Void
+    ) {
         self.alert = alert
         self.tag = tag
+        self.onButton = onButton
         self.onResponse = onResponse
         super.init()
     }
@@ -369,6 +397,7 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
     static func present(
         _ alert: NSAlert,
         tag: String? = nil,
+        onButton: ((NSApplication.ModalResponse, NSButton) -> Bool)? = nil,
         onResponse: @escaping (NSApplication.ModalResponse) -> Void = { _ in }
     ) {
         if let tag, let existing = active.first(where: { $0.tag == tag }) {
@@ -376,7 +405,7 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
             existing.alert.window.makeKeyAndOrderFront(nil)
             return
         }
-        let controller = NonModalAlert(alert: alert, tag: tag, onResponse: onResponse)
+        let controller = NonModalAlert(alert: alert, tag: tag, onButton: onButton, onResponse: onResponse)
         active.append(controller)
         alert.layout()
         let responses: [NSApplication.ModalResponse] = [
@@ -398,7 +427,12 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
     }
 
     @objc private func buttonClicked(_ sender: NSButton) {
-        finish(NSApplication.ModalResponse(rawValue: sender.tag))
+        let response = NSApplication.ModalResponse(rawValue: sender.tag)
+        if onButton?(response, sender) == true {
+            alert.window.layoutIfNeeded()
+            return
+        }
+        finish(response)
     }
 
     func windowWillClose(_ notification: Notification) {

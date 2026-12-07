@@ -419,9 +419,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         } catch {
             let alert = NSAlert()
+            alert.alertStyle = .warning
             alert.messageText = AppLanguage.t("alert.openFailed", ["name": fallbackTitle])
             alert.informativeText = AppLanguage.t("alert.checkTailscale")
-            NonModalAlert.present(alert, tag: "open-peer-failed")
+            let okButton = alert.addButton(withTitle: AppLanguage.t("update.ok"))
+            okButton.keyEquivalent = "\r"
+            alert.addButton(withTitle: AppLanguage.t("ai.copy"))
+            let rawError = error.localizedDescription
+            let status = "peer=\(fallbackTitle), tailscaleConnected=\(host.access != nil), networkError=\(host.networkError ?? "none")"
+            NonModalAlert.present(alert, tag: "open-peer-failed", onButton: { response, button in
+                guard response == .alertSecondButtonReturn else { return false }
+                AITroubleshoot.copyPrompt(
+                    context: "Open remote desktop (\(fallbackTitle))",
+                    error: rawError,
+                    status: status
+                )
+                alert.informativeText = AppLanguage.t("ai.copied")
+                button.title = AppLanguage.t("share.copied")
+                button.isEnabled = false
+                return true
+            })
         }
     }
 

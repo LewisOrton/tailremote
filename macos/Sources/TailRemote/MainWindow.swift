@@ -12,6 +12,7 @@ enum HubTheme {
     static let titlebarHeight: CGFloat = 44
 
     static let successGreen = NSColor(srgbRed: 0.11, green: 0.66, blue: 0.33, alpha: 1.0)
+    static let lightWindowBg = NSColor(srgbRed: 250.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0, alpha: 1.0)
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -235,6 +236,7 @@ extension NSView {
 final class ThemedView: NSView {
     enum Style {
         case none
+        case windowBackground
         case fill(NSColor, lightAlpha: CGFloat, darkAlpha: CGFloat)
         case card(hasShadow: Bool)
         case warningBanner
@@ -307,6 +309,8 @@ final class ThemedView: NSView {
                 switch style {
                 case .none:
                     break
+                case .windowBackground:
+                    layer.backgroundColor = (dark ? NSColor.windowBackgroundColor : HubTheme.lightWindowBg).cgColor
                 case .fill(let color, let lightAlpha, let darkAlpha):
                     let alpha = dark ? darkAlpha : lightAlpha
                     layer.backgroundColor = (alpha < 1 ? color.withAlphaComponent(alpha) : color).cgColor
@@ -321,10 +325,7 @@ final class ThemedView: NSView {
                     layer.borderColor = NSColor.systemOrange.withAlphaComponent(0.22).cgColor
                     layer.shadowOpacity = 0
                 case .footerBar:
-                    let color = dark
-                        ? NSColor.windowBackgroundColor
-                        : NSColor.windowBackgroundColor.blended(withFraction: 0.35, of: .controlBackgroundColor) ?? .windowBackgroundColor
-                    layer.backgroundColor = color.cgColor
+                    layer.backgroundColor = (dark ? NSColor.windowBackgroundColor : HubTheme.lightWindowBg).cgColor
                 }
             }
             onAppearance?(self, dark)
@@ -1280,7 +1281,7 @@ final class HubViewController: NSViewController {
     private let rootView = ThemedView(
         frame: NSRect(x: 0, y: 0, width: HubTheme.windowWidth, height: HubTheme.initialHeight),
         translatesMask: true,
-        style: .fill(.windowBackgroundColor)
+        style: .windowBackground
     )
 
     // Titlebar controls
@@ -1301,7 +1302,7 @@ final class HubViewController: NSViewController {
     private let shareTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
     private var permissionsBanner: PermissionsBanner!
     private let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
-    private var tailscaleCard = TailscaleShareCard()
+    private let tailscaleCard = TailscaleShareCard()
     private let directCard = DirectShareCard()
 
     // Devices section
@@ -1311,6 +1312,9 @@ final class HubViewController: NSViewController {
     private let emptyIconView = NSImageView()
     private let emptyTitleLabel = HubTheme.makeLabel("", size: 14, weight: .semibold, singleLine: true)
     private let emptySubtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor, singleLine: false)
+    private let emptyAICopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
+    private var emptyAICopied = false
+    private var emptyAIResetTask: Task<Void, Never>?
     private let peersCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     private let peersStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 0)
 
@@ -1459,7 +1463,9 @@ final class HubViewController: NSViewController {
         emptyIconView.setContentHuggingPriority(.required, for: .horizontal)
         emptyIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         emptySubtitleLabel.preferredMaxLayoutWidth = 380
-        let emptyTextStack = HubTheme.makeStack([emptyTitleLabel, emptySubtitleLabel], orientation: .vertical, alignment: .leading, spacing: 3)
+        emptyAICopyButton.isHidden = true
+        emptyAICopyButton.onClick = { [weak self] in self?.copyDiscoveryErrorForAI() }
+        let emptyTextStack = HubTheme.makeStack([emptyTitleLabel, emptySubtitleLabel, emptyAICopyButton], orientation: .vertical, alignment: .leading, spacing: 6)
         let emptyRow = HubTheme.makeStack([emptyIconView, emptyTextStack], orientation: .horizontal, alignment: .centerY, spacing: 14)
         emptyCard.addSubview(emptyRow)
         emptyRow.pinEdges(to: emptyCard, inset: 16)
@@ -1597,9 +1603,17 @@ final class HubViewController: NSViewController {
             emptyCard.isHidden = false
             peersCard.isHidden = true
             clearPeerRowsIfNeeded()
+            let showAI = !AITroubleshoot.isSimpleTailscalePrerequisite(error)
             emptyIconView.image = HubTheme.symbolImage("wifi.exclamationmark", size: 22, weight: .regular)
             emptyTitleLabel.stringValue = lang.t("devices.errorTitle")
-            emptySubtitleLabel.stringValue = error
+            emptySubtitleLabel.stringValue = showAI ? lang.t("ai.tailscaleFailed") : error
+            emptyAICopyButton.isHidden = !showAI
+            if showAI {
+                configureAICopyButton(emptyAICopyButton, copied: emptyAICopied, lang: lang)
+            } else if emptyAICopied {
+                emptyAIResetTask?.cancel()
+                emptyAICopied = false
+            }
         } else if model.peers.isEmpty {
             emptyCard.isHidden = false
             peersCard.isHidden = true
@@ -1607,6 +1621,11 @@ final class HubViewController: NSViewController {
             emptyIconView.image = HubTheme.symbolImage("laptopcomputer.and.iphone", size: 22, weight: .regular)
             emptyTitleLabel.stringValue = model.discovering ? lang.t("devices.looking") : lang.t("devices.emptyTitle")
             emptySubtitleLabel.stringValue = lang.t("devices.emptySub")
+            emptyAICopyButton.isHidden = true
+            if emptyAICopied {
+                emptyAIResetTask?.cancel()
+                emptyAICopied = false
+            }
         } else {
             emptyCard.isHidden = true
             peersCard.isHidden = false
@@ -1838,5 +1857,20 @@ final class HubViewController: NSViewController {
         let desired = sender.state == .on
         sender.state = model.launchAtLogin ? .on : .off
         model.setLaunchAtLogin(desired)
+    }
+
+    private func copyDiscoveryErrorForAI() {
+        guard let err = model.discoveryError else { return }
+        let status = "tailscaleURL=\(model.remoteURL ?? "none"), directEnabled=\(model.directEnabled)"
+        AITroubleshoot.copyPrompt(context: "Tailscale peer discovery", error: err, status: status)
+        emptyAICopied = true
+        configureAICopyButton(emptyAICopyButton, copied: true, lang: AppLanguage.shared)
+        emptyAIResetTask?.cancel()
+        emptyAIResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.emptyAICopied = false
+            configureAICopyButton(self.emptyAICopyButton, copied: false, lang: AppLanguage.shared)
+        }
     }
 }

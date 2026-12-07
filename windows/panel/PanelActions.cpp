@@ -93,7 +93,8 @@ std::wstring currentDirectShareUrl() {
     return a.shareUrl.empty() ? a.url : a.shareUrl;
 }
 
-void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId) {
+void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId,
+                         tv::i18n::Key copiedKey, UINT durationMs) {
     if (text.empty())
         return;
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -110,12 +111,19 @@ void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId
                         tsCopied = true;
                     if (timerId == 4)
                         directCopied = true;
+                    if (timerId == 12)
+                        tsAiCopied = true;
+                    if (timerId == 13)
+                        dirAiCopied = true;
                     if (feedbackBtn) {
-                        set(feedbackBtn, T(tv::i18n::Key::BtnCopied));
-                        invalidateControl(feedbackBtn);
+                        set(feedbackBtn, T(copiedKey));
+                        if (timerId == 12 || timerId == 13)
+                            layout();
+                        else
+                            invalidateControl(feedbackBtn);
                     }
                     if (timerId)
-                        SetTimer(window, timerId, 1600, nullptr);
+                        SetTimer(window, timerId, durationMs, nullptr);
                     return;
                 }
             }
@@ -124,6 +132,63 @@ void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId
     }
     MessageBoxW(window, T(tv::i18n::Key::ErrClipboardBusy).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
                 MB_ICONINFORMATION);
+}
+
+static std::wstring redactTokens(const std::wstring &input) {
+    std::wstring out;
+    out.reserve(input.size());
+    auto isWord = [](wchar_t c) {
+        return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') || c == L'_';
+    };
+    auto isDelim = [](wchar_t c) {
+        return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == L'&' || c == L'\'' || c == L'"' ||
+               c == L'`' || c == L',' || c == L';' || c == L')' || c == L']';
+    };
+    const size_t n = input.size();
+    for (size_t i = 0; i < n;) {
+        bool boundary = (i == 0) || !isWord(input[i - 1]);
+        if (boundary && i + 6 <= n &&
+            (input[i] == L't' || input[i] == L'T') &&
+            (input[i + 1] == L'o' || input[i + 1] == L'O') &&
+            (input[i + 2] == L'k' || input[i + 2] == L'K') &&
+            (input[i + 3] == L'e' || input[i + 3] == L'E') &&
+            (input[i + 4] == L'n' || input[i + 4] == L'N') &&
+            input[i + 5] == L'=') {
+            out += L"token=<redacted>";
+            i += 6;
+            while (i < n && !isDelim(input[i])) ++i;
+            continue;
+        }
+        out.push_back(input[i++]);
+    }
+    return out;
+}
+
+void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
+                  int feedbackBtn, UINT timerId) {
+    const bool isZh = (appliedLanguage == "zh-Hans" || appliedLanguage == "zh-Hant");
+    const std::wstring ver = tv::i18n::toWide(
+        model.updateCurrent.empty() ? tv::updater::currentVersion() : model.updateCurrent);
+    const std::wstring cleanCtx = redactTokens(context);
+    const std::wstring cleanErr = redactTokens(rawError);
+    const std::wstring cleanStatus = redactTokens(status);
+    std::wstring prompt;
+    if (isZh) {
+        prompt = L"参考 https://tailremote.com/SKILL.md 排查以下问题：\r\n"
+                 L"平台: Windows\r\n"
+                 L"版本: " + ver + L"\r\n"
+                 L"场景: " + cleanCtx + L"\r\n"
+                 L"错误: " + cleanErr + L"\r\n"
+                 L"状态: " + cleanStatus;
+    } else {
+        prompt = L"Troubleshoot this issue using https://tailremote.com/SKILL.md:\r\n"
+                 L"Platform: Windows\r\n"
+                 L"Version: " + ver + L"\r\n"
+                 L"Context: " + cleanCtx + L"\r\n"
+                 L"Error: " + cleanErr + L"\r\n"
+                 L"Status: " + cleanStatus;
+    }
+    copyTextToClipboard(prompt, feedbackBtn, timerId, tv::i18n::Key::AiCopiedBtn, 2000);
 }
 
 void copy() { copyTextToClipboard(model.url, Copy, 2); }
@@ -333,6 +398,25 @@ void activate(int id) {
                                    SW_SHOWNORMAL) <= 32) {
             MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
                         MB_ICONWARNING);
+        }
+        return;
+    }
+    case TsCopyAiBtn: {
+        if (!model.networkError.empty()) {
+            std::wstring st = L"reachable=" + std::wstring(model.reachable ? L"true" : L"false") +
+                              L", directEnabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
+                              L", directPort=" + std::to_wstring(model.directPort);
+            copyAiPrompt(L"Tailscale host setup", model.networkError, st, TsCopyAiBtn, 12);
+        }
+        return;
+    }
+    case DirCopyAiBtn: {
+        if (!model.directError.empty()) {
+            std::wstring st = L"enabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
+                              L", port=" + std::to_wstring(model.directPort) +
+                              L", interfaces=" + std::to_wstring(model.directAddresses.size());
+            copyAiPrompt(L"Direct Network (port " + std::to_wstring(model.directPort) + L")",
+                         model.directError, st, DirCopyAiBtn, 13);
         }
         return;
     }

@@ -195,6 +195,15 @@ private func configureShareCopyButton(_ button: ModernButton, copied: Bool, lang
     )
 }
 
+@MainActor
+func configureAICopyButton(_ button: ModernButton, copied: Bool, lang: AppLanguage) {
+    button.variant = copied ? .success : .secondary
+    button.configure(
+        title: copied ? lang.t("ai.copied") : lang.t("ai.copy"),
+        leadingSymbol: copied ? "checkmark" : "doc.on.doc"
+    )
+}
+
 // MARK: - Port Editor Popover
 
 final class PortEditorViewController: NSViewController, NSTextFieldDelegate {
@@ -291,7 +300,7 @@ final class PortEditorViewController: NSViewController, NSTextFieldDelegate {
 // MARK: - Tailscale Share Card
 
 @MainActor
-struct TailscaleShareCard {
+final class TailscaleShareCard {
     let view = NSView()
     var onCopyLink: (() -> Void)? {
         get { copyButton.onClick }
@@ -301,8 +310,13 @@ struct TailscaleShareCard {
     private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
     private let subtitleLabel = HubTheme.makeLabel("", size: 12.5, color: .secondaryLabelColor)
     private let consoleButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("tailscale.openConsole"))
+    private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private var qrBadge = QRCodeBadge()
+    private var lastError: String?
+    private var lastStatus = ""
+    private var aiCopied = false
+    private var aiResetTask: Task<Void, Never>?
 
     init() {
         let iconBadge = IconBadge(
@@ -325,21 +339,28 @@ struct TailscaleShareCard {
                 NSWorkspace.shared.open(url)
             }
         }
+        aiCopyButton.isHidden = true
+        aiCopyButton.onClick = { [weak self] in self?.copyErrorForAI() }
 
-        let leftStack = HubTheme.makeStack([headerRow, consoleButton, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
+        let leftStack = HubTheme.makeStack([headerRow, consoleButton, aiCopyButton, copyButton], orientation: .vertical, alignment: .leading, spacing: 12)
         let spacer = HubTheme.makeSpacer(minWidth: 8, priority: .init(1))
         let mainRow = HubTheme.makeStack([leftStack, spacer, qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
         view.addSubview(mainRow)
         mainRow.pinEdges(to: view)
     }
 
-    mutating func update(model: HubViewModel) {
+    func update(model: HubViewModel) {
         let lang = AppLanguage.shared
         let httpsRequired = model.networkError?.contains("login.tailscale.com/admin/dns") == true
+        let showAI = model.networkError.map { !AITroubleshoot.isSimpleTailscalePrerequisite($0) } ?? false
+        lastError = model.networkError
+        lastStatus = "tailscaleURL=\(model.remoteURL ?? "none"), directEnabled=\(model.directEnabled), directPort=\(model.directPort)"
 
         deviceNameLabel.stringValue = model.deviceName
         if let error = model.networkError {
-            subtitleLabel.stringValue = httpsRequired ? lang.t("tailscale.httpsRequired") : error
+            subtitleLabel.stringValue = httpsRequired
+                ? lang.t("tailscale.httpsRequired")
+                : (showAI ? lang.t("ai.tailscaleFailed") : error)
             subtitleLabel.textColor = .systemOrange
         } else if model.remoteURL != nil {
             subtitleLabel.stringValue = lang.t("share.scanOrCopy")
@@ -354,12 +375,34 @@ struct TailscaleShareCard {
             consoleButton.configure(title: lang.t("tailscale.openConsole"), leadingSymbol: "arrow.up.right")
         }
 
+        aiCopyButton.isHidden = !showAI
+        if showAI {
+            configureAICopyButton(aiCopyButton, copied: aiCopied, lang: lang)
+        } else if aiCopied {
+            aiResetTask?.cancel()
+            aiCopied = false
+        }
+
         let hasURL = model.remoteURL != nil
         copyButton.isHidden = !hasURL
         if hasURL {
             configureShareCopyButton(copyButton, copied: model.copied, lang: lang)
         }
         qrBadge.update(url: model.remoteURL)
+    }
+
+    private func copyErrorForAI() {
+        guard let err = lastError else { return }
+        AITroubleshoot.copyPrompt(context: "Tailscale host setup", error: err, status: lastStatus)
+        aiCopied = true
+        configureAICopyButton(aiCopyButton, copied: true, lang: AppLanguage.shared)
+        aiResetTask?.cancel()
+        aiResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.aiCopied = false
+            configureAICopyButton(self.aiCopyButton, copied: false, lang: AppLanguage.shared)
+        }
     }
 }
 
@@ -395,12 +438,18 @@ final class DirectShareCard: NSObject {
     private let interfaceChevron = HubTheme.makeSymbolView("chevron.up.down", size: 10, weight: .semibold, tint: .secondaryLabelColor)
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
+    private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
+    private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
     private var qrBadge = QRCodeBadge()
 
     private var currentInterfaces: [DirectNetworkInterface] = []
     private var selectedInterfaceAddress: String?
     private var currentPort: UInt16 = DirectNetworkConfig.defaultPort
     private var portPopover: NSPopover?
+    private var lastDirectError: String?
+    private var lastDirectStatus = ""
+    private var aiCopied = false
+    private var aiResetTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -482,7 +531,12 @@ final class DirectShareCard: NSObject {
         expandedStack.addArrangedSubview(HubTheme.makeDivider(alpha: 0.45))
         expandedStack.addArrangedSubview(bodyRow)
 
-        let rootStack = HubTheme.makeStack([topRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
+        aiCopyButton.onClick = { [weak self] in self?.copyDirectErrorForAI() }
+        aiRow.addArrangedSubview(aiCopyButton)
+        aiRow.addArrangedSubview(HubTheme.makeSpacer(priority: .init(1)))
+        aiRow.isHidden = true
+
+        let rootStack = HubTheme.makeStack([topRow, aiRow, expandedStack], orientation: .vertical, alignment: .width, spacing: 12)
         view.addSubview(rootStack)
         rootStack.pinEdges(to: view)
     }
@@ -497,15 +551,27 @@ final class DirectShareCard: NSObject {
         portPill.isHidden = !model.directEnabled
         iconBadge.configure(symbol: "network", tone: model.directEnabled ? .accent : .muted)
 
-        if let err = model.directError {
-            subtitleLabel.stringValue = err
+        lastDirectError = model.directError
+        lastDirectStatus = "enabled=\(model.directEnabled), port=\(model.directPort), interfaces=\(model.directInterfaces.count)"
+
+        if model.directError != nil {
+            subtitleLabel.stringValue = lang.t("ai.directFailed")
             subtitleLabel.textColor = .systemOrange
-        } else if model.directEnabled {
-            subtitleLabel.stringValue = lang.t("direct.active")
-            subtitleLabel.textColor = .secondaryLabelColor
+            aiRow.isHidden = false
+            configureAICopyButton(aiCopyButton, copied: aiCopied, lang: lang)
         } else {
-            subtitleLabel.stringValue = lang.t("direct.inactive")
-            subtitleLabel.textColor = .secondaryLabelColor
+            aiRow.isHidden = true
+            if aiCopied {
+                aiResetTask?.cancel()
+                aiCopied = false
+            }
+            if model.directEnabled {
+                subtitleLabel.stringValue = lang.t("direct.active")
+                subtitleLabel.textColor = .secondaryLabelColor
+            } else {
+                subtitleLabel.stringValue = lang.t("direct.inactive")
+                subtitleLabel.textColor = .secondaryLabelColor
+            }
         }
 
         enableSwitch.state = model.directEnabled ? .on : .off
@@ -543,6 +609,24 @@ final class DirectShareCard: NSObject {
 
     @objc private func switchToggled(_ sender: NSSwitch) {
         onToggleEnabled?(sender.state == .on)
+    }
+
+    private func copyDirectErrorForAI() {
+        guard let err = lastDirectError else { return }
+        AITroubleshoot.copyPrompt(
+            context: "Direct Network (port \(currentPort))",
+            error: err,
+            status: lastDirectStatus
+        )
+        aiCopied = true
+        configureAICopyButton(aiCopyButton, copied: true, lang: AppLanguage.shared)
+        aiResetTask?.cancel()
+        aiResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.aiCopied = false
+            configureAICopyButton(self.aiCopyButton, copied: false, lang: AppLanguage.shared)
+        }
     }
 
     private func showInterfaceMenu() {

@@ -26,7 +26,7 @@ float currentCardH = 124.0f, targetCardH = 124.0f;
 float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
-bool tsCopied = false, directCopied = false;
+bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
 std::vector<Peer> peers;
@@ -43,7 +43,7 @@ std::optional<qrcodegen::QrCode> qr;
 
 static std::vector<int> focusOrder() {
     std::vector<int> order{LangMenu, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
-                           DirPortPill, DirToggle, DirAddrCombo, DirCopyBtn, DirResetBtn};
+                           TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
     return order;
@@ -423,6 +423,18 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 invalidateControl(DirCopyBtn);
             }
             KillTimer(w, 4);
+        }
+        if (a == 12) {
+            tsAiCopied = false;
+            set(TsCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
+            layout();
+            KillTimer(w, 12);
+        }
+        if (a == 13) {
+            dirAiCopied = false;
+            set(DirCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
+            layout();
+            KillTimer(w, 13);
         }
         if (a == 11) {
             KillTimer(w, 11);

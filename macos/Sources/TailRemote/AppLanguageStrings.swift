@@ -90,6 +90,11 @@ extension AppLanguage {
     update.alertBody
     alert.openFailed
     alert.checkTailscale
+    ai.copy
+    ai.copied
+    ai.directFailed
+    ai.tailscaleFailed
+    ai.updateFailed
     """
 
     private static let rawTables: [(String, String)] = [
@@ -163,6 +168,11 @@ extension AppLanguage {
         TailRemote {version} is now available (you have {current}).
         Could not open {name}
         Check that both devices are connected to Tailscale.
+        Copy for AI
+        Copied · Paste to AI
+        Direct network couldn’t start on this port.
+        Tailscale connection hit an unexpected issue.
+        Couldn’t complete the update.
         """),
         ("zh-Hans", """
         跟随系统
@@ -234,6 +244,11 @@ extension AppLanguage {
         TailRemote {version} 已发布（当前版本 {current}）。
         无法打开 {name}
         请确认两台设备均已连接到 Tailscale。
+        复制给 AI 排错
+        已复制 · 粘贴给 AI
+        局域网直连无法在此端口启动。
+        Tailscale 连接遇到异常。
+        无法完成更新。
         """),
         ("zh-Hant", """
         跟隨系統
@@ -305,6 +320,11 @@ extension AppLanguage {
         TailRemote {version} 已推出（目前版本 {current}）。
         無法開啟 {name}
         請確認兩台裝置皆已連線至 Tailscale。
+        複製給 AI 排錯
+        已複製 · 貼給 AI
+        區域網路直連無法在此連接埠啟動。
+        Tailscale 連線遇到異常。
+        無法完成更新。
         """),
         ("ja", """
         システムに従う
@@ -376,6 +396,11 @@ extension AppLanguage {
         TailRemote {version} が利用可能です（現在 {current}）。
         {name} を開けませんでした
         両方のデバイスが Tailscale に接続されているか確認してください。
+        AI にコピーして診断
+        コピー済み · AI に貼り付け
+        このポートでダイレクト接続を開始できませんでした。
+        Tailscale の接続で予期しないエラーが発生しました。
+        アップデートを完了できませんでした。
         """),
         ("ko", """
         시스템 기본값
@@ -447,6 +472,11 @@ extension AppLanguage {
         TailRemote {version}을(를) 사용할 수 있습니다 (현재 {current}).
         {name}을(를) 열 수 없습니다
         두 기기가 모두 Tailscale에 연결되어 있는지 확인하세요.
+        AI에 복사하여 해결
+        복사됨 · AI에 붙여넣기
+        이 포트에서 직접 연결을 시작할 수 없습니다.
+        Tailscale 연결 중 예기치 않은 문제가 발생했습니다.
+        업데이트를 완료할 수 없습니다.
         """),
         ("de", """
         Systemstandard
@@ -518,6 +548,11 @@ extension AppLanguage {
         TailRemote {version} ist verfügbar (installiert: {current}).
         {name} konnte nicht geöffnet werden
         Prüfe, ob beide Geräte mit Tailscale verbunden sind.
+        Für KI kopieren
+        Kopiert · In KI einfügen
+        Direktverbindung konnte auf diesem Port nicht gestartet werden.
+        Bei der Tailscale-Verbindung ist ein Fehler aufgetreten.
+        Das Update konnte nicht abgeschlossen werden.
         """),
         ("fr", """
         Langue du système
@@ -589,6 +624,11 @@ extension AppLanguage {
         TailRemote {version} est disponible (version actuelle : {current}).
         Impossible d’ouvrir {name}
         Vérifiez que les deux appareils sont connectés à Tailscale.
+        Copier pour l’IA
+        Copié · Coller dans l’IA
+        La connexion directe n’a pas pu démarrer sur ce port.
+        La connexion Tailscale a rencontré une erreur inattendue.
+        Impossible de terminer la mise à jour.
         """),
         ("es", """
         Idioma del sistema
@@ -660,6 +700,11 @@ extension AppLanguage {
         TailRemote {version} ya está disponible (tienes {current}).
         No se pudo abrir {name}
         Comprueba que ambos dispositivos estén conectados a Tailscale.
+        Copiar para IA
+        Copiado · Pegar en IA
+        No se pudo iniciar la conexión directa en este puerto.
+        La conexión de Tailscale encontró un error inesperado.
+        No se pudo completar la actualización.
         """),
         ("pt", """
         Padrão do sistema
@@ -731,6 +776,11 @@ extension AppLanguage {
         TailRemote {version} já está disponível (você tem {current}).
         Não foi possível abrir {name}
         Verifique se ambos os dispositivos estão conectados ao Tailscale.
+        Copiar para IA
+        Copiado · Colar na IA
+        Não foi possível iniciar a conexão direta nesta porta.
+        A conexão do Tailscale encontrou um erro inesperado.
+        Não foi possível concluir a atualização.
         """),
     ]
 }

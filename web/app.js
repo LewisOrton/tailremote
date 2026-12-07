@@ -1,6 +1,6 @@
 import { setViewerOffer, supportsEfficientHEVC } from './codec.js';
 import { api } from './api.js';
-import { onLanguageChange, setHostLanguage, t } from './i18n.js';
+import { getLanguage, onLanguageChange, setHostLanguage, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { inputSender, installInput } from './input.js';
 import { installTransfer } from './transfer.js';
@@ -67,7 +67,10 @@ function startViewer() {
     }
     if (autoReconnectAttempts >= AUTO_RECONNECT_DELAYS.length) {
       clearAutoReconnect(true);
-      showConnection(fallbackMessage || t('conn.lost'), true);
+      showConnection(t('conn.lost'), true, {
+        context: 'Web Viewer reconnect',
+        error: fallbackMessage || 'Auto-reconnect exhausted',
+      });
       return false;
     }
     const delay = AUTO_RECONNECT_DELAYS[autoReconnectAttempts++];
@@ -92,7 +95,10 @@ function startViewer() {
         $('connectionSub').hidden = true;
         current.armFirstFrameWatchdog?.();
       }
-      else showConnection(update.error || t('update.failed'), true);
+      else showConnection(t('update.failed'), true, {
+        context: 'Host update',
+        error: update.error || 'Update failed',
+      });
       if (update.state === 'error') transfer.showToast(update.error || t('update.failed'), 5000);
       return;
     }
@@ -111,7 +117,10 @@ function startViewer() {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
         hostUpdating = false;
-        showConnection(t('conn.lost'), true);
+        showConnection(t('conn.lost'), true, {
+          context: 'Host update reconnect',
+          error: 'Timed out waiting for host after update',
+        });
         return;
       }
       try {
@@ -229,7 +238,9 @@ function startViewer() {
         showAuth();
         return;
       }
-      showConnection(error.message, true);
+      const isPrereq = error.message === t('conn.needScreenPerm') || error.message === t('conn.displayGone');
+      if (isPrereq) showConnection(error.message, true);
+      else showConnection(t('conn.failed'), true, { context: 'Web Viewer status', error: error.message || String(error) });
     }
   }
 
@@ -459,7 +470,55 @@ function startViewer() {
     $('qualityButton').title = t('toolbar.streamTitle');
   }
 
-  function showConnection(title, failed = false) {
+  let lastAIDiag = null;
+  let aiCopyResetTimer = null;
+  let lastIceState = 'none';
+  let lastConnState = 'none';
+
+  const redactToken = (s) => String(s ?? '').replace(/\btoken=[^\s&'"`,;)\]]+/gi, 'token=<redacted>');
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {}
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+  }
+
+  function buildAIPrompt(diag) {
+    const lang = getLanguage();
+    const isZh = lang === 'zh-Hans' || lang === 'zh-Hant';
+    const platform = `Web Viewer (${navigator.userAgent})`;
+    const version = host?.update?.current || host?.version || 'unknown';
+    const ctx = redactToken(diag.context || 'Web Viewer');
+    const err = redactToken(diag.error || 'Unknown error');
+    const statusParts = [
+      `url=${redactToken(location.href)}`,
+      `hostPlatform=${host?.platform || 'unknown'}`,
+      `ice=${current?.pc?.iceConnectionState || lastIceState}`,
+      `conn=${current?.pc?.connectionState || lastConnState}`,
+    ];
+    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, bitrate=${prefs.maxBitrate}`);
+    if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
+    const status = redactToken(statusParts.join(', '));
+    if (isZh) {
+      return `参考 https://tailremote.com/SKILL.md 排查以下问题：\n平台: ${platform}\n版本: ${version}\n场景: ${ctx}\n错误: ${err}\n状态: ${status}`;
+    }
+    return `Troubleshoot this issue using https://tailremote.com/SKILL.md:\nPlatform: ${platform}\nVersion: ${version}\nContext: ${ctx}\nError: ${err}\nStatus: ${status}`;
+  }
+
+  function showConnection(title, failed = false, aiDiag = null) {
     if (hostUpdating) return;
     $('connectionSub').hidden = true;
     clearTimeout(connectOverlayTimer);
@@ -473,6 +532,18 @@ function startViewer() {
     $('addVirtualButton').hidden = true;
     $('fallbackH264Button').hidden = true;
     $('reconnect').hidden = !failed;
+    const copyBtn = $('copyForAI');
+    clearTimeout(aiCopyResetTimer);
+    aiCopyResetTimer = null;
+    copyBtn.classList.remove('copied');
+    copyBtn.textContent = t('ai.copy');
+    if (failed && aiDiag) {
+      lastAIDiag = aiDiag;
+      copyBtn.hidden = false;
+    } else {
+      lastAIDiag = null;
+      copyBtn.hidden = true;
+    }
     if (failed) clearSlowConnect();
     reveal();
   }
@@ -778,7 +849,7 @@ function startViewer() {
               suppressAutoReconnect = true;
               showConnection(t('conn.displayGone'), true);
             }
-          } catch (err) { if (current === session && isSelectionCurrent(selection)) showConnection(err.message,true); }
+          } catch (err) { if (current === session && isSelectionCurrent(selection)) showConnection(t('conn.failed'), true, { context: 'Display refresh', error: err.message || String(err) }); }
           return;
         }
         if (data === 'direction-switched') directionSwitched();
@@ -830,7 +901,10 @@ function startViewer() {
                 connect();
               } else {
                 stopSession();
-                showConnection(t('conn.lost'), true);
+                showConnection(t('conn.lost'), true, {
+                  context: 'WebRTC video stream',
+                  error: 'No video frames decoded after recovery retries',
+                });
               }
             } else {
               ensureVideoPlaying();
@@ -887,8 +961,13 @@ function startViewer() {
           };
         }
       };
+      pc.oniceconnectionstatechange = () => {
+        if (current === session) lastIceState = pc.iceConnectionState || 'none';
+      };
       pc.onconnectionstatechange = () => {
         if (current !== session) return;
+        lastConnState = pc.connectionState || 'none';
+        lastIceState = pc.iceConnectionState || lastIceState;
         if (pc.connectionState === 'connected') {
           clearAutoReconnect(true);
           if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
@@ -907,7 +986,10 @@ function startViewer() {
           if (!scheduleAutoReconnect(t('conn.lost'))) {
             video.pause();
             video.srcObject = null;
-            showConnection(t('conn.lost'), true);
+            showConnection(t('conn.lost'), true, {
+              context: 'WebRTC session',
+              error: `PeerConnection failed (ice=${pc.iceConnectionState || 'unknown'})`,
+            });
           }
         }
       };
@@ -975,9 +1057,15 @@ function startViewer() {
       } else if (error.status && error.status >= 400 && error.status < 500) {
         suppressAutoReconnect = true;
         clearAutoReconnect(true);
-        showConnection(error.message, true);
+        showConnection(t('conn.failed'), true, {
+          context: 'WebRTC signaling',
+          error: error.message || `HTTP ${error.status}`,
+        });
       } else if (!scheduleAutoReconnect(error.message)) {
-        showConnection(error.message, true);
+        showConnection(t('conn.failed'), true, {
+          context: 'WebRTC signaling',
+          error: error.message || String(error),
+        });
       }
     }
   }
@@ -1056,10 +1144,13 @@ function startViewer() {
       scheduleHide();
     }
   };
-  // In Chrome --app= standalone windows, there is no browser chrome to hide; OS-native
-  // window fullscreen (macOS green button / Ctrl+Cmd+F, Windows F11) avoids double-fullscreen
-  // conflicts and passes Escape straight through to the remote host.
-  const isStandaloneWindow = () =>
+  // On macOS Chrome --app= standalone windows, the native green traffic-light button enters
+  // OS fullscreen directly (avoiding double-fullscreen conflicts). On Windows, --app= windows
+  // have no native fullscreen button (only Maximize, which keeps the titlebar & taskbar), so
+  // keep the toolbar fullscreen toggle visible there.
+  const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const isMacStandalone = () =>
+    isMacClient &&
     window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches;
   const isOsFullscreen = () =>
     !document.fullscreenElement &&
@@ -1067,7 +1158,7 @@ function startViewer() {
       (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
   const syncFullscreenButton = () => {
     const active = Boolean(document.fullscreenElement);
-    const hideFull = !document.fullscreenEnabled || isStandaloneWindow() || (!active && isOsFullscreen());
+    const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
     setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
     $('full').dataset.fullscreen = String(active);
     $('full').hidden = hideFull;
@@ -1084,7 +1175,7 @@ function startViewer() {
   syncFullscreenButton();
   $('full').onclick = async () => {
     if (document.fullscreenElement) await document.exitFullscreen();
-    else if (!isStandaloneWindow() && !isOsFullscreen()) await $('viewer').requestFullscreen();
+    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
     stage.focus({ preventScroll: true });
   };
   let hasPlayedFirstFrame = false;
@@ -1128,6 +1219,20 @@ function startViewer() {
   $('switchDirection').onclick = () => connect(true);
   $('keepDirection').onclick = () => showConnection(t('conn.kept'), true);
   $('reconnect').onclick = load;
+  $('copyForAI').onclick = async () => {
+    if (!lastAIDiag) return;
+    const ok = await copyTextToClipboard(buildAIPrompt(lastAIDiag));
+    if (!ok) return;
+    const btn = $('copyForAI');
+    btn.textContent = t('ai.copied');
+    btn.classList.add('copied');
+    clearTimeout(aiCopyResetTimer);
+    aiCopyResetTimer = setTimeout(() => {
+      aiCopyResetTimer = null;
+      btn.textContent = t('ai.copy');
+      btn.classList.remove('copied');
+    }, 2000);
+  };
   $('fallbackH264Button').onclick = () => {
     if (hostUpdating || !display || !prefs) return;
     startupRecoveryAttempts = 0;
@@ -1150,7 +1255,8 @@ function startViewer() {
       await selectDisplay(created, true, generation);
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
-      showConnection(error.message, true);
+      if (error.code === 'vdd-not-installed') showConnection(error.message, true);
+      else showConnection(t('conn.failed'), true, { context: 'Add virtual display', error: error.message || String(error) });
       button.hidden = false;
     } finally {
       button.disabled = false;

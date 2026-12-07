@@ -78,13 +78,22 @@ bool isTailscaleHttpsRequired() {
     return model.url.empty() && model.networkError.find(L"login.tailscale.com/admin/dns") != std::wstring::npos;
 }
 
+bool isTailscaleUnexpectedError() {
+    if (!model.url.empty() || model.networkError.empty() || isTailscaleHttpsRequired())
+        return false;
+    return model.networkError != L"Install Tailscale for Windows" &&
+           model.networkError != L"Connect to Tailscale";
+}
+
 float desiredCardHeight() {
     if (shareTab == ShareTab::Tailscale) {
         if (!model.url.empty())
             return 120.0f;
-        return isTailscaleHttpsRequired() ? 114.0f : 72.0f;
+        return (isTailscaleHttpsRequired() || isTailscaleUnexpectedError()) ? 114.0f : 72.0f;
     }
-    return model.directEnabled ? 162.0f : 72.0f;
+    if (model.directEnabled)
+        return model.directError.empty() ? 162.0f : 200.0f;
+    return model.directError.empty() ? 72.0f : 114.0f;
 }
 
 void fitWindowHeight() {
@@ -203,21 +212,33 @@ void layout() {
             int(std::ceil(measureTextWidth(controls[TsOpenConsole].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
             std::max(116, width - 72));
         putScrollable(TsOpenConsole, 36, cardTop + 68, consoleW, 32);
+        int tsAiW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[TsCopyAiBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
+            std::max(116, width - 72));
+        putScrollable(TsCopyAiBtn, 36, cardTop + 68, tsAiW, 32);
     }
 
     // Direct Network inline card controls (top-right toggle pinned at cardTop + 22)
     float dirTitleW = std::min(float(width - 190), measureTextWidth(controls[DirectTitle].text, fmtHost.Get()) /
                                                        (float(dpi * textScale) / 9600.0f) + 6.0f);
     int dirTitleDip = std::max(40, int(std::ceil(dirTitleW)));
+    const int dirErrShift = model.directError.empty() ? 0 : 38;
     putScrollable(DirectTitle, 36, cardTop + 14, dirTitleDip, 21);
     putScrollable(DirPortPill, 36 + dirTitleDip + 6, cardTop + 14, 58, 20);
     putScrollable(DirToggle, width - 36 - 38, cardTop + 22, 38, 22);
     putScrollable(DirectSubtitle, 36, cardTop + 37, width - 122, 18);
-    putScrollable(DirAddrCombo, 36, cardTop + 73, std::min(220, width - 170), 28);
-    putScrollable(NoInterface, 36, cardTop + 77, std::min(260, width - 160), 20);
-    putScrollable(DirCopyBtn, 36, cardTop + 112, 116, 30);
-    putScrollable(DirResetBtn, 160, cardTop + 112, 34, 30);
-    putScrollable(DirQrBtn, width - 36 - 86, cardTop + 67, 86, 86);
+    {
+        float scaleF = float(dpi * textScale) / 9600.0f;
+        int dirAiW = std::clamp(
+            int(std::ceil(measureTextWidth(controls[DirCopyAiBtn].text, fmtSemiBold.Get()) / scaleF)) + 36, 116,
+            std::max(116, width - 72));
+        putScrollable(DirCopyAiBtn, 36, cardTop + 68, dirAiW, 30);
+    }
+    putScrollable(DirAddrCombo, 36, cardTop + 73 + dirErrShift, std::min(220, width - 170), 28);
+    putScrollable(NoInterface, 36, cardTop + 77 + dirErrShift, std::min(260, width - 160), 20);
+    putScrollable(DirCopyBtn, 36, cardTop + 112 + dirErrShift, 116, 30);
+    putScrollable(DirResetBtn, 160, cardTop + 112 + dirErrShift, 34, 30);
+    putScrollable(DirQrBtn, width - 36 - 86, cardTop + 67 + dirErrShift, 86, 86);
 
     layoutDevices();
 
@@ -266,14 +287,17 @@ void syncDirectControls() {
 
     set(DirectTitle, T(tv::i18n::Key::DirectCardTitle));
     set(DirPortPill, L":" + std::to_wstring(model.directPort));
-    std::wstring sub = !model.directError.empty() ? model.directError
-                     : model.directEnabled        ? T(tv::i18n::Key::DirectSubtitleActive)
-                                                  : T(tv::i18n::Key::DirectSubtitleInactive);
     const bool hasDirectErr = !model.directError.empty();
+    std::wstring sub = hasDirectErr        ? T(tv::i18n::Key::AiDirectFailed)
+                     : model.directEnabled ? T(tv::i18n::Key::DirectSubtitleActive)
+                                           : T(tv::i18n::Key::DirectSubtitleInactive);
     set(DirectSubtitle, sub);
+    if (!dirAiCopied)
+        set(DirCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
     if (hasDirectErr != prevDirectErrorState) {
         prevDirectErrorState = hasDirectErr;
         invalidateControl(DirectSubtitle);
+        layout();
     }
     set(NoInterface, T(tv::i18n::Key::DirectStatusNoInterface));
 
@@ -300,6 +324,7 @@ void syncDirectControls() {
     showIfChanged(DirectTitle, showDirect);
     showIfChanged(DirectSubtitle, showDirect);
     showIfChanged(DirToggle, showDirect);
+    showIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
     showIfChanged(DirPortPill, showExpanded);
     showIfChanged(DirAddrCombo, showExpanded && !model.directAddresses.empty());
     showIfChanged(NoInterface, showExpanded && model.directAddresses.empty());
@@ -308,6 +333,7 @@ void syncDirectControls() {
     showIfChanged(DirQrBtn, showExpanded && directQr.has_value());
 
     enableIfChanged(DirToggle, model.reachable);
+    enableIfChanged(DirCopyAiBtn, showDirect && hasDirectErr);
     enableIfChanged(DirPortPill, model.reachable);
     enableIfChanged(DirCopyBtn, showExpanded && !share.empty());
     enableIfChanged(DirResetBtn, showExpanded && model.reachable);
@@ -338,6 +364,8 @@ void applyLanguage() {
     set(SectionLabel, T(tv::i18n::Key::SectionShareThisPc));
     set(Copy, T(tv::i18n::Key::BtnCopyLink));
     set(TsOpenConsole, T(tv::i18n::Key::TailscaleOpenConsole));
+    set(TsCopyAiBtn, T(tsAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
+    set(DirCopyAiBtn, T(dirAiCopied ? tv::i18n::Key::AiCopiedBtn : tv::i18n::Key::AiCopyBtn));
     set(DirCopyBtn, T(tv::i18n::Key::BtnCopyLink));
     set(PeersTitle, T(tv::i18n::Key::SectionMyDevices));
     set(RemoteUnlock, T(tv::i18n::Key::RemoteUnlockLabel));
@@ -362,6 +390,7 @@ void syncShareTabVisibility() {
 
     const bool showTs = (shareTab == ShareTab::Tailscale);
     const bool showTsConsole = showTs && isTailscaleHttpsRequired();
+    const bool showTsAi = showTs && isTailscaleUnexpectedError();
     showIfChanged(HostLabel, showTs);
     showIfChanged(HintLabel, showTs);
     showIfChanged(Copy, showTs && !model.url.empty());
@@ -370,6 +399,10 @@ void syncShareTabVisibility() {
     enableIfChanged(QR, !model.url.empty());
     showIfChanged(TsOpenConsole, showTsConsole);
     enableIfChanged(TsOpenConsole, showTsConsole);
+    showIfChanged(TsCopyAiBtn, showTsAi);
+    enableIfChanged(TsCopyAiBtn, showTsAi);
+    if (!tsAiCopied)
+        set(TsCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
     syncDirectControls();
 
     const bool tsActive = !model.url.empty() && model.networkError.empty();
@@ -425,12 +458,14 @@ void apply(Snapshot next) {
         next.updateCurrent = dialogs.activeUpdateCurrentVer;
     }
     const bool prevHttpsReq = isTailscaleHttpsRequired();
+    const bool prevTsUnexpected = isTailscaleUnexpectedError();
     const bool prevErrHint = model.url.empty() && !model.networkError.empty();
     const bool prevLogin = model.login;
     const bool prevRemoteUnlock = model.remoteUnlock;
     model = std::move(next);
     const bool nextFooterIcon = dialogs.updateApplyBusy || model.updateState != "idle";
-    if (nextFooterIcon != prevFooterIcon || urlChanged || isTailscaleHttpsRequired() != prevHttpsReq) {
+    if (nextFooterIcon != prevFooterIcon || urlChanged || isTailscaleHttpsRequired() != prevHttpsReq ||
+        isTailscaleUnexpectedError() != prevTsUnexpected) {
         layout();
     } else if (model.updateState != prevUpdateState || std::fabs(model.updateProgress - prevUpdateProgress) > 0.005) {
         invalidateControl(FooterVersion);
@@ -468,6 +503,8 @@ void apply(Snapshot next) {
         hintText = T(tv::i18n::Key::HintScanOrCopy);
     else if (isTailscaleHttpsRequired())
         hintText = T(tv::i18n::Key::TailscaleHttpsRequired);
+    else if (isTailscaleUnexpectedError())
+        hintText = T(tv::i18n::Key::AiTailscaleFailed);
     else if (!model.networkError.empty())
         hintText = model.networkError;
     else
