@@ -10,6 +10,7 @@ final class PlatformInputSession: NSObject {
     private var buttonsDown: Set<CGMouseButton> = []
     private var pinchLocation: CGPoint?
     private var forwardedToDaemon = false
+    private var lastPointerSeq: UInt64 = 0
 
     init(display: CGDirectDisplayID) {
         self.display = display
@@ -69,10 +70,15 @@ final class PlatformInputSession: NSObject {
         case "pointer":
             guard let point = point(from: message),
                   let action = message["action"] as? String else { return }
+            let buttons = message["buttons"] as? Int ?? 0
+            let seq: UInt64 = (message["seq"] as? Int).flatMap { $0 > 0 ? UInt64($0) : nil } ?? 0
+            if seq > 0 {
+                if action == "move" && buttons == 0 && seq <= lastPointerSeq { return }
+                if seq > lastPointerSeq { lastPointerSeq = seq }
+            }
             let button: CGMouseButton
             let type: CGEventType
             if action == "move" {
-                let buttons = message["buttons"] as? Int ?? 0
                 if buttons & 1 != 0 { (button, type) = (.left, .leftMouseDragged) }
                 else if buttons & 2 != 0 { (button, type) = (.right, .rightMouseDragged) }
                 else if buttons & 4 != 0 { (button, type) = (.center, .otherMouseDragged) }

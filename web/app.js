@@ -703,9 +703,10 @@ function startViewer() {
       if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
       const pc = new RTCPeerConnection({ iceServers: [] });
       const channel = pc.createDataChannel('input');
+      const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
       const session = {
         pc,
-        sendInput: inputSender(channel),
+        sendInput: inputSender(channel, mouseChannel),
         sendRaw: (text) => {
           if (channel.readyState === 'open') channel.send(text);
         },

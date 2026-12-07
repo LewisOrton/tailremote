@@ -16,5 +16,6 @@ private:
     std::mutex mutex_;
     uint64_t keys_[4]{};
     uint8_t buttons_ = 0;
+    uint64_t lastPointerSeq_ = 0;
 };
 }

@@ -11,19 +11,25 @@ const modifierBits = {
 const buttonBits = [1, 4, 2];
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
-export function inputSender(channel) {
+export function inputSender(channel, mouseChannel) {
   // Coalesce continuous pointer moves (hover & drag) and wheels under backpressure.
   // Keep discrete clicks, drags start/end, and keys strictly ordered.
   let pendingMove = null;
   let pendingWheel = null;
+  let pointerSeq = 0;
+  const moveChannel = (event) => (!event.buttons && mouseChannel?.readyState === 'open' ? mouseChannel : channel);
+  const stamp = (event) => (event.type === 'pointer' ? { ...event, seq: ++pointerSeq } : event);
   channel.bufferedAmountLowThreshold = 1024;
+  if (mouseChannel) mouseChannel.bufferedAmountLowThreshold = 1024;
   function flushMove() {
     if (!pendingMove) return;
-    channel.send(JSON.stringify(pendingMove));
+    const target = moveChannel(pendingMove);
+    if (target.readyState !== 'open') return;
+    target.send(JSON.stringify(stamp(pendingMove)));
     pendingMove = null;
   }
   function flushWheel() {
-    if (!pendingWheel) return;
+    if (!pendingWheel || channel.readyState !== 'open') return;
     channel.send(JSON.stringify(pendingWheel));
     pendingWheel = null;
   }
@@ -34,16 +40,25 @@ export function inputSender(channel) {
   channel.onbufferedamountlow = () => {
     if (channel.readyState === 'open' && channel.bufferedAmount < 4096) flushContinuous();
   };
+  if (mouseChannel) {
+    mouseChannel.onbufferedamountlow = () => {
+      if (mouseChannel.readyState === 'open' && mouseChannel.bufferedAmount < 4096) flushMove();
+    };
+  }
   return (event) => {
-    if (channel.readyState !== 'open') return false;
     if (event.type === 'pointer' && event.action === 'move') {
+      const target = moveChannel(event);
+      if (target.readyState !== 'open') return false;
       if (pendingWheel) flushWheel();
       if (pendingMove && (pendingMove.buttons !== event.buttons || pendingMove.modifiers !== event.modifiers)) {
         flushMove();
       }
       pendingMove = event;
-      if (channel.bufferedAmount < 4096) flushMove();
-    } else if (event.type === 'wheel') {
+      if (target.bufferedAmount < 4096) flushMove();
+      return true;
+    }
+    if (channel.readyState !== 'open') return false;
+    if (event.type === 'wheel') {
       if (pendingMove) flushMove();
       if (pendingWheel && pendingWheel.modifiers === event.modifiers) {
         pendingWheel = { ...event, dx: pendingWheel.dx + event.dx, dy: pendingWheel.dy + event.dy };
@@ -54,7 +69,7 @@ export function inputSender(channel) {
       if (channel.bufferedAmount < 4096) flushWheel();
     } else {
       flushContinuous();
-      channel.send(JSON.stringify(event));
+      channel.send(JSON.stringify(stamp(event)));
     }
     return true;
   };

@@ -107,8 +107,9 @@ void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     }
 }
 
-void Session::onDataChannelOpenCb(void* ud, const char* /*label*/) {
+void Session::onDataChannelOpenCb(void* ud, const char* label) {
     auto* self = static_cast<Session*>(ud);
+    if (label && std::strcmp(label, "mouse") == 0) return;
     self->dcOpen_.store(true, std::memory_order_release);
 }
 

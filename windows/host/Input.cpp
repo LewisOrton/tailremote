@@ -100,6 +100,15 @@ void Input::receive(std::string_view message) {
     } else if (type == "pointer" || type == "wheel") {
         auto xv = e["x"], yv = e["y"];
         if (!xv.isNum() || !yv.isNum()) return;
+        if (type == "pointer") {
+            const int64_t buttons = e.i64("buttons", 0);
+            const int64_t rawSeq = e.i64("seq", 0);
+            const uint64_t seq = rawSeq > 0 ? static_cast<uint64_t>(rawSeq) : 0;
+            if (seq > 0) {
+                if (action == "move" && buttons == 0 && seq <= lastPointerSeq_) return;
+                if (seq > lastPointerSeq_) lastPointerSeq_ = seq;
+            }
+        }
         auto coord = [&](JsonVal v, LONG lo, LONG hi, int origin, int extent) {
             const double pixel = lo + std::clamp(v.num(), 0., 1.) * (hi - lo - 1);
             return LONG(std::clamp((pixel - GetSystemMetrics(origin)) * 65535. / std::max(1, GetSystemMetrics(extent)-1), 0., 65535.));
