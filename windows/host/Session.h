@@ -80,6 +80,7 @@ private:
     std::atomic_bool closed_{false};
     std::atomic_bool dcOpen_{false};
     std::atomic<uint64_t> connectedAtMs_{0};
+    std::atomic<uint64_t> lastKeyframeReqMs_{0};
     bool timerPeriodActive_ = false;
     std::atomic<int> maxBitrateAtomic_{25000000};
     std::atomic<int> lastTargetBitrate_{4000000};

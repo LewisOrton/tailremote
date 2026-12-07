@@ -460,6 +460,146 @@ static void test_acked_bitrate_250ms_intervals(void)
     CHECK(bwe.acked_bps >= 1700000.0 && bwe.acked_bps <= 2300000.0);
 }
 
+static void test_idle_alr_jitter_and_had_overuse_decay(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 20000000u);
+
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t recv_us = 1020000LL;
+    uint8_t fb_cnt = 0;
+
+    /* Phase 1: Clean active ~12 Mbps delivery -> ramp BWE up above 10 Mbps */
+    for (int round = 0; round < 60; round++) {
+        uint8_t deltas[12];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+        for (int i = 0; i < 12; i++) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+            send_us += 800LL;
+            recv_us += 800LL;
+        }
+        send_us += 40000LL;
+        recv_us += 40000LL;
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 12u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+    uint32_t peak_bps = bwe.target_bps;
+    CHECK(peak_bps >= 10000000u);
+
+    /* Phase 2: Static keepalive (~100 kbps) with occluded-Space scheduling delay ramp (+20 ms/burst).
+     * Must NOT collapse target_bps to 300 kbps and must NOT latch had_overuse. */
+    for (int round = 0; round < 25; round++) {
+        uint8_t deltas[1];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+        int64_t d = (recv_us - ref_us) / 250LL;
+        if (d < 0) d = 0;
+        if (d > 255) d = 255;
+        deltas[0] = (uint8_t)d;
+
+        send_us += 100000LL; /* ~96 kbps */
+        recv_us += 120000LL; /* +20 ms scheduling jitter per burst */
+
+        uint8_t pkt[64];
+        size_t plen = build_twcc_rl_small(pkt, base, 1u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+    CHECK(bwe.acked_bps < 500000.0);
+    CHECK(bwe.target_bps >= peak_bps);
+    CHECK(bwe.had_overuse == 0);
+
+    /* Phase 3: Simulate a real overuse event, then 9 seconds of clean operation ->
+     * had_overuse must decay back to 0. */
+    bwe.had_overuse = 1;
+    bwe.last_decrease_us = send_us;
+    bwe.last_loss_rate = 0.0;
+    send_us += 9000000LL;
+    recv_us += 9000000LL;
+    {
+        uint8_t deltas[1];
+        uint16_t base = seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+        int64_t d = (recv_us - ref_us) / 250LL;
+        if (d < 0) d = 0;
+        if (d > 255) d = 255;
+        deltas[0] = (uint8_t)d;
+        uint8_t pkt[64];
+        size_t plen = build_twcc_rl_small(pkt, base, 1u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+    CHECK(bwe.had_overuse == 0);
+}
+
+static void test_severe_congestion_high_send_low_ack(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 20000000u);
+    CHECK(bwe.target_bps == 4000000u);
+
+    /* Severe congestion with deep queue and 0% loss:
+     * - Sender pushes 4.8 Mbps (1200 B every 2 ms -> 32 pkts per 64 ms round).
+     * - Bottleneck delivers only 300 kbps (1200 B every 32 ms -> 2 pkts per 64 ms round).
+     * - acked_bps is ~300 kbps (< 500 kbps), but sent_bps is ~4.8 Mbps.
+     * The idle/ALR guard MUST check sent_bps (not acked_bps) so BWE drops aggressively
+     * to ~300 kbps instead of staying stuck at 4 Mbps. */
+    uint16_t send_seq = 1u;
+    uint16_t ack_seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t recv_us = 1020000LL;
+    uint8_t fb_cnt = 0;
+
+    for (int round = 0; round < 18; round++) {
+        /* 32 packets sent over 64 ms -> 4.8 Mbps send rate */
+        for (int s = 0; s < 32; s++) {
+            tailrtc_bwe_on_packet_sent(&bwe, send_seq++, send_us, 1200u, 0);
+            send_us += 2000LL;
+        }
+
+        /* 2 packets delivered over 64 ms (32 ms apart) -> 300 kbps acked rate, 0% loss */
+        uint16_t base = ack_seq;
+        uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+        int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+        int64_t prev_r = ref_us;
+        uint8_t deltas[2];
+        for (int a = 0; a < 2; a++) {
+            int64_t d = (recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[a] = (uint8_t)d;
+            prev_r += d * 250LL;
+            recv_us += 32000LL;
+            ack_seq++;
+        }
+
+        uint8_t pkt[64];
+        size_t plen = build_twcc_rl_small(pkt, base, 2u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+
+    CHECK(bwe.sent_bps >= 4000000.0);
+    CHECK(bwe.acked_bps > 0.0 && bwe.acked_bps <= 400000.0);
+    CHECK(bwe.target_bps <= 500000u);
+    CHECK(bwe.had_overuse == 1);
+}
+
 int main(void)
 {
     test_twcc_malformed_and_truncated();
@@ -468,6 +608,8 @@ int main(void)
     test_twcc_2bit_vector_signed_deltas_sym3_and_late_arrival();
     test_twcc_wraparound_and_atomic_rejection();
     test_acked_bitrate_250ms_intervals();
+    test_idle_alr_jitter_and_had_overuse_decay();
+    test_severe_congestion_high_send_low_ack();
     printf("test_bwe: PASS\n");
     return 0;
 }

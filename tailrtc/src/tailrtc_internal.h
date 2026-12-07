@@ -541,11 +541,18 @@ typedef struct tailrtc_bwe_s {
     int64_t last_decrease_us;
     int had_overuse;
 
-    /* Acknowledged bitrate estimator (500 ms sliding window) */
+    /* Acknowledged bitrate estimator (350 ms sliding window) */
     tailrtc_bwe_ack_sample_t ack_ring[TAILRTC_BWE_ACK_WINDOW];
     size_t ack_head;
     size_t ack_count;
     double acked_bps;
+
+    /* Sent bitrate estimator (350 ms sliding window, 20 ms buckets) */
+    tailrtc_bwe_ack_sample_t sent_rate_ring[TAILRTC_BWE_ACK_WINDOW];
+    size_t sent_rate_head;
+    size_t sent_rate_count;
+    int64_t sent_bucket_start_us;
+    double sent_bps;
 
     /* Loss-based controller */
     uint32_t loss_win_recv;

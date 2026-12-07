@@ -855,4 +855,134 @@ final class MediaTransportTests: XCTestCase {
             s2.count, s2.width, s2.height
         ))
     }
+
+    // MARK: - Test 8: Idle / Occluded Space Jitter Must Not Collapse BWE
+
+    @MainActor
+    func test08_IdleOccludedSpaceJitterNoBWECollapse() async throws {
+        var profile = UDPImpairmentProxy.Profile(
+            oneWayDelayMs: 30, // 60 ms WAN RTT
+            jitterMs: 1,
+            lossRate: 0,
+            forwardBandwidthMbps: 20.0,
+            maxQueueDelayMs: 250,
+            lossMediaOnly: true
+        )
+        let harness = try await makeConnectedHarness(
+            codec: "H264",
+            audio: false,
+            fps: 30,
+            maxBitrateMbps: 25,
+            profile: profile,
+            seed: 0xBEEF_0008
+        )
+
+        let idleMode = LockedFlag()
+        let keyframeTrigger = LockedFlag()
+        let generator = SyntheticVideoGenerator(width: 1280, height: 720)
+        let staticFrame = try XCTUnwrap(generator.nextTaggedFrame(highEntropy: false)?.pixelBuffer)
+        let session = harness.session
+        let collector = harness.receiver.videoCollector
+
+        let feed = Task.detached(priority: .userInitiated) {
+            var frameNo = 0
+            while !Task.isCancelled {
+                let isIdle = idleMode.get()
+                let triggeredKF = keyframeTrigger.take()
+                let nowNs = CMTimeConvertScale(
+                    CMClockGetTime(CMClockGetHostTimeClock()),
+                    timescale: 1_000_000_000,
+                    method: .default
+                ).value
+                if isIdle {
+                    // Static keepalive frames mimicking idle/occluded desktop (~50-200 kbps).
+                    session.pushVideoFrame(staticFrame, timestampNs: nowNs, forceKeyFrame: false)
+                    try? await Task.sleep(for: .milliseconds(50))
+                } else {
+                    if let tagged = generator.nextTaggedFrame(highEntropy: true) {
+                        collector.recordCaptureTime(frameID: tagged.frameID, uptimeNs: DispatchTime.now().uptimeNanoseconds)
+                        session.pushVideoFrame(tagged.pixelBuffer, timestampNs: nowNs, forceKeyFrame: frameNo == 0 || triggeredKF)
+                        frameNo += 1
+                    }
+                    try? await Task.sleep(for: .milliseconds(33))
+                }
+            }
+        }
+        defer {
+            feed.cancel()
+            harness.close()
+        }
+
+        // Phase 1: Active high-entropy desktop (~2.5s) so BWE ramps up to high bitrate.
+        var availBeforeIdle = 0.0
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(250))
+            let s = await harness.session.stats(includeExtended: true)
+            let avail = (s["availableOutgoingBitrate"] as? NSNumber)?.doubleValue ?? 0
+            availBeforeIdle = max(availBeforeIdle, avail)
+        }
+
+        // Phase 2: Switch to static keepalive so acked_bps drops to ~50-200 kbps,
+        // then inject occluded-Space / App Nap scheduling delay ramp (+30 -> +350 ms one-way).
+        idleMode.set()
+        try? await Task.sleep(for: .milliseconds(1000))
+
+        var minAvailDuringIdle = availBeforeIdle
+        for step in 1...20 {
+            profile.oneWayDelayMs = 30.0 + Double(step) * 16.0
+            harness.proxy.updateProfile(profile)
+            try? await Task.sleep(for: .milliseconds(50))
+            let s = await harness.session.stats(includeExtended: true)
+            let avail = (s["availableOutgoingBitrate"] as? NSNumber)?.doubleValue ?? 0
+            if avail > 0 {
+                minAvailDuringIdle = min(minAvailDuringIdle, avail)
+            }
+        }
+        profile.oneWayDelayMs = 30.0
+        harness.proxy.updateProfile(profile)
+        // Let delayed feedback packets arrive.
+        try? await Task.sleep(for: .milliseconds(500))
+        let resumeStats = await harness.session.stats(includeExtended: true)
+        let availAtResume = (resumeStats["availableOutgoingBitrate"] as? NSNumber)?.doubleValue ?? 0
+        if availAtResume > 0 {
+            minAvailDuringIdle = min(minAvailDuringIdle, availAtResume)
+        }
+
+        // Phase 3: Switch back to active desktop + request keyframe, measure recovery.
+        _ = idleMode.take()
+        keyframeTrigger.set()
+        let recoverGoal = max(3_000_000.0, availBeforeIdle * 0.5)
+        var timeToRecoverMs: Int? = (availAtResume >= recoverGoal) ? 0 : nil
+        var availAfter1s = availAtResume
+        var availAfter2s = availAtResume
+        for tick in 1...20 {
+            try? await Task.sleep(for: .milliseconds(100))
+            let s = await harness.session.stats(includeExtended: true)
+            let avail = (s["availableOutgoingBitrate"] as? NSNumber)?.doubleValue ?? 0
+            if timeToRecoverMs == nil && avail >= recoverGoal {
+                timeToRecoverMs = tick * 100
+            }
+            if tick == 10 { availAfter1s = avail }
+            if tick == 20 { availAfter2s = avail }
+        }
+
+        feed.cancel()
+        await feed.value
+        harness.close()
+
+        let recoverStr = timeToRecoverMs.map { "\($0)ms" } ?? ">2000ms"
+        recordScore(String(
+            format: "[8] Idle Space Jitter    | before=%.2f | minIdle=%.2f | resume=%.2f -> +1s=%.2f -> +2s=%.2f Mbps | recover=%@",
+            availBeforeIdle / 1e6,
+            minAvailDuringIdle / 1e6,
+            availAtResume / 1e6,
+            availAfter1s / 1e6,
+            availAfter2s / 1e6,
+            recoverStr
+        ))
+
+        XCTAssertGreaterThan(availBeforeIdle, 3_000_000, "Phase 1 BWE should exceed 3 Mbps before idle, got \(availBeforeIdle)")
+        XCTAssertGreaterThan(minAvailDuringIdle, availBeforeIdle * 0.70, "Idle occluded-Space jitter collapsed BWE from \(availBeforeIdle) to \(minAvailDuringIdle)")
+        XCTAssertGreaterThan(availAtResume, 3_000_000, "BWE at resume should remain > 3 Mbps, got \(availAtResume)")
+    }
 }

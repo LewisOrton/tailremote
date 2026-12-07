@@ -14,6 +14,7 @@
 #define BWE_MAX_THRESH_MS   600.0
 #define BWE_OVERUSE_TIME_MS 85.0
 #define BWE_ACK_WINDOW_US   350000LL
+#define BWE_SENT_BUCKET_US  20000LL
 
 static uint16_t rd_be16(const uint8_t *p)
 {
@@ -74,6 +75,96 @@ void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_b
     bwe->target_bps = clamp_u32((double)combined, bwe->min_bps, bwe->max_bps);
 }
 
+static void rate_window_estimate(const tailrtc_bwe_ack_sample_t *ring,
+                                 size_t count,
+                                 int64_t now_us,
+                                 double *io_bps)
+{
+    /* Find the oldest sample inside the sliding window to serve as the
+     * exclusive start boundary; if only the current timestamp falls inside
+     * the window (e.g. a coarse >350 ms interval), fall back to the
+     * most recent earlier sample within 1 s. */
+    int64_t win_start_us = now_us;
+    int64_t fallback_start_us = 0;
+    int has_fallback = 0;
+    for (size_t i = 0; i < count; i++) {
+        int64_t t = ring[i].time_us;
+        if (now_us > t) {
+            int64_t age = now_us - t;
+            if (age <= BWE_ACK_WINDOW_US) {
+                if (t < win_start_us) {
+                    win_start_us = t;
+                }
+            } else if (age <= 1000000LL) {
+                if (!has_fallback || t > fallback_start_us) {
+                    fallback_start_us = t;
+                    has_fallback = 1;
+                }
+            }
+        }
+    }
+    if (win_start_us == now_us && has_fallback) {
+        win_start_us = fallback_start_us;
+    }
+    if (now_us <= win_start_us) {
+        return;
+    }
+
+    int64_t span_us = now_us - win_start_us;
+    if (span_us < 50000LL) {
+        return;
+    }
+
+    /* Sum bytes strictly after win_start_us so the boundary sample's prior
+     * interval is not double-counted across span_us. */
+    uint64_t sum_bytes = 0;
+    for (size_t i = 0; i < count; i++) {
+        int64_t t = ring[i].time_us;
+        if (t > win_start_us && t <= now_us) {
+            sum_bytes += ring[i].bytes;
+        }
+    }
+    if (sum_bytes > 0u) {
+        double inst_bps = ((double)sum_bytes * 8.0 * 1e6) / (double)span_us;
+        if (*io_bps <= 0.0) {
+            *io_bps = inst_bps;
+        } else {
+            /* Fast tracking on drops, gentle smoothing on rises */
+            double alpha = (inst_bps < *io_bps) ? 0.55 : 0.35;
+            *io_bps = (1.0 - alpha) * (*io_bps) + alpha * inst_bps;
+        }
+    }
+}
+
+static void sent_estimator_update(tailrtc_bwe_t *bwe, int64_t send_time_us, uint32_t sent_bytes)
+{
+    if (sent_bytes == 0u) {
+        return;
+    }
+    if (bwe->sent_rate_count > 0u &&
+        send_time_us >= bwe->sent_bucket_start_us &&
+        (send_time_us - bwe->sent_bucket_start_us) < BWE_SENT_BUCKET_US) {
+        size_t last = (bwe->sent_rate_head + TAILRTC_BWE_ACK_WINDOW - 1u) % TAILRTC_BWE_ACK_WINDOW;
+        bwe->sent_rate_ring[last].bytes += sent_bytes;
+        bwe->sent_rate_ring[last].time_us = send_time_us;
+        return;
+    }
+    bwe->sent_rate_ring[bwe->sent_rate_head].time_us = send_time_us;
+    bwe->sent_rate_ring[bwe->sent_rate_head].bytes = sent_bytes;
+    bwe->sent_rate_head = (bwe->sent_rate_head + 1u) % TAILRTC_BWE_ACK_WINDOW;
+    if (bwe->sent_rate_count < TAILRTC_BWE_ACK_WINDOW) {
+        bwe->sent_rate_count++;
+    }
+    bwe->sent_bucket_start_us = send_time_us;
+    rate_window_estimate(bwe->sent_rate_ring, bwe->sent_rate_count, send_time_us, &bwe->sent_bps);
+}
+
+static int bwe_is_idle_alr(const tailrtc_bwe_t *bwe)
+{
+    return (bwe->sent_bps > 0.0 && bwe->sent_bps < 500000.0 &&
+            bwe->sent_bps < 0.5 * (double)bwe->delay_target_bps);
+}
+
 void tailrtc_bwe_on_packet_sent(tailrtc_bwe_t *bwe,
                                 uint16_t twcc_seq,
                                 int64_t send_time_us,
@@ -90,6 +181,7 @@ void tailrtc_bwe_on_packet_sent(tailrtc_bwe_t *bwe,
     slot->is_rtx = is_rtx ? 1u : 0u;
     slot->reported = 0u;
     slot->send_time_us = send_time_us;
+    sent_estimator_update(bwe, send_time_us, (uint32_t)size_bytes);
 }
 
 static double trendline_linear_fit(const tailrtc_bwe_t *bwe)
@@ -250,61 +342,7 @@ static void ack_estimator_update(tailrtc_bwe_t *bwe, int64_t now_us, uint32_t ac
     if (bwe->ack_count < TAILRTC_BWE_ACK_WINDOW) {
         bwe->ack_count++;
     }
-
-    /* Find the oldest sample inside the sliding window to serve as the
-     * exclusive start boundary; if only the current timestamp falls inside
-     * the window (e.g. a coarse >350 ms feedback interval), fall back to the
-     * most recent earlier sample within 1 s. */
-    int64_t win_start_us = now_us;
-    int64_t fallback_start_us = 0;
-    int has_fallback = 0;
-    for (size_t i = 0; i < bwe->ack_count; i++) {
-        int64_t t = bwe->ack_ring[i].time_us;
-        if (now_us > t) {
-            int64_t age = now_us - t;
-            if (age <= BWE_ACK_WINDOW_US) {
-                if (t < win_start_us) {
-                    win_start_us = t;
-                }
-            } else if (age <= 1000000LL) {
-                if (!has_fallback || t > fallback_start_us) {
-                    fallback_start_us = t;
-                    has_fallback = 1;
-                }
-            }
-        }
-    }
-    if (win_start_us == now_us && has_fallback) {
-        win_start_us = fallback_start_us;
-    }
-    if (now_us <= win_start_us) {
-        return;
-    }
-
-    int64_t span_us = now_us - win_start_us;
-    if (span_us < 50000LL) {
-        return;
-    }
-
-    /* Sum bytes strictly after win_start_us so the boundary sample's prior
-     * interval is not double-counted across span_us. */
-    uint64_t sum_bytes = 0;
-    for (size_t i = 0; i < bwe->ack_count; i++) {
-        int64_t t = bwe->ack_ring[i].time_us;
-        if (t > win_start_us && t <= now_us) {
-            sum_bytes += bwe->ack_ring[i].bytes;
-        }
-    }
-    if (sum_bytes > 0u) {
-        double inst_bps = ((double)sum_bytes * 8.0 * 1e6) / (double)span_us;
-        if (bwe->acked_bps <= 0.0) {
-            bwe->acked_bps = inst_bps;
-        } else {
-            /* Fast tracking on drops, gentle smoothing on rises */
-            double alpha = (inst_bps < bwe->acked_bps) ? 0.55 : 0.35;
-            bwe->acked_bps = (1.0 - alpha) * bwe->acked_bps + alpha * inst_bps;
-        }
-    }
+    rate_window_estimate(bwe->ack_ring, bwe->ack_count, now_us, &bwe->acked_bps);
 }
 
 static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
@@ -317,10 +355,26 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
     if (dt_sec > 1.0) dt_sec = 1.0;
 
     if (bwe->bw_state == TAILRTC_BW_OVERUSE) {
+        bwe->bw_state = TAILRTC_BW_NORMAL; /* consume overuse event */
+        /* Ignore spurious delay spikes while deeply application-limited (e.g. static
+         * keepalive frames during occluded macOS Spaces / App Nap). Gate on sent_bps
+         * rather than acked_bps so severe congestion (high send rate, low delivered
+         * rate) is never misclassified as idle. */
+        if (bwe_is_idle_alr(bwe)) {
+            bwe->last_rate_update_us = now_us;
+            return;
+        }
         bwe->rate_state = 2; /* DECREASE */
         bwe->had_overuse = 1;
         if (bwe->last_decrease_us == 0 || (now_us - bwe->last_decrease_us) >= 220000LL) {
-            double ref_bps = (bwe->acked_bps > 0.0) ? bwe->acked_bps : (double)bwe->delay_target_bps;
+            double ref_bps;
+            if (bwe->sent_bps > 0.0 && bwe->sent_bps < 0.75 * (double)bwe->delay_target_bps) {
+                ref_bps = fmax(bwe->acked_bps, 0.50 * (double)bwe->delay_target_bps);
+            } else {
+                ref_bps = (bwe->acked_bps > 0.0)
+                    ? bwe->acked_bps
+                    : (double)bwe->delay_target_bps;
+            }
             double candidate = 0.80 * ref_bps;
             if (candidate > 0.80 * (double)bwe->delay_target_bps) {
                 candidate = 0.80 * (double)bwe->delay_target_bps;
@@ -329,7 +383,6 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
             bwe->last_decrease_us = now_us;
             bwe->last_rate_update_us = now_us;
         }
-        bwe->bw_state = TAILRTC_BW_NORMAL; /* consume overuse event */
     } else if (bwe->bw_state == TAILRTC_BW_UNDERUSE) {
         bwe->rate_state = 1; /* HOLD */
         bwe->last_rate_update_us = now_us;
@@ -343,6 +396,11 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
         }
         if (bwe->rate_state == 1 || bwe->rate_state == 2) {
             bwe->rate_state = 0; /* transition back to INCREASE */
+        }
+        if (bwe->had_overuse && bwe->last_decrease_us > 0 &&
+            now_us > bwe->last_decrease_us + 8000000LL &&
+            bwe->last_loss_rate < 0.02) {
+            bwe->had_overuse = 0;
         }
         if (dt_sec >= 0.02) {
             /* Standard GCC AIMD: near-max gentle additive probe right after overuse,
@@ -394,7 +452,8 @@ static void loss_controller_update(tailrtc_bwe_t *bwe, int64_t now_us, uint32_t 
             if (bwe->last_loss_decrease_us == 0 || (now_us - bwe->last_loss_decrease_us) >= 350000LL) {
                 double factor = 1.0 - 0.5 * loss_rate;
                 if (factor < 0.72) factor = 0.72;
-                double base = (bwe->acked_bps > 0.0 && bwe->acked_bps < (double)bwe->target_bps)
+                int is_idle_alr = bwe_is_idle_alr(bwe);
+                double base = (!is_idle_alr && bwe->acked_bps > 0.0 && bwe->acked_bps < (double)bwe->target_bps)
                     ? bwe->acked_bps
                     : (double)bwe->target_bps;
                 bwe->loss_target_bps = clamp_u32(base * factor, bwe->min_bps, bwe->max_bps);

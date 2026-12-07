@@ -117,7 +117,16 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     if (!data || len == 0) return;
     std::string_view msg(reinterpret_cast<const char*>(data), len);
     if (msg == "request-keyframe") {
-        self->stats->forceKeyFrame.store(true, std::memory_order_release);
+        const uint64_t now = GetTickCount64();
+        uint64_t prev = self->lastKeyframeReqMs_.load(std::memory_order_relaxed);
+        while (prev == 0 || (now >= prev && (now - prev) >= 300ULL)) {
+            const uint64_t next = now == 0 ? 1ULL : now;
+            if (self->lastKeyframeReqMs_.compare_exchange_weak(
+                    prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                self->stats->forceKeyFrame.store(true, std::memory_order_release);
+                break;
+            }
+        }
         return;
     }
     self->input_.receive(msg);

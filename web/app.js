@@ -1263,15 +1263,18 @@ function startViewer() {
         });
       };
       if (event?.type === 'visibilitychange') {
-        const activeStream = video.srcObject;
         session.sendRaw('request-keyframe');
-        video.srcObject = null;
-        requestAnimationFrame(() => {
-          if (current !== session || document.visibilityState !== 'visible') return;
-          if (!video.srcObject) video.srcObject = activeStream;
+        if (touchViewer) {
+          const activeStream = video.srcObject;
+          video.srcObject = null;
+          requestAnimationFrame(() => {
+            if (current !== session || document.visibilityState !== 'visible') return;
+            if (!video.srcObject) video.srcObject = activeStream;
+            playVideo();
+          });
+        } else if (video.paused) {
           playVideo();
-          session.sendRaw('request-keyframe');
-        });
+        }
         clearTimeout(foregroundWatchdog);
         readDecodedFrames(session.pc).then((before) => {
           if (before === null || current !== session) return;
