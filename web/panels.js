@@ -578,7 +578,7 @@ export function installPanels({
         record[implementation],
         record[efficient] === true && t('panel.powerEfficient'),
         record.frameWidth && record.frameHeight && record.frameWidth + ' × ' + record.frameHeight,
-        Number.isFinite(record.framesPerSecond) && record.framesPerSecond + ' fps',
+        Number.isFinite(record.framesPerSecond) && Math.round(record.framesPerSecond) + ' fps',
         count > 0 && seconds >= 0 && t('panel.msPerFrame', { ms: ((seconds * 1000) / count).toFixed(1) }),
       );
     }

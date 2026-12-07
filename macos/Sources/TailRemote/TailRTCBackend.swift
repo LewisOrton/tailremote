@@ -914,13 +914,21 @@ private final class TailRTCSession: MediaTransportSession {
     }
 
     private static func resolveHEVCLimits(fmtp: String) -> CaptureLimits {
+        var levelId: Int?
+        var maxRecvLevelId: Int?
         for part in fmtp.split(separator: ";") {
             let kv = part.trimmingCharacters(in: .whitespaces).split(separator: "=", maxSplits: 1)
-            if kv.count == 2 && kv[0].lowercased() == "level-id",
-               let level = Int(kv[1]),
-               let limits = CaptureLimits.hevcLevels[level] {
-                return limits
+            guard kv.count == 2,
+                  let val = Int(kv[1].trimmingCharacters(in: .whitespaces)) else { continue }
+            switch kv[0].trimmingCharacters(in: .whitespaces).lowercased() {
+            case "max-recv-level-id": maxRecvLevelId = val
+            case "level-id": levelId = val
+            default: break
             }
+        }
+        if let level = maxRecvLevelId ?? levelId {
+            let key = CaptureLimits.hevcLevels.keys.filter { $0 <= level }.max() ?? CaptureLimits.hevcLevels.keys.min()!
+            return CaptureLimits.hevcLevels[key]!
         }
         return CaptureLimits.hevcLevels[153]!
     }
