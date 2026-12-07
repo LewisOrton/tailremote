@@ -68,6 +68,7 @@ static inline int tailrtc_setsockopt(tailrtc_sock_t s, int level, int opt, const
 {
     return setsockopt(s, level, opt, (const char *)val, (int)len);
 }
+int tailrtc_cng_random(void *ctx, unsigned char *buf, size_t len);
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>

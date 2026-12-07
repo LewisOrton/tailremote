@@ -7,10 +7,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
 #include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#endif
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
-#include <mbedtls/entropy.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/sha256.h>
@@ -43,8 +45,10 @@ typedef struct dtls_ch_reasm_s {
 } dtls_ch_reasm_t;
 
 struct tailrtc_dtls_s {
+#if !defined(_WIN32)
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context ctr_drbg;
+#endif
     mbedtls_pk_context key;
     mbedtls_x509_crt cert;
     mbedtls_ssl_config conf;
@@ -77,6 +81,14 @@ struct tailrtc_dtls_s {
     uint8_t randbytes[64];
     mbedtls_tls_prf_types tls_prf_type;
 };
+
+#if defined(_WIN32)
+#define DTLS_RNG_FN     tailrtc_cng_random
+#define DTLS_RNG_CTX(d) NULL
+#else
+#define DTLS_RNG_FN     mbedtls_ctr_drbg_random
+#define DTLS_RNG_CTX(d) (&(d)->ctr_drbg)
+#endif
 
 static const mbedtls_ssl_srtp_profile k_srtp_profiles[] = {
     MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80,
@@ -248,8 +260,8 @@ static int dtls_generate_self_signed_cert(tailrtc_dtls_t *dtls)
     mbedtls_ecp_keypair *ec = mbedtls_pk_ec(dtls->key);
     rc = mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,
                              ec,
-                             mbedtls_ctr_drbg_random,
-                             &dtls->ctr_drbg);
+                             DTLS_RNG_FN,
+                             DTLS_RNG_CTX(dtls));
     if (rc != 0) {
         return -1;
     }
@@ -264,7 +276,7 @@ static int dtls_generate_self_signed_cert(tailrtc_dtls_t *dtls)
     }
 
     uint8_t serial[8];
-    if (mbedtls_ctr_drbg_random(&dtls->ctr_drbg, serial, sizeof(serial)) != 0) {
+    if (DTLS_RNG_FN(DTLS_RNG_CTX(dtls), serial, sizeof(serial)) != 0) {
         return -1;
     }
     /* Positive non-zero canonical DER INTEGER (MSB=0, first byte >= 0x01) */
@@ -314,7 +326,7 @@ static int dtls_generate_self_signed_cert(tailrtc_dtls_t *dtls)
     rc = mbedtls_pk_sign(&dtls->key, MBEDTLS_MD_SHA256,
                          hash, sizeof(hash),
                          sig, sizeof(sig), &sig_len,
-                         mbedtls_ctr_drbg_random, &dtls->ctr_drbg);
+                         DTLS_RNG_FN, DTLS_RNG_CTX(dtls));
     if (rc != 0 || sig_len == 0u) {
         return -1;
     }
@@ -350,19 +362,23 @@ tailrtc_dtls_t *tailrtc_dtls_create(void)
         return NULL;
     }
 
+#if !defined(_WIN32)
     mbedtls_entropy_init(&dtls->entropy);
     mbedtls_ctr_drbg_init(&dtls->ctr_drbg);
+#endif
     mbedtls_pk_init(&dtls->key);
     mbedtls_x509_crt_init(&dtls->cert);
     mbedtls_ssl_config_init(&dtls->conf);
     mbedtls_ssl_init(&dtls->ssl);
 
+#if !defined(_WIN32)
     const char *pers = "tailrtc-dtls";
     if (mbedtls_ctr_drbg_seed(&dtls->ctr_drbg, mbedtls_entropy_func, &dtls->entropy,
                               (const unsigned char *)pers, strlen(pers)) != 0) {
         tailrtc_dtls_destroy(dtls);
         return NULL;
     }
+#endif
 
     if (dtls_generate_self_signed_cert(dtls) != 0) {
         tailrtc_dtls_destroy(dtls);
@@ -387,8 +403,10 @@ void tailrtc_dtls_destroy(tailrtc_dtls_t *dtls)
     mbedtls_ssl_config_free(&dtls->conf);
     mbedtls_x509_crt_free(&dtls->cert);
     mbedtls_pk_free(&dtls->key);
+#if !defined(_WIN32)
     mbedtls_ctr_drbg_free(&dtls->ctr_drbg);
     mbedtls_entropy_free(&dtls->entropy);
+#endif
     free(dtls);
 }
 
@@ -431,7 +449,14 @@ int tailrtc_dtls_start(tailrtc_dtls_t *dtls,
         dtls->expected_remote_fp[n] = '\0';
     }
 
+#if !defined(MBEDTLS_SSL_CLI_C)
+    if (!dtls->is_server) {
+        return -1;
+    }
+    int endpoint = MBEDTLS_SSL_IS_SERVER;
+#else
     int endpoint = dtls->is_server ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT;
+#endif
     if (mbedtls_ssl_config_defaults(&dtls->conf,
                                     endpoint,
                                     MBEDTLS_SSL_TRANSPORT_DATAGRAM,
@@ -441,7 +466,7 @@ int tailrtc_dtls_start(tailrtc_dtls_t *dtls,
 
     mbedtls_ssl_conf_min_tls_version(&dtls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_max_tls_version(&dtls->conf, MBEDTLS_SSL_VERSION_TLS1_2);
-    mbedtls_ssl_conf_rng(&dtls->conf, mbedtls_ctr_drbg_random, &dtls->ctr_drbg);
+    mbedtls_ssl_conf_rng(&dtls->conf, DTLS_RNG_FN, DTLS_RNG_CTX(dtls));
     mbedtls_ssl_conf_authmode(&dtls->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_handshake_timeout(&dtls->conf, 250, 16000);
 

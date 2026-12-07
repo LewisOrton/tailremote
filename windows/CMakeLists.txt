@@ -55,6 +55,7 @@ set(HEADER_ROOT "" CACHE PATH "qrcodegen headers")
 set(OPUS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/.deps/opus-min" CACHE PATH "Minimal static libopus prefix")
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
 find_path(OPUS_INCLUDE_DIR opus/tail_opus_celt.h PATHS "${OPUS_ROOT}/include" NO_DEFAULT_PATH REQUIRED)

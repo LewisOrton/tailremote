@@ -1,6 +1,8 @@
 #include "tailrtc_internal.h"
 
+#if !defined(_WIN32)
 #include <mbedtls/entropy.h>
+#endif
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 
@@ -274,11 +276,15 @@ static uint32_t sctp_packet_crc32c(const uint8_t *pkt, size_t len)
 
 static int sctp_random_bytes(uint8_t *out, size_t len)
 {
+#if defined(_WIN32)
+    return tailrtc_cng_random(NULL, out, len) == 0 ? 0 : -1;
+#else
     mbedtls_entropy_context ent;
     mbedtls_entropy_init(&ent);
     int rc = mbedtls_entropy_func(&ent, out, len);
     mbedtls_entropy_free(&ent);
     return (rc == 0) ? 0 : -1;
+#endif
 }
 
 static bool sctp_compute_cookie_mac(const uint8_t secret[32],

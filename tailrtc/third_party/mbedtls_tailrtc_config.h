@@ -16,7 +16,25 @@
 #define MBEDTLS_PLATFORM_C
 #define MBEDTLS_TIMING_C
 
-/* Hardware acceleration where available */
+/* Hardware acceleration / OS crypto offload */
+#if defined(_WIN32)
+/* Offload symmetric/hash/RNG primitives to Windows CNG (bcrypt.dll) via *_ALT. */
+#define MBEDTLS_AES_ALT
+#define MBEDTLS_GCM_ALT
+#define MBEDTLS_SHA1_ALT
+#define MBEDTLS_SHA256_ALT
+#define MBEDTLS_ECP_ALT
+#define MBEDTLS_ECDH_GEN_PUBLIC_ALT
+#define MBEDTLS_ECDH_COMPUTE_SHARED_ALT
+#define MBEDTLS_ECDSA_SIGN_ALT
+#define MBEDTLS_ECDSA_VERIFY_ALT
+#define MBEDTLS_ECDSA_GENKEY_ALT
+#define MBEDTLS_BLOCK_CIPHER_NO_DECRYPT
+#define MBEDTLS_AES_ONLY_128_BIT_KEY_LENGTH
+#define MBEDTLS_X509_REMOVE_INFO
+#define MBEDTLS_DEPRECATED_REMOVED
+#define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+#else
 #define MBEDTLS_AESCE_C
 #define MBEDTLS_AESNI_C
 #define MBEDTLS_AES_FEWER_TABLES
@@ -30,6 +48,7 @@
 /* Entropy & DRBG */
 #define MBEDTLS_ENTROPY_C
 #define MBEDTLS_CTR_DRBG_C
+#endif
 
 /* Symmetric crypto: AES (GCM for DTLS 1.2 per RFC 8827, CTR for RFC 3711 SRTP) */
 #define MBEDTLS_CIPHER_C
@@ -47,8 +66,10 @@
 #define MBEDTLS_BIGNUM_C
 #define MBEDTLS_ECP_C
 #define MBEDTLS_ECP_DP_SECP256R1_ENABLED
+#if !defined(_WIN32)
 #define MBEDTLS_ECP_DP_CURVE25519_ENABLED
 #define MBEDTLS_ECP_NIST_OPTIM
+#endif
 #define MBEDTLS_ECP_WINDOW_SIZE 2
 #define MBEDTLS_ECP_FIXED_POINT_OPTIM 0
 #define MBEDTLS_ECDH_C
@@ -65,7 +86,9 @@
 
 /* DTLS 1.2 client/server + DTLS-SRTP (RFC 5764) */
 #define MBEDTLS_SSL_TLS_C
+#if !defined(_WIN32) || !defined(TAILRTC_DTLS_SERVER_ONLY)
 #define MBEDTLS_SSL_CLI_C
+#endif
 #define MBEDTLS_SSL_SRV_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_SSL_PROTO_DTLS

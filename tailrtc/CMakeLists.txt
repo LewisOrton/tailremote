@@ -26,28 +26,36 @@ foreach(_prefix IN LISTS MBEDTLS_HINTS)
     endif()
 endforeach()
 
+option(TAILRTC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(TAILRTC_BUILD_TESTS "Build TailRTC C unit tests" ON)
+option(TAILRTC_DTLS_SERVER_ONLY "Build TailRTC with DTLS server role only (Windows size optimization)" OFF)
+
 if(MBEDTLS_PREFIX)
     find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h PATHS "${MBEDTLS_PREFIX}/include" NO_DEFAULT_PATH)
-    find_library(MBEDTLS_LIB mbedtls PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+    if(WIN32 AND TAILRTC_DTLS_SERVER_ONLY)
+        find_library(MBEDTLS_SRV_LIB mbedtls_srv PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+        set(MBEDTLS_SSL_LIB "${MBEDTLS_SRV_LIB}")
+    else()
+        find_library(MBEDTLS_LIB mbedtls PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+        set(MBEDTLS_SSL_LIB "${MBEDTLS_LIB}")
+    endif()
     find_library(MBEDX509_LIB mbedx509 PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
     find_library(MBEDCRYPTO_LIB mbedcrypto PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
 else()
     find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h
         HINTS /opt/homebrew/opt/mbedtls@3/include /usr/local/opt/mbedtls@3/include /opt/homebrew/opt/mbedtls/include /usr/local/include)
     find_library(MBEDTLS_LIB mbedtls HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
+    set(MBEDTLS_SSL_LIB "${MBEDTLS_LIB}")
     find_library(MBEDX509_LIB mbedx509 HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
     find_library(MBEDCRYPTO_LIB mbedcrypto HINTS /opt/homebrew/opt/mbedtls@3/lib /usr/local/opt/mbedtls@3/lib /opt/homebrew/opt/mbedtls/lib /usr/local/lib)
 endif()
-
-option(TAILRTC_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
-option(TAILRTC_BUILD_TESTS "Build TailRTC C unit tests" ON)
 
 if(TAILRTC_ENABLE_SANITIZERS)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(tailrtc STATIC
+set(TAILRTC_SOURCES
     src/slab.c
     src/sdp.c
     src/ice_stun.c
@@ -58,6 +66,11 @@ add_library(tailrtc STATIC
     src/sctp.c
     src/tailrtc.c
 )
+if(WIN32)
+    list(APPEND TAILRTC_SOURCES src/cng_alt.c)
+endif()
+
+add_library(tailrtc STATIC ${TAILRTC_SOURCES})
 
 target_include_directories(tailrtc
     PUBLIC include
@@ -69,7 +82,10 @@ else()
     target_compile_options(tailrtc PRIVATE /W3 /experimental:c11atomics)
     target_compile_definitions(tailrtc PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
-target_link_libraries(tailrtc PUBLIC ${MBEDTLS_LIB} ${MBEDX509_LIB} ${MBEDCRYPTO_LIB})
+if(WIN32 AND TAILRTC_DTLS_SERVER_ONLY)
+    target_compile_definitions(tailrtc PRIVATE TAILRTC_DTLS_SERVER_ONLY=1)
+endif()
+target_link_libraries(tailrtc PUBLIC ${MBEDTLS_SSL_LIB} ${MBEDX509_LIB} ${MBEDCRYPTO_LIB})
 
 if(UNIX AND NOT APPLE)
     target_link_libraries(tailrtc PUBLIC pthread m)

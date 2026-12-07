@@ -14,9 +14,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/time.h>
+#include <mbedtls/entropy.h>
 #endif
 
-#include <mbedtls/entropy.h>
 #include <mbedtls/platform_util.h>
 
 #if defined(__APPLE__)
@@ -252,11 +252,15 @@ uint64_t tailrtc_now_unix_us(void)
 
 static int random_bytes(uint8_t *out, size_t len)
 {
+#if defined(_WIN32)
+    return tailrtc_cng_random(NULL, out, len) == 0 ? 0 : -1;
+#else
     mbedtls_entropy_context ent;
     mbedtls_entropy_init(&ent);
     int rc = mbedtls_entropy_func(&ent, out, len);
     mbedtls_entropy_free(&ent);
     return (rc == 0) ? 0 : -1;
+#endif
 }
 
 static int random_alnum(char *out, size_t count)
@@ -1803,7 +1807,14 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         return -3;
     }
 
+#if defined(TAILRTC_DTLS_SERVER_ONLY)
+    if (rtc->offer.remote_setup == TAILRTC_SETUP_PASSIVE) {
+        return -3;
+    }
+    rtc->local_is_dtls_server = 1;
+#else
     rtc->local_is_dtls_server = (rtc->offer.remote_setup == TAILRTC_SETUP_PASSIVE) ? 0 : 1;
+#endif
 
     int tailscale_only = atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire);
     rtc->remote_candidate_count = 0;
