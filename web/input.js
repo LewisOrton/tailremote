@@ -10,27 +10,87 @@ const modifierBits = {
 };
 const buttonBits = [1, 4, 2];
 const clamp = (n) => Math.max(0, Math.min(1, n));
+const BIN_MOUSE_MOVE = 0x01;
+const BIN_MOUSE_DOWN = 0x02;
+const BIN_MOUSE_UP = 0x03;
+const BIN_WHEEL = 0x04;
+const BIN_KEY_DOWN = 0x05;
+const BIN_KEY_UP = 0x06;
+const textEncoder = new TextEncoder();
+const toU16 = (n) => Math.round(clamp(n) * 65535);
 
 export function inputSender(channel, mouseChannel) {
   // Coalesce continuous pointer moves (hover & drag) and wheels under backpressure.
   // Keep discrete clicks, drags start/end, and keys strictly ordered.
+  // High-frequency input events use compact little-endian binary frames (0x01..0x06);
+  // low-frequency control messages remain JSON strings (starting with 0x7B '{').
   let pendingMove = null;
   let pendingWheel = null;
   let pointerSeq = 0;
+  const moveBuf = new ArrayBuffer(10);
+  const moveView = new DataView(moveBuf);
+  const buttonBuf = new ArrayBuffer(11);
+  const buttonView = new DataView(buttonBuf);
+  const wheelBuf = new ArrayBuffer(15);
+  const wheelView = new DataView(wheelBuf);
+  const keyBuf = new ArrayBuffer(260);
+  const keyBytes = new Uint8Array(keyBuf);
   const moveChannel = (event) => (!event.buttons && mouseChannel?.readyState === 'open' ? mouseChannel : channel);
-  const stamp = (event) => (event.type === 'pointer' ? { ...event, seq: ++pointerSeq } : event);
+  const nextPointerSeq = () => {
+    pointerSeq = (pointerSeq + 1) >>> 0;
+    if (pointerSeq === 0) pointerSeq = 1;
+    return pointerSeq;
+  };
+  function sendMove(target, event) {
+    moveView.setUint8(0, BIN_MOUSE_MOVE);
+    moveView.setUint8(1, (event.modifiers || 0) & 0xff);
+    moveView.setUint16(2, toU16(event.x), true);
+    moveView.setUint16(4, toU16(event.y), true);
+    moveView.setUint32(6, nextPointerSeq(), true);
+    target.send(moveBuf);
+  }
+  function sendButton(event) {
+    buttonView.setUint8(0, event.action === 'down' ? BIN_MOUSE_DOWN : BIN_MOUSE_UP);
+    buttonView.setUint8(1, (event.modifiers || 0) & 0xff);
+    buttonView.setUint8(2, (event.button || 0) & 0xff);
+    buttonView.setUint16(3, toU16(event.x), true);
+    buttonView.setUint16(5, toU16(event.y), true);
+    buttonView.setUint32(7, nextPointerSeq(), true);
+    channel.send(buttonBuf);
+  }
+  function sendWheel(event) {
+    const hasCoords = Number.isFinite(event.x) && Number.isFinite(event.y);
+    const flags = (event.pixel === false ? 0 : 1) | (hasCoords ? 2 : 0);
+    wheelView.setUint8(0, BIN_WHEEL);
+    wheelView.setUint8(1, (event.modifiers || 0) & 0xff);
+    wheelView.setUint8(2, flags);
+    wheelView.setUint16(3, hasCoords ? toU16(event.x) : 0, true);
+    wheelView.setUint16(5, hasCoords ? toU16(event.y) : 0, true);
+    wheelView.setFloat32(7, event.dx || 0, true);
+    wheelView.setFloat32(11, event.dy || 0, true);
+    channel.send(wheelBuf);
+  }
+  function sendKey(event) {
+    const { written } = textEncoder.encodeInto(event.code, keyBytes.subarray(4, 259));
+    if (written === 0) return;
+    keyBytes[0] = event.action === 'down' ? BIN_KEY_DOWN : BIN_KEY_UP;
+    keyBytes[1] = (event.modifiers || 0) & 0xff;
+    keyBytes[2] = event.repeat ? 1 : 0;
+    keyBytes[3] = written;
+    channel.send(keyBytes.subarray(0, 4 + written));
+  }
   channel.bufferedAmountLowThreshold = 1024;
   if (mouseChannel) mouseChannel.bufferedAmountLowThreshold = 1024;
   function flushMove() {
     if (!pendingMove) return;
     const target = moveChannel(pendingMove);
     if (target.readyState !== 'open') return;
-    target.send(JSON.stringify(stamp(pendingMove)));
+    sendMove(target, pendingMove);
     pendingMove = null;
   }
   function flushWheel() {
     if (!pendingWheel || channel.readyState !== 'open') return;
-    channel.send(JSON.stringify(pendingWheel));
+    sendWheel(pendingWheel);
     pendingWheel = null;
   }
   function flushContinuous() {
@@ -60,16 +120,32 @@ export function inputSender(channel, mouseChannel) {
     if (channel.readyState !== 'open') return false;
     if (event.type === 'wheel') {
       if (pendingMove) flushMove();
-      if (pendingWheel && pendingWheel.modifiers === event.modifiers) {
+      if (
+        pendingWheel &&
+        pendingWheel.modifiers === event.modifiers &&
+        (pendingWheel.pixel !== false) === (event.pixel !== false)
+      ) {
         pendingWheel = { ...event, dx: pendingWheel.dx + event.dx, dy: pendingWheel.dy + event.dy };
       } else {
         flushWheel();
         pendingWheel = event;
       }
       if (channel.bufferedAmount < 4096) flushWheel();
+    } else if (event.type === 'pointer' && (event.action === 'down' || event.action === 'up')) {
+      flushContinuous();
+      sendButton(event);
+    } else if (
+      event.type === 'key' &&
+      (event.action === 'down' || event.action === 'up') &&
+      typeof event.code === 'string' &&
+      event.code.length > 0 &&
+      event.code.length <= 255
+    ) {
+      flushContinuous();
+      sendKey(event);
     } else {
       flushContinuous();
-      channel.send(JSON.stringify(stamp(event)));
+      channel.send(JSON.stringify(event));
     }
     return true;
   };

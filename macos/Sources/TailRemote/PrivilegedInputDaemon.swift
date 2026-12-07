@@ -41,6 +41,11 @@ final class PrivilegedInputClient: @unchecked Sendable {
     private init() {}
 
     func forward(sessionID: String, display: CGDirectDisplayID, data: Data) -> Bool {
+        if data.first != 0x7B {
+            let b64 = data.base64EncodedString()
+            let line = "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\"}\n"
+            return sendLine(line)
+        }
         guard let payload = String(data: data, encoding: .utf8) else { return false }
         let line = "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payload\":\(payload)}\n"
         return sendLine(line)
@@ -229,9 +234,16 @@ enum PrivilegedInputDaemon {
                     }
                     continue
                 }
-                guard let rawDisplay = obj["display"] as? NSNumber,
-                      let payloadObj = obj["payload"],
-                      let payloadData = try? JSONSerialization.data(withJSONObject: payloadObj) else {
+                guard let rawDisplay = obj["display"] as? NSNumber else {
+                    continue
+                }
+                let payloadData: Data
+                if let b64 = obj["payloadB64"] as? String, let decoded = Data(base64Encoded: b64) {
+                    payloadData = decoded
+                } else if let payloadObj = obj["payload"],
+                          let jsonData = try? JSONSerialization.data(withJSONObject: payloadObj) {
+                    payloadData = jsonData
+                } else {
                     continue
                 }
                 let displayID = CGDirectDisplayID(rawDisplay.uint32Value)

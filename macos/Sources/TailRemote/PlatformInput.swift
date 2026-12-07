@@ -1,6 +1,82 @@
 import AppKit
 import Carbon
 
+enum BinaryInputFrame: Equatable {
+    case mouseMove(modifiers: UInt8, x: UInt16, y: UInt16, seq: UInt32)
+    case mouseButton(down: Bool, modifiers: UInt8, button: UInt8, x: UInt16, y: UInt16, seq: UInt32)
+    case wheel(modifiers: UInt8, isPixel: Bool, hasCoords: Bool, x: UInt16, y: UInt16, dx: Float, dy: Float)
+    case key(down: Bool, modifiers: UInt8, isRepeat: Bool, code: String)
+
+    static func decode(_ data: Data) -> BinaryInputFrame? {
+        guard !data.isEmpty else { return nil }
+        return data.withUnsafeBytes { raw -> BinaryInputFrame? in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let count = raw.count
+            let tag = base[0]
+            switch tag {
+            case 0x01:
+                guard count == 10 else { return nil }
+                let mods = base[1]
+                let x = UInt16(base[2]) | (UInt16(base[3]) << 8)
+                let y = UInt16(base[4]) | (UInt16(base[5]) << 8)
+                let seq = UInt32(base[6])
+                    | (UInt32(base[7]) << 8)
+                    | (UInt32(base[8]) << 16)
+                    | (UInt32(base[9]) << 24)
+                return .mouseMove(modifiers: mods, x: x, y: y, seq: seq)
+            case 0x02, 0x03:
+                guard count == 11 else { return nil }
+                let mods = base[1]
+                let button = base[2]
+                let x = UInt16(base[3]) | (UInt16(base[4]) << 8)
+                let y = UInt16(base[5]) | (UInt16(base[6]) << 8)
+                let seq = UInt32(base[7])
+                    | (UInt32(base[8]) << 8)
+                    | (UInt32(base[9]) << 16)
+                    | (UInt32(base[10]) << 24)
+                return .mouseButton(down: tag == 0x02, modifiers: mods, button: button, x: x, y: y, seq: seq)
+            case 0x04:
+                guard count == 15 else { return nil }
+                let mods = base[1]
+                let flags = base[2]
+                let x = UInt16(base[3]) | (UInt16(base[4]) << 8)
+                let y = UInt16(base[5]) | (UInt16(base[6]) << 8)
+                let dxBits = UInt32(base[7])
+                    | (UInt32(base[8]) << 8)
+                    | (UInt32(base[9]) << 16)
+                    | (UInt32(base[10]) << 24)
+                let dyBits = UInt32(base[11])
+                    | (UInt32(base[12]) << 8)
+                    | (UInt32(base[13]) << 16)
+                    | (UInt32(base[14]) << 24)
+                let dx = Float(bitPattern: dxBits)
+                let dy = Float(bitPattern: dyBits)
+                guard dx.isFinite, dy.isFinite else { return nil }
+                return .wheel(
+                    modifiers: mods,
+                    isPixel: (flags & 1) != 0,
+                    hasCoords: (flags & 2) != 0,
+                    x: x,
+                    y: y,
+                    dx: dx,
+                    dy: dy
+                )
+            case 0x05, 0x06:
+                guard count >= 4 else { return nil }
+                let mods = base[1]
+                let isRepeat = base[2] != 0
+                let codeLen = Int(base[3])
+                guard codeLen > 0, count == 4 + codeLen else { return nil }
+                let codeBuf = UnsafeBufferPointer(start: base.advanced(by: 4), count: codeLen)
+                guard let code = String(bytes: codeBuf, encoding: .utf8) else { return nil }
+                return .key(down: tag == 0x05, modifiers: mods, isRepeat: isRepeat, code: code)
+            default:
+                return nil
+            }
+        }
+    }
+}
+
 @MainActor
 final class PlatformInputSession: NSObject {
     private let sessionID = UUID().uuidString
@@ -10,14 +86,29 @@ final class PlatformInputSession: NSObject {
     private var buttonsDown: Set<CGMouseButton> = []
     private var pinchLocation: CGPoint?
     private var forwardedToDaemon = false
-    private var lastPointerSeq: UInt64 = 0
+    private var lastPointerSeq: UInt32 = 0
+    private var hasPointerSeq = false
+    private var lastPointerLocation: CGPoint?
+    private var lastClickButton: UInt8 = 0xFF
+    private var lastClickTime: TimeInterval = 0
+    private var lastClickPoint: CGPoint = .zero
+    private var lastClickCount: Int64 = 1
+    private let postEvent: (CGEvent) -> Void
 
     init(display: CGDirectDisplayID) {
         self.display = display
         bounds = CGDisplayBounds(display)
+        postEvent = { $0.post(tap: .cghidEventTap) }
         super.init()
         NotificationCenter.default.addObserver(self, selector: #selector(updateBounds),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    init(bounds: CGRect, postEvent: @escaping (CGEvent) -> Void) {
+        self.display = kCGNullDirectDisplay
+        self.bounds = bounds
+        self.postEvent = postEvent
+        super.init()
     }
 
     @objc private func updateBounds(_ notification: Notification) {
@@ -65,17 +156,27 @@ final class PlatformInputSession: NSObject {
     }
 
     func handleDirect(_ data: Data) {
+        guard let first = data.first else { return }
+        if first != 0x7B {
+            guard let frame = BinaryInputFrame.decode(data) else { return }
+            handleBinary(frame)
+            return
+        }
         guard let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         switch message["type"] as? String {
         case "pointer":
             guard let point = point(from: message),
                   let action = message["action"] as? String else { return }
             let buttons = message["buttons"] as? Int ?? 0
-            let seq: UInt64 = (message["seq"] as? Int).flatMap { $0 > 0 ? UInt64($0) : nil } ?? 0
-            if seq > 0 {
-                if action == "move" && buttons == 0 && seq <= lastPointerSeq { return }
-                if seq > lastPointerSeq { lastPointerSeq = seq }
+            let seq = (message["seq"] as? Int).flatMap { $0 > 0 ? UInt32(truncatingIfNeeded: $0) : nil } ?? 0
+            if seq != 0 {
+                if action == "move" && hasPointerSeq && Int32(bitPattern: seq &- lastPointerSeq) <= 0 { return }
+                if !hasPointerSeq || Int32(bitPattern: seq &- lastPointerSeq) > 0 {
+                    lastPointerSeq = seq
+                    hasPointerSeq = true
+                }
             }
+            lastPointerLocation = point
             let button: CGMouseButton
             let type: CGEventType
             if action == "move" {
@@ -153,6 +254,92 @@ final class PlatformInputSession: NSObject {
         }
     }
 
+    private func handleBinary(_ frame: BinaryInputFrame) {
+        switch frame {
+        case .mouseMove(let mods, let xRaw, let yRaw, let seq):
+            if seq != 0 {
+                if hasPointerSeq && Int32(bitPattern: seq &- lastPointerSeq) <= 0 { return }
+                lastPointerSeq = seq
+                hasPointerSeq = true
+            }
+            guard let point = point(normalizedX: Double(xRaw) / 65535.0, normalizedY: Double(yRaw) / 65535.0) else { return }
+            lastPointerLocation = point
+            let button: CGMouseButton
+            let type: CGEventType
+            if buttonsDown.contains(.left) { (button, type) = (.left, .leftMouseDragged) }
+            else if buttonsDown.contains(.right) { (button, type) = (.right, .rightMouseDragged) }
+            else if buttonsDown.contains(.center) { (button, type) = (.center, .otherMouseDragged) }
+            else { (button, type) = (.left, .mouseMoved) }
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
+            event.flags = flags(fromBits: Int(mods))
+            postEvent(event)
+
+        case .mouseButton(let down, let mods, let buttonCode, let xRaw, let yRaw, let seq):
+            if seq != 0 {
+                if !hasPointerSeq || Int32(bitPattern: seq &- lastPointerSeq) > 0 {
+                    lastPointerSeq = seq
+                    hasPointerSeq = true
+                }
+            }
+            guard let point = point(normalizedX: Double(xRaw) / 65535.0, normalizedY: Double(yRaw) / 65535.0) else { return }
+            lastPointerLocation = point
+            let button: CGMouseButton
+            let type: CGEventType
+            switch buttonCode {
+            case 0: (button, type) = (.left, down ? .leftMouseDown : .leftMouseUp)
+            case 1: (button, type) = (.center, down ? .otherMouseDown : .otherMouseUp)
+            case 2: (button, type) = (.right, down ? .rightMouseDown : .rightMouseUp)
+            default: return
+            }
+            if down {
+                let now = ProcessInfo.processInfo.systemUptime
+                let adjacent = hypot(point.x - lastClickPoint.x, point.y - lastClickPoint.y) < 5.0
+                if buttonCode == lastClickButton && (now - lastClickTime) < 0.48 && adjacent {
+                    lastClickCount = min(3, lastClickCount + 1)
+                } else {
+                    lastClickCount = 1
+                }
+                lastClickButton = buttonCode
+                lastClickTime = now
+                lastClickPoint = point
+                buttonsDown.insert(button)
+            } else {
+                buttonsDown.remove(button)
+            }
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
+            event.setIntegerValueField(.mouseEventClickState, value: lastClickCount)
+            event.flags = flags(fromBits: Int(mods))
+            postEvent(event)
+
+        case .wheel(let mods, let isPixel, let hasCoords, let xRaw, let yRaw, let dx, let dy):
+            let location: CGPoint?
+            if hasCoords {
+                guard let point = point(normalizedX: Double(xRaw) / 65535.0, normalizedY: Double(yRaw) / 65535.0) else { return }
+                lastPointerLocation = point
+                location = point
+            } else {
+                location = lastPointerLocation ?? CGEvent(source: nil)?.location
+            }
+            let units: CGScrollEventUnit = isPixel ? .pixel : .line
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                                      wheel1: wheelDelta(Double(dy)), wheel2: wheelDelta(Double(dx)), wheel3: 0) else { return }
+            if let location {
+                event.location = location
+            }
+            event.flags = flags(fromBits: Int(mods))
+            postEvent(event)
+
+        case .key(let down, let mods, let isRepeat, let code):
+            guard let key = Self.keyCodes[code],
+                  let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return }
+            if down { keysDown.insert(key) } else { keysDown.remove(key) }
+            if Self.modifierKeys.contains(key) { event.type = .flagsChanged }
+            event.flags = flags(fromBits: Int(mods))
+            if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+            postEvent(event)
+        }
+    }
+
     private func postMagnify(at point: CGPoint, phase: Int64, amount: Double) {
         // CoreGraphics gesture fields used by WebKit's macOS event tests.
         guard let event = CGEvent(source: nil) else { return }
@@ -164,12 +351,16 @@ final class PlatformInputSession: NSObject {
         event.post(tap: .cghidEventTap)
     }
 
-    private func point(from message: [String: Any]) -> CGPoint? {
-        guard let x = message["x"] as? Double, let y = message["y"] as? Double else { return nil }
+    private func point(normalizedX x: Double, normalizedY y: Double) -> CGPoint? {
         // Quartz takes global points with a top-left origin, even on a Retina screen.
         guard !bounds.isEmpty else { return nil }
         return CGPoint(x: bounds.minX + min(max(x, 0), 1) * (bounds.width - 1),
                        y: bounds.minY + min(max(y, 0), 1) * (bounds.height - 1))
+    }
+
+    private func point(from message: [String: Any]) -> CGPoint? {
+        guard let x = message["x"] as? Double, let y = message["y"] as? Double else { return nil }
+        return point(normalizedX: x, normalizedY: y)
     }
 
     private func wheelDelta(_ webDelta: Double) -> Int32 {
@@ -177,8 +368,7 @@ final class PlatformInputSession: NSObject {
         Int32(min(max(-webDelta.rounded(), Double(Int32.min)), Double(Int32.max)))
     }
 
-    private func flags(from message: [String: Any]) -> CGEventFlags {
-        let bits = message["modifiers"] as? Int ?? 0
+    private func flags(fromBits bits: Int) -> CGEventFlags {
         var flags: CGEventFlags = []
         if bits & 1 != 0 { flags.insert(.maskShift) }
         if bits & 2 != 0 { flags.insert(.maskControl) }
@@ -186,6 +376,10 @@ final class PlatformInputSession: NSObject {
         if bits & 8 != 0 { flags.insert(.maskCommand) }
         if bits & 16 != 0 { flags.insert(.maskAlphaShift) }
         return flags
+    }
+
+    private func flags(from message: [String: Any]) -> CGEventFlags {
+        flags(fromBits: message["modifiers"] as? Int ?? 0)
     }
 
     private static let modifierKeys: Set<CGKeyCode> = Set(0x36...0x3F)

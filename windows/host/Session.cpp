@@ -116,21 +116,28 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0) return;
-    std::string_view msg(reinterpret_cast<const char*>(data), len);
-    if (msg == "request-keyframe") {
-        const uint64_t now = GetTickCount64();
-        uint64_t prev = self->lastKeyframeReqMs_.load(std::memory_order_relaxed);
-        while (prev == 0 || (now >= prev && (now - prev) >= 300ULL)) {
-            const uint64_t next = now == 0 ? 1ULL : now;
-            if (self->lastKeyframeReqMs_.compare_exchange_weak(
-                    prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-                self->stats->forceKeyFrame.store(true, std::memory_order_release);
-                break;
+    if (data[0] != '{') {
+        if (data[0] >= 0x01 && data[0] <= 0x06) {
+            self->input_.receiveBinary(data, len);
+            return;
+        }
+        std::string_view msg(reinterpret_cast<const char*>(data), len);
+        if (msg == "request-keyframe") {
+            const uint64_t now = GetTickCount64();
+            uint64_t prev = self->lastKeyframeReqMs_.load(std::memory_order_relaxed);
+            while (prev == 0 || (now >= prev && (now - prev) >= 300ULL)) {
+                const uint64_t next = now == 0 ? 1ULL : now;
+                if (self->lastKeyframeReqMs_.compare_exchange_weak(
+                        prev, next, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+                    self->stats->forceKeyFrame.store(true, std::memory_order_release);
+                    break;
+                }
             }
+            return;
         }
         return;
     }
-    self->input_.receive(msg);
+    self->input_.receive(std::string_view(reinterpret_cast<const char*>(data), len));
 }
 
 void Session::startVideoLocked(VideoCodec codec) {

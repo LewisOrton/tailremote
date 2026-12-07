@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include "Json.h"
 
 namespace tv {
@@ -69,6 +70,105 @@ WORD virtualKey(std::string_view code) {
 }
 constexpr DWORD downFlags[] = {MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_MIDDLEDOWN,MOUSEEVENTF_RIGHTDOWN};
 constexpr DWORD upFlags[] = {MOUSEEVENTF_LEFTUP,MOUSEEVENTF_MIDDLEUP,MOUSEEVENTF_RIGHTUP};
+uint16_t readLE16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0]) | static_cast<uint16_t>(static_cast<uint16_t>(p[1]) << 8);
+}
+uint32_t readLE32(const uint8_t* p) {
+    return static_cast<uint32_t>(p[0])
+        | (static_cast<uint32_t>(p[1]) << 8)
+        | (static_cast<uint32_t>(p[2]) << 16)
+        | (static_cast<uint32_t>(p[3]) << 24);
+}
+float readLEFloat(const uint8_t* p) {
+    const uint32_t bits = readLE32(p);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+LONG normCoord(double norm, LONG lo, LONG hi, int origin, int extent) {
+    const double pixel = lo + std::clamp(norm, 0., 1.) * (hi - lo - 1);
+    return LONG(std::clamp((pixel - GetSystemMetrics(origin)) * 65535. / std::max(1, GetSystemMetrics(extent) - 1), 0., 65535.));
+}
+}
+void Input::receiveBinary(const uint8_t* data, size_t len) {
+    if (!data || len == 0) return;
+    const uint8_t tag = data[0];
+    std::lock_guard lock(mutex_);
+    syncDesktop();
+    switch (tag) {
+    case 0x01: { // mousemove: type(u8=1), mods(u8), x(u16), y(u16), seq(u32)
+        if (len != 10) return;
+        const uint16_t xRaw = readLE16(data + 2);
+        const uint16_t yRaw = readLE16(data + 4);
+        const uint32_t seq = readLE32(data + 6);
+        if (seq != 0) {
+            if (hasPointerSeq_ && static_cast<int32_t>(seq - lastPointerSeq_) <= 0) return;
+            lastPointerSeq_ = seq;
+            hasPointerSeq_ = true;
+        }
+        mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            normCoord(static_cast<double>(xRaw) / 65535.0, bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
+            normCoord(static_cast<double>(yRaw) / 65535.0, bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
+        break;
+    }
+    case 0x02:   // mousedown: type(u8=2), mods(u8), button(u8), x(u16), y(u16), seq(u32)
+    case 0x03: { // mouseup:   type(u8=3), mods(u8), button(u8), x(u16), y(u16), seq(u32)
+        if (len != 11) return;
+        const uint8_t button = data[2];
+        if (button > 2) return;
+        const uint16_t xRaw = readLE16(data + 3);
+        const uint16_t yRaw = readLE16(data + 5);
+        const uint32_t seq = readLE32(data + 7);
+        if (seq != 0) {
+            if (!hasPointerSeq_ || static_cast<int32_t>(seq - lastPointerSeq_) > 0) {
+                lastPointerSeq_ = seq;
+                hasPointerSeq_ = true;
+            }
+        }
+        mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            normCoord(static_cast<double>(xRaw) / 65535.0, bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
+            normCoord(static_cast<double>(yRaw) / 65535.0, bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
+        const uint8_t mask = static_cast<uint8_t>(1u << button);
+        if (tag == 0x02 && !(buttons_ & mask)) { buttons_ |= mask; mouse(downFlags[button]); }
+        if (tag == 0x03 && (buttons_ & mask)) { buttons_ &= static_cast<uint8_t>(~mask); mouse(upFlags[button]); }
+        break;
+    }
+    case 0x04: { // wheel: type(u8=4), mods(u8), flags(u8: bit0=pixel, bit1=hasCoords), x(u16), y(u16), dx(f32), dy(f32)
+        if (len != 15) return;
+        const uint8_t flags = data[2];
+        const uint16_t xRaw = readLE16(data + 3);
+        const uint16_t yRaw = readLE16(data + 5);
+        const float dxRaw = readLEFloat(data + 7);
+        const float dyRaw = readLEFloat(data + 11);
+        if (!std::isfinite(dxRaw) || !std::isfinite(dyRaw)) return;
+        if (flags & 0x02u) {
+            mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                normCoord(static_cast<double>(xRaw) / 65535.0, bounds_.left, bounds_.right, SM_XVIRTUALSCREEN, SM_CXVIRTUALSCREEN),
+                normCoord(static_cast<double>(yRaw) / 65535.0, bounds_.top, bounds_.bottom, SM_YVIRTUALSCREEN, SM_CYVIRTUALSCREEN));
+        }
+        const auto dy = LONG(std::clamp(-static_cast<double>(dyRaw), -2000., 2000.));
+        const auto dx = LONG(std::clamp(static_cast<double>(dxRaw), -2000., 2000.));
+        if (dy) mouse(MOUSEEVENTF_WHEEL, 0, 0, dy);
+        if (dx) mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx);
+        break;
+    }
+    case 0x05:   // keydown: type(u8=5), mods(u8), repeat(u8), codeLen(u8), utf8(code)
+    case 0x06: { // keyup:   type(u8=6), mods(u8), repeat(u8), codeLen(u8), utf8(code)
+        if (len < 4) return;
+        const uint8_t codeLen = data[3];
+        if (codeLen == 0 || len != static_cast<size_t>(4u + codeLen)) return;
+        std::string_view code(reinterpret_cast<const char*>(data + 4), codeLen);
+        const WORD vk = virtualKey(code);
+        if (!vk || vk >= 256) return;
+        const uint64_t bit = 1ULL << (vk & 63u);
+        uint64_t& word = keys_[vk >> 6u];
+        if (tag == 0x05) { key(vk, false); word |= bit; }
+        if (tag == 0x06 && (word & bit)) { word &= ~bit; key(vk, true); }
+        break;
+    }
+    default:
+        break;
+    }
 }
 void Input::receive(std::string_view message) {
     if (message.size() > 8192) return;
@@ -101,12 +201,14 @@ void Input::receive(std::string_view message) {
         auto xv = e["x"], yv = e["y"];
         if (!xv.isNum() || !yv.isNum()) return;
         if (type == "pointer") {
-            const int64_t buttons = e.i64("buttons", 0);
             const int64_t rawSeq = e.i64("seq", 0);
-            const uint64_t seq = rawSeq > 0 ? static_cast<uint64_t>(rawSeq) : 0;
-            if (seq > 0) {
-                if (action == "move" && buttons == 0 && seq <= lastPointerSeq_) return;
-                if (seq > lastPointerSeq_) lastPointerSeq_ = seq;
+            const uint32_t seq = rawSeq > 0 ? static_cast<uint32_t>(rawSeq) : 0;
+            if (seq != 0) {
+                if (action == "move" && hasPointerSeq_ && static_cast<int32_t>(seq - lastPointerSeq_) <= 0) return;
+                if (!hasPointerSeq_ || static_cast<int32_t>(seq - lastPointerSeq_) > 0) {
+                    lastPointerSeq_ = seq;
+                    hasPointerSeq_ = true;
+                }
             }
         }
         auto coord = [&](JsonVal v, LONG lo, LONG hi, int origin, int extent) {

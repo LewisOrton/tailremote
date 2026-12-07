@@ -335,9 +335,15 @@ private final class ActiveSession {
         }
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
-            if data == Self.pictureReady { self.capture.viewerHasPicture() }
-            else if data == Self.requestKeyframe { self.capture.requestKeyframe() }
-            else { self.controls.handle(data) }
+            if let first = data.first, first >= 0x01 && first <= 0x06 {
+                self.controls.handle(data)
+            } else if data == Self.pictureReady {
+                self.capture.viewerHasPicture()
+            } else if data == Self.requestKeyframe {
+                self.capture.requestKeyframe()
+            } else {
+                self.controls.handle(data)
+            }
         }
     }
 
