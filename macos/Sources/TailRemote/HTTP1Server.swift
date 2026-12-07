@@ -1,6 +1,125 @@
 import Darwin
 import Foundation
 import Network
+import os
+
+/// Dynamic congestion-aware token-bucket pacer for bulk HTTP file transfers.
+/// Fast-paths to zero delay when idle or uncongested, yields bandwidth on WebRTC
+/// congestion signals, and ramps back to unlimited once calm.
+final class HTTPTransferPacer: @unchecked Sendable {
+    static let shared = HTTPTransferPacer()
+
+    static let initialYieldCapBytesPerSec: UInt64 = 2 * 1024 * 1024
+    static let minYieldCapBytesPerSec: UInt64 = 512 * 1024
+    static let maxYieldCapBytesPerSec: UInt64 = 32 * 1024 * 1024
+    static let decreaseCooldownNs: UInt64 = 500_000_000
+    static let recoveryDelayNs: UInt64 = 2_000_000_000
+    static let recoveryStepIntervalNs: UInt64 = 1_000_000_000
+    static let maxBurstNs: UInt64 = 20_000_000
+    static let maxSingleWaitNs: UInt64 = 250_000_000
+
+    private struct State {
+        var activeSessions: Int = 0
+        var capBytesPerSec: UInt64 = 0
+        var lastCongestionNs: UInt64 = 0
+        var lastAdjustNs: UInt64 = 0
+        var nextAllowedNs: UInt64 = 0
+    }
+
+    private let nowNs: @Sendable () -> UInt64
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(nowNs: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
+        self.nowNs = nowNs
+    }
+
+    var currentCapBytesPerSec: UInt64 {
+        state.withLock { $0.capBytesPerSec }
+    }
+
+    func sessionStarted() {
+        state.withLock { $0.activeSessions += 1 }
+    }
+
+    func sessionEnded() {
+        state.withLock { s in
+            if s.activeSessions > 0 {
+                s.activeSessions -= 1
+            }
+            if s.activeSessions == 0 {
+                s.capBytesPerSec = 0
+                s.nextAllowedNs = 0
+            }
+        }
+    }
+
+    func noteCongestion() {
+        let now = nowNs()
+        state.withLock { s in
+            guard s.activeSessions > 0 else { return }
+            s.lastCongestionNs = now
+            if s.capBytesPerSec == 0 {
+                s.capBytesPerSec = Self.initialYieldCapBytesPerSec
+                s.lastAdjustNs = now
+            } else if now >= s.lastAdjustNs && (now - s.lastAdjustNs) >= Self.decreaseCooldownNs {
+                s.capBytesPerSec = max(Self.minYieldCapBytesPerSec, s.capBytesPerSec / 2)
+                s.lastAdjustNs = now
+            }
+        }
+    }
+
+    func reserveDeadlineNs(bytes: Int) -> UInt64 {
+        guard bytes > 0 else { return 0 }
+        return state.withLock { s in
+            guard s.capBytesPerSec > 0 else { return 0 }
+            let now = nowNs()
+            let recoveryStart = s.lastCongestionNs &+ Self.recoveryDelayNs
+            if now >= recoveryStart {
+                let base = max(s.lastAdjustNs, recoveryStart &- Self.recoveryStepIntervalNs)
+                if now >= base {
+                    let steps = (now - base) / Self.recoveryStepIntervalNs
+                    if steps > 0 {
+                        for _ in 0..<steps {
+                            s.capBytesPerSec += s.capBytesPerSec / 2
+                            if s.capBytesPerSec >= Self.maxYieldCapBytesPerSec {
+                                s.capBytesPerSec = 0
+                                s.nextAllowedNs = 0
+                                return 0
+                            }
+                        }
+                        s.lastAdjustNs = base &+ steps &* Self.recoveryStepIntervalNs
+                    }
+                }
+            }
+            let cap = s.capBytesPerSec
+            let (prod, overflow) = UInt64(bytes).multipliedReportingOverflow(by: 1_000_000_000)
+            let slotNs = overflow ? Self.maxSingleWaitNs : (prod / cap)
+            let floorNs = now > Self.maxBurstNs ? (now - Self.maxBurstNs) : 0
+            let base = max(floorNs, s.nextAllowedNs)
+            let next = base &+ slotNs
+            s.nextAllowedNs = next
+            return next > now ? next : 0
+        }
+    }
+
+    func reserveDelayNs(bytes: Int) -> UInt64 {
+        let target = reserveDeadlineNs(bytes: bytes)
+        guard target > 0 else { return 0 }
+        let now = nowNs()
+        return target > now ? (target - now) : 0
+    }
+
+    func pace(bytes: Int) async throws {
+        let target = reserveDeadlineNs(bytes: bytes)
+        while target > 0 {
+            let now = nowNs()
+            if now >= target || currentCapBytesPerSec == 0 { return }
+            let waitNs = min(Self.maxSingleWaitNs, target - now)
+            if waitNs < 1_000_000 { return }
+            try await Task.sleep(nanoseconds: waitNs)
+        }
+    }
+}
 
 struct HTTPRequest: Sendable {
     let method: String
@@ -73,6 +192,7 @@ actor HTTP1Server {
     private let port: UInt16
     private let reuse: Bool
     private let timeout: TimeInterval
+    private let pacer: HTTPTransferPacer
     private var listener: NWListener?
     private var startup: Result<Void, Error>?
     private var waiters: [CheckedContinuation<Void, Error>] = []
@@ -83,8 +203,8 @@ actor HTTP1Server {
     private var transfers: [UUID: Task<Void, Never>] = [:]
     private(set) var listeningPort: UInt16?
 
-    init(host: String, port: UInt16, reuse: Bool = false, timeout: TimeInterval = 300) {
-        self.host = host; self.port = port; self.reuse = reuse; self.timeout = timeout
+    init(host: String, port: UInt16, reuse: Bool = false, timeout: TimeInterval = 300, pacer: HTTPTransferPacer = .shared) {
+        self.host = host; self.port = port; self.reuse = reuse; self.timeout = timeout; self.pacer = pacer
     }
     func waitUntilListening() async throws {
         if let startup { return try startup.get() }
@@ -149,7 +269,7 @@ actor HTTP1Server {
         let queue = DispatchQueue(label: "TailRemote.HTTP1Connection", qos: .userInitiated)
         connection.start(queue: queue)
         transfers[id] = Task {
-            await HTTP1Connection(connection, queue: queue, timeout: timeout).serve(handler)
+            await HTTP1Connection(connection, queue: queue, timeout: timeout, pacer: pacer).serve(handler)
             self.finished(id)
         }
     }
@@ -164,6 +284,7 @@ actor HTTP1Server {
         }
         for connection in connections.values { connection.cancel() }
         let active = Array(transfers.values)
+        for transfer in active { transfer.cancel() }
         for transfer in active { await transfer.value }
         connections.removeAll()
         finishStartup(.failure(CancellationError()))
@@ -179,6 +300,7 @@ final class HTTP1Connection: @unchecked Sendable {
 
     private let connection: NWConnection
     private let timeout: TimeInterval
+    private let pacer: HTTPTransferPacer
     private let timer: DispatchSourceTimer
     private var buffer = Data()
     private var eof = false
@@ -190,9 +312,10 @@ final class HTTP1Connection: @unchecked Sendable {
     private var expectContinue = false
     struct FramingError: Error { let status: Int }
 
-    init(_ connection: NWConnection, queue: DispatchQueue, timeout: TimeInterval) {
+    init(_ connection: NWConnection, queue: DispatchQueue, timeout: TimeInterval, pacer: HTTPTransferPacer = .shared) {
         self.connection = connection
         self.timeout = timeout
+        self.pacer = pacer
         timer = DispatchSource.makeTimerSource(queue: queue)
         timer.setEventHandler { connection.cancel() }
         timer.activate()
@@ -478,6 +601,7 @@ final class HTTP1Connection: @unchecked Sendable {
                 let count = min(65536, remaining)
                 let chunk = try await HTTPFileIO.run { try file.handle.read(upToCount: count) }
                 guard let data = chunk, !data.isEmpty else { throw FramingError(status: 500) }
+                try await pacer.pace(bytes: data.count)
                 try await send(data); remaining -= data.count
             }
         } else if !response.body.isEmpty { try await send(response.body) }

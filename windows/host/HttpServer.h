@@ -1,6 +1,8 @@
 #pragma once
 #include <winsock2.h>
+#include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -10,6 +12,38 @@
 #include <vector>
 
 namespace tv::http {
+class TransferPacer {
+public:
+    static constexpr uint64_t initialYieldCapBytesPerSec = 2ull * 1024 * 1024;
+    static constexpr uint64_t minYieldCapBytesPerSec = 512ull * 1024;
+    static constexpr uint64_t maxYieldCapBytesPerSec = 32ull * 1024 * 1024;
+    static constexpr uint64_t decreaseCooldownNs = 500'000'000ull;
+    static constexpr uint64_t recoveryDelayNs = 2'000'000'000ull;
+    static constexpr uint64_t recoveryStepIntervalNs = 1'000'000'000ull;
+    static constexpr uint64_t maxBurstNs = 20'000'000ull;
+    static constexpr uint64_t maxSingleWaitNs = 250'000'000ull;
+
+    void sessionStarted();
+    void sessionEnded();
+    void noteCongestion();
+    uint64_t reserveDeadlineNs(size_t bytes);
+    uint64_t reserveDelayNs(size_t bytes);
+    void pace(size_t bytes, const std::atomic<bool>* abort = nullptr);
+    uint64_t currentCapBytesPerSec() const { return capBytesPerSec_.load(std::memory_order_acquire); }
+
+private:
+    static uint64_t monotonicNowNs();
+
+    std::atomic<uint64_t> capBytesPerSec_{0};
+    std::mutex mutex_;
+    int activeSessions_ = 0;
+    uint64_t lastCongestionNs_ = 0;
+    uint64_t lastAdjustNs_ = 0;
+    uint64_t nextAllowedNs_ = 0;
+};
+
+TransferPacer& globalTransferPacer();
+
 using Fields = std::map<std::string, std::string>;
 struct Request {
     std::string method, path, segment, body, remote_addr;
@@ -29,6 +63,7 @@ struct Response {
     std::string body;
     uint64_t fileSize{};
     std::function<bool(const Sink&)> provider;
+    const std::atomic<bool>* stopFlag = nullptr;
     void set_header(std::string key, std::string value) { headers[std::move(key)] = std::move(value); }
     void set_content(std::string data, std::string type);
     bool file(const std::filesystem::path& path, std::string type);
@@ -64,6 +99,7 @@ private:
     PreRoute pre;
     ErrorHandler error;
     SOCKET listener = INVALID_SOCKET;
+    std::atomic<bool> stopping_{false};
     std::mutex mutex;
     std::condition_variable done;
     std::set<SOCKET> workers;

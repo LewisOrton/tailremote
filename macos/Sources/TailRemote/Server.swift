@@ -68,6 +68,7 @@ actor HostHTTPServer {
     private static let authMaxFailures = 5
 
     private let listener: HTTP1Server
+    private let pacer: HTTPTransferPacer
     private var directListener: HTTP1Server?
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
@@ -124,9 +125,11 @@ actor HostHTTPServer {
         handler: @escaping Handler,
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
-        appleTouchIconProvider: (@Sendable () -> Data?)? = nil
+        appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
+        pacer: HTTPTransferPacer = .shared
     ) {
-        self.listener = HTTP1Server(host: "127.0.0.1", port: port)
+        self.pacer = pacer
+        self.listener = HTTP1Server(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
         self.handler = handler
         self.createUpload = createUpload
@@ -182,7 +185,7 @@ actor HostHTTPServer {
 
         // Bind and start the new listener before stopping the existing one so a port-change
         // failure leaves the previous listener and configuration intact.
-        let newServer = HTTP1Server(host: "0.0.0.0", port: config.port, reuse: true)
+        let newServer = HTTP1Server(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
         let newTask = Task {
             do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
             catch is CancellationError { }
@@ -414,6 +417,7 @@ actor HostHTTPServer {
             var pending = Data()
             do {
                 while let chunk = try await request.nextBodyChunk() {
+                    try await pacer.pace(bytes: chunk.count)
                     let batch: Data
                     if pending.isEmpty && chunk.count >= writeThreshold {
                         batch = chunk

@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import TailRemote
 
@@ -667,5 +668,422 @@ final class HostHTTPServerTests: XCTestCase {
         await iconServer.stop()
         iconTask.cancel()
         _ = await iconTask.result
+    }
+
+    func testHTTPTransferPacerStateMachine() {
+        let clock = OSAllocatedUnfairLock<UInt64>(initialState: 10_000_000_000)
+        let pacer = HTTPTransferPacer(nowNs: { clock.withLock { $0 } })
+
+        // Idle: no active sessions -> congestion is ignored, zero cap and zero delay.
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+        XCTAssertEqual(pacer.reserveDelayNs(bytes: 65536), 0)
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+        XCTAssertEqual(pacer.reserveDelayNs(bytes: 65536), 0)
+
+        // Active session starts uncongested (zero cap, zero delay).
+        pacer.sessionStarted()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+        XCTAssertEqual(pacer.reserveDelayNs(bytes: 65536), 0)
+
+        // First congestion sets initial yield cap (2 MB/s).
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+
+        // Cooldown (500 ms) prevents burst collapse.
+        clock.withLock { $0 += 100_000_000 }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+        clock.withLock { $0 += 399_000_000 }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+
+        // After >= 500 ms cooldown, repeated congestion halves down to the 512 KB/s floor.
+        clock.withLock { $0 += 1_000_000 } // +500 ms since initial adjust
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 1024 * 1024)
+
+        clock.withLock { $0 += 500_000_000 }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+
+        // Further congestion stays clamped at the 512 KB/s floor.
+        clock.withLock { $0 += 500_000_000 }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+
+        // Pacing delay at 512 KB/s for 64 KB chunks (~125 ms per chunk, unclamped across concurrent reservations).
+        let d1 = pacer.reserveDelayNs(bytes: 65536)
+        let d2 = pacer.reserveDelayNs(bytes: 65536)
+        let d3 = pacer.reserveDelayNs(bytes: 65536)
+        XCTAssertGreaterThan(d1, 0)
+        XCTAssertGreaterThan(d2, d1)
+        XCTAssertGreaterThan(d3, HTTPTransferPacer.maxSingleWaitNs)
+
+        // Calm recovery: < 2s calm does not ramp yet.
+        clock.withLock { $0 += 1_900_000_000 }
+        _ = pacer.reserveDelayNs(bytes: 1)
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+
+        // At 2.0s calm, ramps 1.5x per second until >= 32 MB/s releases to 0 (unlimited).
+        clock.withLock { $0 += 100_000_000 }
+        _ = pacer.reserveDelayNs(bytes: 1)
+        XCTAssertEqual(pacer.currentCapBytesPerSec, (HTTPTransferPacer.minYieldCapBytesPerSec * 3) / 2)
+
+        var previousCap = pacer.currentCapBytesPerSec
+        var steps = 0
+        while pacer.currentCapBytesPerSec > 0 && steps < 30 {
+            clock.withLock { $0 += HTTPTransferPacer.recoveryStepIntervalNs }
+            let delay = pacer.reserveDelayNs(bytes: 1)
+            let nextCap = pacer.currentCapBytesPerSec
+            if nextCap == 0 {
+                XCTAssertEqual(delay, 0)
+            } else {
+                XCTAssertGreaterThan(nextCap, previousCap)
+                previousCap = nextCap
+            }
+            steps += 1
+        }
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0, "pacer must release back to unlimited after calm period")
+        XCTAssertEqual(pacer.reserveDelayNs(bytes: 65536), 0)
+
+        // Idle calm recovery: 60s of calm idle time immediately recovers cap to 0 on the very next call.
+        pacer.noteCongestion()
+        clock.withLock { $0 += 500_000_000 }
+        pacer.noteCongestion()
+        clock.withLock { $0 += 500_000_000 }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+        clock.withLock { $0 += 60_000_000_000 }
+        XCTAssertEqual(pacer.reserveDeadlineNs(bytes: 65536), 0)
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0, "60s idle calm must recover to unlimited in one call")
+
+        // Multiple sessions: cap persists until the last session ends, then resets immediately.
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+        pacer.sessionStarted() // 2 active sessions
+        pacer.sessionEnded()   // 1 active session
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+        pacer.sessionEnded()   // 0 active sessions -> immediate reset
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+        XCTAssertEqual(pacer.reserveDelayNs(bytes: 65536), 0)
+
+        // Extra sessionEnded clamps cleanly at 0.
+        pacer.sessionEnded()
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+    }
+
+    func testHTTPTransferPacerEightConcurrentStreamsRespectFloorCap() async throws {
+        let clockOffset = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+        let pacer = HTTPTransferPacer(nowNs: {
+            DispatchTime.now().uptimeNanoseconds &+ clockOffset.withLock { $0 }
+        })
+
+        // Drive cap down to the 512 KiB/s floor immediately using the clock offset.
+        pacer.sessionStarted()
+        pacer.noteCongestion() // 2 MiB/s
+        clockOffset.withLock { $0 += HTTPTransferPacer.decreaseCooldownNs }
+        pacer.noteCongestion() // 1 MiB/s
+        clockOffset.withLock { $0 += HTTPTransferPacer.decreaseCooldownNs }
+        pacer.noteCongestion() // 512 KiB/s floor
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+
+        // 8 concurrent streams x 2 chunks x 64 KiB = 1024 KiB total.
+        // At 512 KiB/s, aggregate throughput must stay tightly bounded near 512 KiB/s (~2.0s), never 4x.
+        let streams = 8
+        let chunksPerStream = 2
+        let chunkBytes = 64 * 1024
+        let totalBytes = streams * chunksPerStream * chunkBytes
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<streams {
+                group.addTask {
+                    for _ in 0..<chunksPerStream {
+                        try await pacer.pace(bytes: chunkBytes)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        let elapsedSec = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000.0
+        let aggregateKiBs = (Double(totalBytes) / 1024.0) / max(elapsedSec, 0.0001)
+        print(String(format: "[HTTPTransferPacer 8-Stream Floor] 1024 KiB across 8 concurrent streams: %.1f KiB/s (%.3fs, cap=512 KiB/s)", aggregateKiBs, elapsedSec))
+        XCTAssertGreaterThan(elapsedSec, 1.6, "8 concurrent streams at 512 KiB/s must wait ~2.0s for 1 MiB")
+        XCTAssertLessThan(aggregateKiBs, 650.0, "8 concurrent streams must stay bounded near 512 KiB/s cap")
+    }
+
+    func testHTTPTransferPacerBenchmarkUncongestedAndCongestedYield() async throws {
+        let pacer = HTTPTransferPacer()
+        let directory = uploads!
+        let downloadURL = root.appendingPathComponent("bench-download.bin")
+        let benchServer = HostHTTPServer(
+            webRoot: root.appendingPathComponent("Web"),
+            port: 0,
+            handler: { _ in try .json(["ok": true]) },
+            createUpload: { name, _ in
+                try await HTTPFileIO.run {
+                    let url = directory.appendingPathComponent(name)
+                    FileManager.default.createFile(atPath: url.path, contents: nil)
+                    return (url, try FileHandle(forWritingTo: url))
+                }
+            },
+            downloadLookup: { token in
+                token == "bench" ? (downloadURL, "bench.bin") : nil
+            },
+            pacer: pacer
+        )
+        let benchTask = Task { try await benchServer.run() }
+        defer {
+            Task { await benchServer.stop() }
+            benchTask.cancel()
+        }
+        try await benchServer.waitUntilListening()
+        let boundPort = await benchServer.listeningPort
+        let benchPort = try XCTUnwrap(boundPort)
+        let benchOrigin = "http://127.0.0.1:\(benchPort)"
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 8
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        // Phase 1: Uncongested baseline (32 MB download + 32 MB upload).
+        let baselineSize = 32 * 1024 * 1024
+        let baselineData = payload(baselineSize)
+        let baselineDigest = digest(baselineData)
+        let uploadSource = root.appendingPathComponent("bench-upload-32m.bin")
+        try baselineData.write(to: downloadURL)
+        try baselineData.write(to: uploadSource)
+
+        let dlStart = DispatchTime.now().uptimeNanoseconds
+        let (dlFile, dlResp) = try await session.download(from: URL(string: "\(benchOrigin)/api/files/download?token=bench")!)
+        let dlSec = Double(DispatchTime.now().uptimeNanoseconds - dlStart) / 1_000_000_000.0
+        XCTAssertEqual((dlResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(digest(try Data(contentsOf: dlFile)), baselineDigest)
+
+        var upReq = URLRequest(url: URL(string: "\(benchOrigin)/api/files/upload")!)
+        upReq.httpMethod = "POST"
+        upReq.setValue(benchOrigin, forHTTPHeaderField: "Origin")
+        upReq.setValue("bench-up-32m.bin", forHTTPHeaderField: "X-Filename")
+        let ulStart = DispatchTime.now().uptimeNanoseconds
+        let (ulRespData, ulResp) = try await session.upload(for: upReq, fromFile: uploadSource)
+        let ulSec = Double(DispatchTime.now().uptimeNanoseconds - ulStart) / 1_000_000_000.0
+        XCTAssertEqual((ulResp as? HTTPURLResponse)?.statusCode, 200)
+        let ulJson = try XCTUnwrap(JSONSerialization.jsonObject(with: ulRespData) as? [String: Any])
+        XCTAssertEqual(ulJson["size"] as? Int, baselineSize)
+        XCTAssertEqual(digest(try Data(contentsOf: directory.appendingPathComponent("bench-up-32m.bin"))), baselineDigest)
+
+        let dlMBs = (Double(baselineSize) / (1024 * 1024)) / max(dlSec, 0.0001)
+        let ulMBs = (Double(baselineSize) / (1024 * 1024)) / max(ulSec, 0.0001)
+        print(String(format: "[HTTPTransferPacer Bench] Uncongested 32MB: download=%.1f MB/s (%.3fs), upload=%.1f MB/s (%.3fs)", dlMBs, dlSec, ulMBs, ulSec))
+        XCTAssertGreaterThan(dlMBs, 30.0, "uncongested download should run at full loopback speed")
+        XCTAssertGreaterThan(ulMBs, 30.0, "uncongested upload should run at full loopback speed")
+
+        // Phase 2: Congested yield (active session + congestion -> 2 MB/s cap across concurrent upload + download).
+        let yieldSize = 2 * 1024 * 1024
+        let yieldData = payload(yieldSize)
+        let yieldDigest = digest(yieldData)
+        let yieldUploadSource = root.appendingPathComponent("bench-upload-2m.bin")
+        try yieldData.write(to: downloadURL)
+        try yieldData.write(to: yieldUploadSource)
+
+        pacer.sessionStarted()
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.initialYieldCapBytesPerSec)
+
+        let yieldStart = DispatchTime.now().uptimeNanoseconds
+        async let yieldDownload: (URL, URLResponse) = session.download(from: URL(string: "\(benchOrigin)/api/files/download?token=bench")!)
+        var yieldUpReq = URLRequest(url: URL(string: "\(benchOrigin)/api/files/upload")!)
+        yieldUpReq.httpMethod = "POST"
+        yieldUpReq.setValue(benchOrigin, forHTTPHeaderField: "Origin")
+        yieldUpReq.setValue("bench-up-2m.bin", forHTTPHeaderField: "X-Filename")
+        async let yieldUpload: (Data, URLResponse) = session.upload(for: yieldUpReq, fromFile: yieldUploadSource)
+
+        let (yDlFile, yDlResp) = try await yieldDownload
+        let (yUlData, yUlResp) = try await yieldUpload
+        let yieldSec = Double(DispatchTime.now().uptimeNanoseconds - yieldStart) / 1_000_000_000.0
+
+        XCTAssertEqual((yDlResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual((yUlResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(digest(try Data(contentsOf: yDlFile)), yieldDigest)
+        let yUlJson = try XCTUnwrap(JSONSerialization.jsonObject(with: yUlData) as? [String: Any])
+        XCTAssertEqual(yUlJson["size"] as? Int, yieldSize)
+        XCTAssertEqual(digest(try Data(contentsOf: directory.appendingPathComponent("bench-up-2m.bin"))), yieldDigest)
+
+        let aggregateMB = Double(yieldSize * 2) / (1024 * 1024)
+        let aggregateMBs = aggregateMB / max(yieldSec, 0.0001)
+        print(String(format: "[HTTPTransferPacer Bench] Congested 2MB+2MB concurrent: aggregate=%.2f MB/s (%.3fs, cap=2.00 MB/s)", aggregateMBs, yieldSec))
+        XCTAssertGreaterThan(yieldSec, 1.2, "congested 4 MB aggregate at 2 MB/s cap must be paced")
+        XCTAssertLessThan(aggregateMBs, 3.5, "congested aggregate rate must stay bounded near 2 MB/s cap")
+
+        // Phase 3: Session ends -> immediate reset to unlimited full speed.
+        pacer.sessionEnded()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+
+        let recoverySize = 16 * 1024 * 1024
+        let recoveryData = payload(recoverySize)
+        try recoveryData.write(to: downloadURL)
+        let recStart = DispatchTime.now().uptimeNanoseconds
+        let (recFile, recResp) = try await session.download(from: URL(string: "\(benchOrigin)/api/files/download?token=bench")!)
+        let recSec = Double(DispatchTime.now().uptimeNanoseconds - recStart) / 1_000_000_000.0
+        XCTAssertEqual((recResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertEqual(digest(try Data(contentsOf: recFile)), digest(recoveryData))
+        let recMBs = (Double(recoverySize) / (1024 * 1024)) / max(recSec, 0.0001)
+        print(String(format: "[HTTPTransferPacer Bench] Post-sessionEnded recovery 16MB: download=%.1f MB/s (%.3fs)", recMBs, recSec))
+        XCTAssertGreaterThan(recMBs, 30.0, "ending session must immediately restore full transfer speed")
+
+        await benchServer.stop()
+        benchTask.cancel()
+        _ = await benchTask.result
+    }
+
+    func testHTTPTransferPacerConcurrentMultiConnectionStress() async throws {
+        let pacer = HTTPTransferPacer()
+        let directory = uploads!
+        let downloadURL = root.appendingPathComponent("stress-download.bin")
+        let stressServer = HostHTTPServer(
+            webRoot: root.appendingPathComponent("Web"),
+            port: 0,
+            handler: { _ in try .json(["ok": true]) },
+            createUpload: { name, _ in
+                try await HTTPFileIO.run {
+                    let url = directory.appendingPathComponent(name)
+                    FileManager.default.createFile(atPath: url.path, contents: nil)
+                    return (url, try FileHandle(forWritingTo: url))
+                }
+            },
+            downloadLookup: { token in
+                token == "stress" ? (downloadURL, "stress.bin") : nil
+            },
+            pacer: pacer
+        )
+        let stressTask = Task { try await stressServer.run() }
+        defer {
+            Task { await stressServer.stop() }
+            stressTask.cancel()
+        }
+        try await stressServer.waitUntilListening()
+        let boundPort = await stressServer.listeningPort
+        let stressPort = try XCTUnwrap(boundPort)
+        let stressOrigin = "http://127.0.0.1:\(stressPort)"
+
+        let chunkSize = 1024 * 1024 // 1 MB per stream (6 MB total across 6 concurrent streams)
+        let sharedPayload = payload(chunkSize)
+        let expectedDigest = digest(sharedPayload)
+        try sharedPayload.write(to: downloadURL)
+        let uploadSource = root.appendingPathComponent("stress-upload-1m.bin")
+        try sharedPayload.write(to: uploadSource)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 12
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        // Toggle session & congestion lifecycle concurrently while 6 transfers run.
+        let toggleTask = Task {
+            pacer.sessionStarted()
+            pacer.noteCongestion()
+            try? await Task.sleep(for: .milliseconds(550))
+            pacer.noteCongestion() // halves to 1 MB/s
+            try? await Task.sleep(for: .milliseconds(450))
+            pacer.sessionEnded()   // releases to unlimited
+        }
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        try await withThrowingTaskGroup(of: Int.self) { group in
+            for i in 0..<6 {
+                let isUpload = (i % 2 == 0)
+                group.addTask {
+                    if isUpload {
+                        let name = "stress-up-\(i).bin"
+                        var req = URLRequest(url: URL(string: "\(stressOrigin)/api/files/upload")!)
+                        req.httpMethod = "POST"
+                        req.setValue(stressOrigin, forHTTPHeaderField: "Origin")
+                        req.setValue(name, forHTTPHeaderField: "X-Filename")
+                        let (data, resp) = try await session.upload(for: req, fromFile: uploadSource)
+                        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+                        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                        XCTAssertEqual(json["size"] as? Int, chunkSize)
+                        XCTAssertEqual(digest(try Data(contentsOf: directory.appendingPathComponent(name))), expectedDigest)
+                        return chunkSize
+                    } else {
+                        let (file, resp) = try await session.download(from: URL(string: "\(stressOrigin)/api/files/download?token=stress")!)
+                        XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+                        let downloaded = try Data(contentsOf: file)
+                        XCTAssertEqual(downloaded.count, chunkSize)
+                        XCTAssertEqual(digest(downloaded), expectedDigest)
+                        return downloaded.count
+                    }
+                }
+            }
+            var totalBytes = 0
+            for try await bytes in group {
+                totalBytes += bytes
+            }
+            XCTAssertEqual(totalBytes, chunkSize * 6)
+        }
+        await toggleTask.value
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000.0
+        let avgMBs = (Double(chunkSize * 6) / (1024 * 1024)) / max(elapsed, 0.0001)
+        print(String(format: "[HTTPTransferPacer Stress] 6 concurrent streams (3 up + 3 down, 6MB total) with live congestion toggling: %.2f MB/s (%.3fs)", avgMBs, elapsed))
+        XCTAssertEqual(pacer.currentCapBytesPerSec, 0)
+
+        await stressServer.stop()
+        stressTask.cancel()
+        _ = await stressTask.result
+    }
+
+    func testStopUnblocksCongestedPacedTransfer() async throws {
+        let clockOffset = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+        let pacer = HTTPTransferPacer(nowNs: {
+            DispatchTime.now().uptimeNanoseconds &+ clockOffset.withLock { $0 }
+        })
+        pacer.sessionStarted()
+        pacer.noteCongestion()
+        clockOffset.withLock { $0 += HTTPTransferPacer.decreaseCooldownNs }
+        pacer.noteCongestion()
+        clockOffset.withLock { $0 += HTTPTransferPacer.decreaseCooldownNs }
+        pacer.noteCongestion()
+        XCTAssertEqual(pacer.currentCapBytesPerSec, HTTPTransferPacer.minYieldCapBytesPerSec)
+
+        // Pre-seed ~6s of pacer debt so the very first paced chunk enters a multi-second wait.
+        let seededDelay = pacer.reserveDelayNs(bytes: 3 * 1024 * 1024)
+        XCTAssertGreaterThan(seededDelay, 4_000_000_000)
+
+        let downloadURL = root.appendingPathComponent("stop-paced.bin")
+        try payload(256 * 1024).write(to: downloadURL)
+        let stopServer = HostHTTPServer(
+            webRoot: root.appendingPathComponent("Web"),
+            port: 0,
+            handler: { _ in try .json(["ok": true]) },
+            createUpload: { _, _ in throw CocoaError(.fileNoSuchFile) },
+            downloadLookup: { token in token == "stoptest" ? (downloadURL, "stop-paced.bin") : nil },
+            pacer: pacer
+        )
+        let stopTask = Task { try await stopServer.run() }
+        defer {
+            stopTask.cancel()
+        }
+        try await stopServer.waitUntilListening()
+        let boundPort = await stopServer.listeningPort
+        let stopPort = try XCTUnwrap(boundPort)
+
+        let client = try TCPClient(port: stopPort)
+        defer { client.close() }
+        try client.write("GET /api/files/download?token=stoptest HTTP/1.1\r\nHost: 127.0.0.1:\(stopPort)\r\n\r\n")
+        XCTAssertTrue(client.readable(milliseconds: 1000))
+        XCTAssertEqual(try client.response(head: true).status, 200)
+        // Give the server task a moment to enter pacer.pace(bytes:).
+        try await Task.sleep(for: .milliseconds(30))
+
+        let stopStart = DispatchTime.now().uptimeNanoseconds
+        await stopServer.stop()
+        let stopSec = Double(DispatchTime.now().uptimeNanoseconds - stopStart) / 1_000_000_000.0
+        XCTAssertLessThan(stopSec, 0.5, "stop() must cancel sleeping pacer tasks immediately instead of waiting ~6s")
+
+        stopTask.cancel()
+        _ = await stopTask.result
     }
 }

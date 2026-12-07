@@ -265,6 +265,121 @@ void lingerClose(SOCKET s) {
 }
 } // namespace
 
+TransferPacer& globalTransferPacer() {
+    static TransferPacer pacer;
+    return pacer;
+}
+
+uint64_t TransferPacer::monotonicNowNs() {
+    static const uint64_t freq = [] {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return f.QuadPart > 0 ? static_cast<uint64_t>(f.QuadPart) : 1ull;
+    }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    const uint64_t ticks = static_cast<uint64_t>(now.QuadPart);
+    const uint64_t sec = ticks / freq;
+    const uint64_t rem = ticks % freq;
+    return sec * 1'000'000'000ull + (rem * 1'000'000'000ull) / freq;
+}
+
+void TransferPacer::sessionStarted() {
+    std::lock_guard lock(mutex_);
+    ++activeSessions_;
+}
+
+void TransferPacer::sessionEnded() {
+    std::lock_guard lock(mutex_);
+    if (activeSessions_ > 0) --activeSessions_;
+    if (activeSessions_ == 0) {
+        capBytesPerSec_.store(0, std::memory_order_release);
+        nextAllowedNs_ = 0;
+    }
+}
+
+void TransferPacer::noteCongestion() {
+    const uint64_t now = monotonicNowNs();
+    std::lock_guard lock(mutex_);
+    if (activeSessions_ <= 0) return;
+    lastCongestionNs_ = now;
+    uint64_t cap = capBytesPerSec_.load(std::memory_order_relaxed);
+    if (cap == 0) {
+        capBytesPerSec_.store(initialYieldCapBytesPerSec, std::memory_order_release);
+        lastAdjustNs_ = now;
+    } else if (now >= lastAdjustNs_ && (now - lastAdjustNs_) >= decreaseCooldownNs) {
+        cap = std::max(minYieldCapBytesPerSec, cap / 2);
+        capBytesPerSec_.store(cap, std::memory_order_release);
+        lastAdjustNs_ = now;
+    }
+}
+
+uint64_t TransferPacer::reserveDeadlineNs(size_t bytes) {
+    if (bytes == 0 || capBytesPerSec_.load(std::memory_order_acquire) == 0) {
+        return 0;
+    }
+    const uint64_t now = monotonicNowNs();
+    std::lock_guard lock(mutex_);
+    uint64_t cap = capBytesPerSec_.load(std::memory_order_relaxed);
+    if (cap == 0) return 0;
+    const uint64_t recoveryStart = lastCongestionNs_ + recoveryDelayNs;
+    if (now >= recoveryStart) {
+        const uint64_t base = std::max(lastAdjustNs_, recoveryStart - recoveryStepIntervalNs);
+        if (now >= base) {
+            const uint64_t steps = (now - base) / recoveryStepIntervalNs;
+            if (steps > 0) {
+                for (uint64_t i = 0; i < steps; ++i) {
+                    cap += cap / 2ull;
+                    if (cap >= maxYieldCapBytesPerSec) {
+                        capBytesPerSec_.store(0, std::memory_order_release);
+                        nextAllowedNs_ = 0;
+                        return 0;
+                    }
+                }
+                capBytesPerSec_.store(cap, std::memory_order_release);
+                lastAdjustNs_ = base + steps * recoveryStepIntervalNs;
+            }
+        }
+    }
+    const uint64_t slotNs = (bytes > (UINT64_MAX / 1'000'000'000ull))
+        ? maxSingleWaitNs
+        : (static_cast<uint64_t>(bytes) * 1'000'000'000ull) / cap;
+    const uint64_t floorNs = now > maxBurstNs ? (now - maxBurstNs) : 0;
+    const uint64_t base = std::max(floorNs, nextAllowedNs_);
+    const uint64_t next = base + slotNs;
+    nextAllowedNs_ = next;
+    return next > now ? next : 0ull;
+}
+
+uint64_t TransferPacer::reserveDelayNs(size_t bytes) {
+    const uint64_t target = reserveDeadlineNs(bytes);
+    if (target == 0) return 0;
+    const uint64_t now = monotonicNowNs();
+    return target > now ? (target - now) : 0ull;
+}
+
+void TransferPacer::pace(size_t bytes, const std::atomic<bool>* abort) {
+    const uint64_t target = reserveDeadlineNs(bytes);
+    if (target == 0) {
+        return;
+    }
+    const uint64_t sliceNs = abort ? 50'000'000ull : maxSingleWaitNs;
+    for (;;) {
+        if (abort && abort->load(std::memory_order_relaxed)) {
+            return;
+        }
+        const uint64_t now = monotonicNowNs();
+        if (now >= target || capBytesPerSec_.load(std::memory_order_acquire) == 0) {
+            return;
+        }
+        const uint64_t waitNs = std::min(sliceNs, target - now);
+        if (waitNs < 1'000'000ull) {
+            return;
+        }
+        Sleep(static_cast<DWORD>(waitNs / 1'000'000ull));
+    }
+}
+
 bool Request::has_header(View k) const { return headers.contains(lower(k)); }
 std::string Request::get_header_value(View k) const {
     auto it = headers.find(lower(k));
@@ -288,12 +403,20 @@ bool Response::file(const std::filesystem::path& path, std::string type) {
     if (!GetFileSizeEx(raw, &sz) || sz.QuadPart < 0) return false;
     fileSize = static_cast<uint64_t>(sz.QuadPart);
     set_header("Content-Type", std::move(type));
-    provider = [handle, size=fileSize](const Sink& sink) {
+    const std::atomic<bool>* abort = stopFlag;
+    provider = [handle, size=fileSize, abort](const Sink& sink) {
         char buf[65536];
+        const bool paceTransfer = size >= (256ull * 1024);
         for (auto left = size; left;) {
+            if (abort && abort->load(std::memory_order_relaxed)) return false;
             DWORD want = static_cast<DWORD>(std::min<uint64_t>(sizeof(buf), left));
             DWORD got = 0;
-            if (!ReadFile(handle.get(), buf, want, &got, nullptr) || got == 0 || !sink(buf, got)) return false;
+            if (!ReadFile(handle.get(), buf, want, &got, nullptr) || got == 0) return false;
+            if (paceTransfer) {
+                globalTransferPacer().pace(got, abort);
+                if (abort && abort->load(std::memory_order_relaxed)) return false;
+            }
+            if (!sink(buf, got)) return false;
             left -= got;
         }
         return true;
@@ -330,6 +453,7 @@ void Server::serve(SOCKET s, std::string peer, int port) {
         req.remote_addr = peer;
         req.remote_port = port;
         Response res;
+        res.stopFlag = &stopping_;
         int status = headers(input, req);
         if (!status) break;
         bool chunked = req.has_header("transfer-encoding");
@@ -399,6 +523,7 @@ int Server::bind(const char* address, int port) {
         !::bind(s, ai->ai_addr, int(ai->ai_addrlen)) && !listen(s, SOMAXCONN) &&
         !getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len)) {
         listener = s;
+        stopping_.store(false, std::memory_order_release);
         result = ntohs(bound.ss_family == AF_INET ? reinterpret_cast<sockaddr_in*>(&bound)->sin_port
                                                   : reinterpret_cast<sockaddr_in6*>(&bound)->sin6_port);
     } else if (s != INVALID_SOCKET) closesocket(s);
@@ -454,6 +579,7 @@ void Server::listen_after_bind() {
 }
 void Server::stop() {
     std::lock_guard lock(mutex);
+    stopping_.store(true, std::memory_order_release);
     if (listener != INVALID_SOCKET) { closesocket(listener); listener = INVALID_SOCKET; }
     for (auto s : workers) {
         shutdown(s, SD_BOTH);

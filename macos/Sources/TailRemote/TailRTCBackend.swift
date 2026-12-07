@@ -3,6 +3,7 @@ import CoreMedia
 import CoreVideo
 import CTailRTC
 import Foundation
+import os
 import OSLog
 import ScreenCaptureKit
 import VideoToolbox
@@ -340,6 +341,7 @@ private final class TailRTCSession: MediaTransportSession {
     private let inboundDCLock = NSLock()
     private let keyFrameLock = NSLock()
     private let bitrateLock = NSLock()
+    private let pacerActive = OSAllocatedUnfairLock(initialState: false)
     private var isClosed = false
     private var opusEncoder: AudioToolboxOpusEncoder?
     private var audioRtpTimestamp: UInt32 = 0
@@ -454,9 +456,12 @@ private final class TailRTCSession: MediaTransportSession {
             throw MediaError("Failed to initialize TailRTC engine.")
         }
         self.rtc = created
+        pacerActive.withLock { $0 = true }
+        HTTPTransferPacer.shared.sessionStarted()
     }
 
     deinit {
+        endPacerSessionIfNeeded()
         callbackBox?.detach()
         if let rtc {
             tailrtc_destroy(rtc)
@@ -464,6 +469,17 @@ private final class TailRTCSession: MediaTransportSession {
         vtEncoder?.invalidateAndRelease()
         if let ptr = callbackBoxPtr {
             ptr.release()
+        }
+    }
+
+    private func endPacerSessionIfNeeded() {
+        let shouldEnd = pacerActive.withLock { active -> Bool in
+            guard active else { return false }
+            active = false
+            return true
+        }
+        if shouldEnd {
+            HTTPTransferPacer.shared.sessionEnded()
         }
     }
 
@@ -873,6 +889,7 @@ private final class TailRTCSession: MediaTransportSession {
     func close() {
         guard !closed else { return }
         closed = true
+        endPacerSessionIfNeeded()
         connected = false
         pendingConnectedCallback = false
         disableAudioPipeline()
@@ -972,11 +989,16 @@ private final class TailRTCSession: MediaTransportSession {
 
     private func enqueueTargetBitrate(_ bps: Int) {
         guard bps > 0 else { return }
-        bitrateLock.withLock {
-            guard fixedBenchmarkBitrateBps == nil else { return }
+        let dropped = bitrateLock.withLock { () -> Bool in
+            guard fixedBenchmarkBitrateBps == nil else { return false }
+            let effectivePrev = min(targetBitrateBps, maxBitrateCapBps)
             let clamped = min(max(bps, 300_000), maxBitrateCapBps)
             targetBitrateBps = clamped
             pendingBitrateBps = clamped
+            return effectivePrev > 0 && clamped * 100 <= effectivePrev * 95
+        }
+        if dropped {
+            HTTPTransferPacer.shared.noteCongestion()
         }
     }
 

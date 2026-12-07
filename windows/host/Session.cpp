@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "HttpServer.h"
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -21,6 +22,7 @@ Rtc::~Rtc() = default;
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds),
       fps_(fps), maxBitrate_(maxBitrate), maxBitrateAtomic_(maxBitrate),
+      lastTargetBitrate_(std::min(4000000, std::max(300000, maxBitrate))),
       displayId_(display_.id) {
     double width = display_.bounds.right - display_.bounds.left;
     double height = display_.bounds.bottom - display_.bounds.top;
@@ -46,9 +48,11 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     if (!transport_) {
         throw std::runtime_error("TailRTC initialization failed");
     }
+    http::globalTransferPacer().sessionStarted();
 }
 
 Session::~Session() {
+    http::globalTransferPacer().sessionEnded();
     loopback_.stop();
     std::unique_ptr<VideoPipeline> videoToStop;
     {
@@ -84,6 +88,11 @@ void Session::onTargetBitrateCb(void* ud, uint32_t bps) {
     auto* self = static_cast<Session*>(ud);
     const int cap = std::max(300000, self->maxBitrateAtomic_.load(std::memory_order_relaxed));
     const int clamped = std::clamp(static_cast<int>(bps), 300000, cap);
+    const int prev = self->lastTargetBitrate_.exchange(clamped, std::memory_order_relaxed);
+    const int effectivePrev = std::min(prev, cap);
+    if (effectivePrev > 0 && static_cast<int64_t>(clamped) * 100 <= static_cast<int64_t>(effectivePrev) * 95) {
+        http::globalTransferPacer().noteCongestion();
+    }
     std::lock_guard lock(self->videoMutex_);
     if (self->video_) {
         self->video_->setTargetBitrate(clamped);
@@ -238,9 +247,13 @@ void Session::configureStream(int fps, int cap) {
     fps_ = fps;
     maxBitrate_ = cap;
     maxBitrateAtomic_.store(cap, std::memory_order_relaxed);
+    const int clampedCap = std::max(300000, cap);
+    int prevTarget = lastTargetBitrate_.load(std::memory_order_relaxed);
+    while (prevTarget > clampedCap &&
+           !lastTargetBitrate_.compare_exchange_weak(prevTarget, clampedCap, std::memory_order_relaxed)) {}
     rateConfigured_ = true;
     if (transport_) {
-        tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(std::max(300000, cap)));
+        tailrtc_set_bitrate_limits(transport_, 300000u, static_cast<uint32_t>(clampedCap));
     }
     {
         std::lock_guard lock(videoMutex_);

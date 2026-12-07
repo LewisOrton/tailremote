@@ -81,6 +81,7 @@ private:
     std::atomic_bool dcOpen_{false};
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<int> maxBitrateAtomic_{25000000};
+    std::atomic<int> lastTargetBitrate_{4000000};
     mutable std::mutex negotiation_;
     std::mutex videoMutex_;
     mutable std::mutex displayIdMutex_;

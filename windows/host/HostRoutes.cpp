@@ -744,6 +744,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         uint64_t bytes = 0;
         bool writeOk = true;
         bool ok = reader([&](const char* data, size_t len) {
+            http::globalTransferPacer().pace(len, res.stopFlag);
+            if (res.stopFlag && res.stopFlag->load(std::memory_order_relaxed)) {
+                writeOk = false;
+                return false;
+            }
             size_t offset = 0;
             while (offset < len) {
                 DWORD chunk = static_cast<DWORD>(std::min<size_t>(len - offset, 1u << 20));
