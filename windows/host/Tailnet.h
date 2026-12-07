@@ -18,6 +18,7 @@ struct TailnetPeer {
 };
 struct Tailnet {
     std::string authority, ip, error;
+    std::vector<std::string> selfIps;
     std::vector<std::string> certDomains;
     std::vector<TailnetPeer> peers;
 };

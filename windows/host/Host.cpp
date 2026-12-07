@@ -5,6 +5,7 @@
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include <iphlpapi.h>
+#include <winsvc.h>
 #include <algorithm>
 #include <cctype>
 #include <limits>
@@ -105,6 +106,24 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
         }
     }
     if (peerPid == 0) return false;
+
+    // Query SCM first: non-elevated processes can read the running Tailscale service PID,
+    // whereas OpenProcessToken on NT AUTHORITY\SYSTEM's tailscaled.exe fails with ACCESS_DENIED.
+    if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+        bool matchedService = false;
+        if (SC_HANDLE svc = OpenServiceW(scm, L"Tailscale", SERVICE_QUERY_STATUS)) {
+            SERVICE_STATUS_PROCESS ssp{};
+            DWORD needed = 0;
+            if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
+                                     sizeof(ssp), &needed)) {
+                matchedService = (ssp.dwCurrentState == SERVICE_RUNNING &&
+                                  ssp.dwProcessId != 0 && ssp.dwProcessId == peerPid);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+        if (matchedService) return true;
+    }
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peerPid);
     if (!proc) return false;
@@ -222,8 +241,14 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 std::lock_guard lock(mutex);
                 if (host == net.authority && !host.empty()) {
                     auto ip = peerIP(r);
-                    for (const auto& p : net.peers)
-                        if (std::find(p.ips.begin(), p.ips.end(), ip) != p.ips.end()) {allowed = true; break;}
+                    if (!ip.empty()) {
+                        if (std::find(net.selfIps.begin(), net.selfIps.end(), ip) != net.selfIps.end()) {
+                            allowed = true;
+                        } else {
+                            for (const auto& p : net.peers)
+                                if (std::find(p.ips.begin(), p.ips.end(), ip) != p.ips.end()) {allowed = true; break;}
+                        }
+                    }
                 }
             }
         }

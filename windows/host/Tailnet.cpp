@@ -86,9 +86,10 @@ Tailnet readTailnet() {
     if (dns.empty()) throw std::runtime_error("Tailscale DNS unavailable");
     result.authority = dns + ":7443";
     self["TailscaleIPs"].forEachArray([&](JsonVal item) {
-        if (!result.ip.empty()) return;
         auto ip = item.str();
-        if (!ip.empty() && ip.find(':') == std::string::npos) result.ip = std::move(ip);
+        if (ip.empty()) return;
+        result.selfIps.push_back(ip);
+        if (result.ip.empty() && ip.find(':') == std::string::npos) result.ip = std::move(ip);
     });
     if (result.ip.empty()) throw std::runtime_error("Tailscale IPv4 unavailable");
     state["CertDomains"].forEachArray([&](JsonVal item) {
