@@ -352,11 +352,13 @@ private final class TailRTCSession: MediaTransportSession {
     private var vtWidth: Int32 = 0
     private var vtHeight: Int32 = 0
     private var targetFps: Int = 30
+    private var lastEncodeTimestampNs: Int64 = 0
+    private var smoothedEncodeFps: Double = 30.0
+    private var appliedExpectedFps: Int = 30
     private var targetBitrateBps: Int = 4_000_000
     private var maxBitrateCapBps: Int = 25_000_000
     private var fixedBenchmarkBitrateBps: Int?
     private var pendingBitrateBps: Int?
-    private var pendingFps: Int?
     private var isHEVC: Bool = false
     private var profileLevel: CFString = kVTProfileLevel_H264_High_5_0
     private var encoderDisplayName: String = "VideoToolbox Low Latency"
@@ -703,7 +705,6 @@ private final class TailRTCSession: MediaTransportSession {
             self.fixedBenchmarkBitrateBps = fixedBps
             self.targetBitrateBps = initialBitrateBps
             self.pendingBitrateBps = nil
-            self.pendingFps = nil
         }
         encodeLock.withLock {
             self.isHEVC = negotiatedHEVC
@@ -763,6 +764,7 @@ private final class TailRTCSession: MediaTransportSession {
         let activeRTC: OpaquePointer? = encodeLock.withLock {
             if let fps, fps > 0 {
                 targetFps = fps
+                smoothedEncodeFps = min(smoothedEncodeFps, Double(fps))
             }
             return rtc
         }
@@ -783,9 +785,6 @@ private final class TailRTCSession: MediaTransportSession {
                 if fixedBenchmarkBitrateBps == nil {
                     shouldUpdateLimits = true
                 }
-            }
-            if let fps, fps > 0 {
-                pendingFps = fps
             }
         }
         if shouldUpdateLimits, let activeRTC {
@@ -1098,6 +1097,9 @@ private final class TailRTCSession: MediaTransportSession {
         vtEncoder = OwnedVTEncoder(session: created, callbackBox: encBox, callbackBoxRef: encBoxRef)
         vtWidth = width
         vtHeight = height
+        lastEncodeTimestampNs = 0
+        smoothedEncodeFps = Double(targetFps)
+        appliedExpectedFps = targetFps
         return (created, oldEncoder)
     }
 
@@ -1106,15 +1108,51 @@ private final class TailRTCSession: MediaTransportSession {
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard width > 0, height > 0 else { return }
 
-        let (session, oldEncoder, shouldForceKF, encFps): (VTCompressionSession?, OwnedVTEncoder?, Bool, Int) = encodeLock.withLock {
-            guard !isClosed, rtc != nil else { return (nil, nil, false, 30) }
+        let (session, oldEncoder, shouldForceKF, frameDurationNs, expectedFpsUpdate): (VTCompressionSession?, OwnedVTEncoder?, Bool, Int64, Int?) = encodeLock.withLock {
+            guard !isClosed, rtc != nil else { return (nil, nil, false, 0, nil) }
             let (enc, old) = ensureEncoderLocked(width: width, height: height)
             let kf = keyFrameLock.withLock { () -> Bool in
                 let result = forceKeyFrame || pendingKeyFrame
                 pendingKeyFrame = false
                 return result
             }
-            return (enc, old, kf, targetFps)
+            guard enc != nil else { return (nil, old, kf, 0, nil) }
+
+            let encFps = max(1, targetFps)
+            let minDeltaNs = Int64(1_000_000_000 / encFps)
+            let clampedDeltaNs: Int64
+            if lastEncodeTimestampNs > 0 && timestampNs > lastEncodeTimestampNs {
+                let deltaNs = timestampNs - lastEncodeTimestampNs
+                clampedDeltaNs = min(max(deltaNs, minDeltaNs), max(minDeltaNs, 250_000_000))
+                let instFps = 1_000_000_000.0 / Double(clampedDeltaNs)
+                if deltaNs >= 500_000_000 {
+                    smoothedEncodeFps = min(smoothedEncodeFps, 1_000_000_000.0 / Double(deltaNs))
+                } else if instFps > smoothedEncodeFps {
+                    if !kf {
+                        smoothedEncodeFps = instFps >= smoothedEncodeFps * 1.5
+                            ? instFps
+                            : 0.5 * instFps + 0.5 * smoothedEncodeFps
+                    }
+                } else {
+                    smoothedEncodeFps = 0.15 * instFps + 0.85 * smoothedEncodeFps
+                }
+            } else {
+                clampedDeltaNs = minDeltaNs
+            }
+            if timestampNs > lastEncodeTimestampNs {
+                lastEncodeTimestampNs = timestampNs
+            }
+
+            let desiredExpectedFps = min(encFps, max(min(12, encFps), Int(smoothedEncodeFps.rounded())))
+            let nextExpectedFps: Int?
+            if abs(desiredExpectedFps - appliedExpectedFps) >= 4 ||
+                ((kf || appliedExpectedFps > encFps) && desiredExpectedFps != appliedExpectedFps) {
+                appliedExpectedFps = desiredExpectedFps
+                nextExpectedFps = desiredExpectedFps
+            } else {
+                nextExpectedFps = nil
+            }
+            return (enc, old, kf, clampedDeltaNs, nextExpectedFps)
         }
 
         if let oldEncoder {
@@ -1122,27 +1160,25 @@ private final class TailRTCSession: MediaTransportSession {
         }
         guard let session else { return }
 
-        // Apply any pending BWE bitrate / FPS updates OUTSIDE encodeLock on the encoder submission thread.
-        let (newBps, newFps): (Int?, Int?) = bitrateLock.withLock {
+        // Apply any pending BWE bitrate / dynamic FPS updates OUTSIDE encodeLock on the encoder submission thread.
+        let newBps: Int? = bitrateLock.withLock {
             let b = pendingBitrateBps
             pendingBitrateBps = nil
-            let f = pendingFps
-            pendingFps = nil
-            return (b, f)
+            return b
         }
         if let newBps {
             applyBitrateProperties(session, bps: newBps)
         }
-        if let newFps {
+        if let expectedFpsUpdate {
             _ = VTSessionSetProperty(
                 session,
                 key: kVTCompressionPropertyKey_ExpectedFrameRate,
-                value: NSNumber(value: newFps)
+                value: NSNumber(value: expectedFpsUpdate)
             )
         }
 
         let pts = CMTime(value: timestampNs, timescale: 1_000_000_000)
-        let frameDuration = CMTime(value: 1, timescale: Int32(max(1, encFps)))
+        let frameDuration = CMTime(value: frameDurationNs, timescale: 1_000_000_000)
         let encStatus = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: pixelBuffer,
