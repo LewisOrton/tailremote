@@ -31,18 +31,16 @@
   <svg x="44" y="48" width="28" height="28" viewBox="17 19 222 222">
     <defs>
       <linearGradient id="icB" x2=".85" y2="1"><stop stop-color="#375da2"/><stop offset="1" stop-color="#0e1e45"/></linearGradient>
-      <linearGradient id="icG" x2=".8" y2="1"><stop stop-color="#304e75"/><stop offset=".48" stop-color="#193459"/><stop offset="1" stop-color="#0c2046"/></linearGradient>
-      <linearGradient id="icP" x2=".65" y2="1"><stop stop-color="white"/><stop offset=".58" stop-color="#f0f5fb"/><stop offset="1" stop-color="#cbd9e9"/></linearGradient>
-      <linearGradient id="icA" x2=".6" y2="1"><stop stop-color="white"/><stop offset=".48" stop-color="#f6faff"/><stop offset="1" stop-color="#bed2e6"/></linearGradient>
+      <linearGradient id="icG" x2=".8" y2="1"><stop stop-color="#29466b"/><stop offset=".55" stop-color="#1a3557"/><stop offset="1" stop-color="#112747"/></linearGradient>
       <path id="icR" d="M188.7 95Q188.7 82 175 82H82Q68 82 68 96v59q0 13 14 13h55q1 0 1.4 1.6l2 7q.7 3-3 3H82q-26 0-26-25V96q0-25 25-25h94q26 0 26 26v45q0 8-6 8t-6.3-4Z"/>
-      <path id="icC" d="M145 150q-1.7-7 5-5l52 18q6 2 1 8l-15 4 12 14q6 7-1 12-5 5-10-1l-16-16-9 14q-2 4-5 0Z"/>
+      <path id="icC" d="M145 150q-1.7-7 5-5l52 18q6 2 1 8l-15 4 12 14q6 7-1 12-5 5-10-1l-16-16L167.2 193C164.2 197.7 160.2 198.5 158.7 193.4Z"/>
     </defs>
     <rect x="17" y="19" width="222" height="222" rx="54" fill="url(#icB)"/>
-    <path fill="url(#icG)" d="M66 79h125v79l-44-17q-9-3-7 6l6 24H66Z"/>
-    <use href="#icR" y="6" fill="#91a7c1"/><use href="#icR" fill="url(#icP)"/>
+    <path fill="url(#icG)" d="M66 79H191V171H66Z"/>
+    <use href="#icR" y="6" fill="#91a7c1"/><path fill="#91a7c1" d="M135 177H140.6V182.6Q141.1 185.6 137.4 185.6H135Z"/><use href="#icR" fill="#f4f8ff"/>
     <path d="M90.5 122.5v2.3m71-2.3v2.3" stroke="#c7e6f8" stroke-width="8" stroke-linecap="round"/>
     <path d="M113 131q13 14 26 0" fill="none" stroke="#c7e6f8" stroke-width="5" stroke-linecap="round"/>
-    <use href="#icC" fill="url(#icA)"/>
+    <use href="#icC" fill="#f4f8ff"/>
   </svg>
   <text x="82" y="60" class="sans" font-size="13" font-weight="650" fill="#f4f4f5">TailRemote Host</text>
   <text x="82" y="74" class="sans" font-size="9.5" fill="#86efac">0.45 MB macOS · 0.57 MB Win</text>
