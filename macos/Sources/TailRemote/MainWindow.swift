@@ -734,7 +734,7 @@ final class ModernButton: HubActionControl {
 
     required convenience init?(coder: NSCoder) { fatalError() }
 
-    func setStableWidth(forTitles titles: [String], leadingSymbols: [String] = []) {
+    func setStableWidth(forTitles titles: [String], leadingSymbols: [String] = [], minWidth: CGFloat = 0) {
         let font = titleLabel.font ?? NSFont.systemFont(ofSize: compact ? 12.5 : 13, weight: .semibold)
         let maxTextWidth = titles
             .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
@@ -744,7 +744,7 @@ final class ModernButton: HubActionControl {
             .max() ?? 0
         let hPad: CGFloat = variant == .icon ? 0 : (compact ? 11 : 14)
         let iconPart: CGFloat = maxIconWidth > 0 ? ceil(maxIconWidth) + contentStack.spacing : 0
-        let target = maxTextWidth + iconPart + hPad * 2 + 2
+        let target = max(minWidth, maxTextWidth + iconPart + hPad * 2 + 2)
         if let minWidthConstraint {
             minWidthConstraint.constant = target
         } else {
@@ -1255,13 +1255,12 @@ private final class PeerRow {
                 lastStableWidthLang = lang.resolvedCode
                 connectButton.setStableWidth(
                     forTitles: [lang.t("devices.connect"), lang.t("devices.show")],
-                    leadingSymbols: ["arrow.up.right"]
+                    minWidth: 86
                 )
             }
             connectButton.variant = isViewing ? .secondary : .primary
             connectButton.configure(
-                title: lang.t(isViewing ? "devices.show" : "devices.connect"),
-                trailingSymbol: "arrow.up.right"
+                title: lang.t(isViewing ? "devices.show" : "devices.connect")
             )
             connectButton.isLoading = isConnecting
             connectButton.isEnabled = !isConnecting

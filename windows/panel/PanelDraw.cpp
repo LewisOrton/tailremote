@@ -64,9 +64,8 @@ RECT peerRelayLinkRect(size_t index) {
 
     auto connectLabel = peerActionLabel(peers[index]);
     float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-    float btnGap = pxf(6.0f), arrowW = pxf(10.0f);
     float qrOuterW = pxf(86.0f);
-    float measuredBtnW = labelW + btnGap + arrowW + pxf(24.0f);
+    float measuredBtnW = labelW + pxf(24.0f);
     float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
     float btnX = float(bw) - pxf(15.0f) - btnW;
 
@@ -114,9 +113,8 @@ RECT peerNameRect(size_t index) {
 
     auto connectLabel = peerActionLabel(peer);
     float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-    float btnGap = pxf(6.0f), arrowW = pxf(10.0f);
     float qrOuterW = pxf(86.0f);
-    float measuredBtnW = labelW + btnGap + arrowW + pxf(24.0f);
+    float measuredBtnW = labelW + pxf(24.0f);
     float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
     float btnX = float(bw) - pxf(15.0f) - btnW;
 
@@ -324,9 +322,8 @@ static void drawControl(int id) {
         const bool isCopied = !copiedPeerDns.empty() && copiedPeerDns == peer.dns;
         auto connectLabel = peerActionLabel(peer);
         float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-        float btnGap = pxf(6.0f), arrowW = pxf(10.0f);
         float qrOuterW = pxf(86.0f);
-        float measuredBtnW = labelW + btnGap + arrowW + pxf(24.0f);
+        float measuredBtnW = labelW + pxf(24.0f);
         float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
         float btnH = pxf(28.0f);
         float btnX = float(bw) - pxf(15.0f) - btnW, btnY = (float(bh) - btnH) * 0.5f;
@@ -411,10 +408,8 @@ static void drawControl(int id) {
             float dotsW = measureTextWidth(dots, fmtSemiBold.Get());
             drawText(dots, fmtSemiBold.Get(), btnX + (btnW - dotsW) * 0.5f, btnY, dotsW + pxf(2.0f), btnH, btnFg);
         } else {
-            float contentW = labelW + btnGap + arrowW;
-            float startX = btnX + (btnW - contentW) * 0.5f;
+            float startX = btnX + (btnW - labelW) * 0.5f;
             drawText(connectLabel, fmtSemiBold.Get(), startX, btnY, labelW + pxf(2.0f), btnH, btnFg);
-            drawArrowUpRight(startX + labelW + btnGap + arrowW * 0.5f, btnY + btnH * 0.5f, btnFg);
         }
     } else {
         bool primary = (id == Copy || id == DirCopyBtn);
