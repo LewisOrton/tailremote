@@ -161,8 +161,22 @@ VideoPipeline::VideoPipeline(Display display,
                             break;
                         }
                     }
+                    const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
+                    const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
+                    const auto beforeCapture = std::chrono::steady_clock::now();
+                    const auto frameInterval = std::chrono::microseconds(1000000 / fps);
+                    unsigned waitMs = 100;
+                    if (valid) {
+                        if (kfPending || beforeCapture - lastSent >= std::chrono::milliseconds(250)) {
+                            waitMs = 0;
+                        } else {
+                            const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(next - beforeCapture).count();
+                            const auto capMs = std::clamp<long long>(frameInterval.count() / 1000, 1, 16);
+                            waitMs = static_cast<unsigned>(std::clamp<long long>(remMs > 0 ? remMs : capMs, 1, 16));
+                        }
+                    }
+                    auto res = desktop->captureFrame(waitMs, stats->showCursor.load(std::memory_order_relaxed));
                     const auto now = std::chrono::steady_clock::now();
-                    auto res = desktop->captureFrame(valid ? 0 : 100, stats->showCursor.load(std::memory_order_relaxed));
                     const char* captureMode = desktop->captureMode();
                     if (captureMode != lastCaptureMode) {
                         lastCaptureMode = captureMode;
@@ -187,8 +201,7 @@ VideoPipeline::VideoPipeline(Display display,
                     if (changed) consecutiveErrors = 0;
                     valid |= changed;
 
-                    const int fps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
-                    const bool kfPending = stats->forceKeyFrame.load(std::memory_order_relaxed);
+                    bool encoded = false;
                     // Resend a still frame periodically for keyframe requests and initial connect.
                     if (valid && (changed || kfPending || now - lastSent >= std::chrono::milliseconds(250))) {
                         const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
@@ -228,6 +241,7 @@ VideoPipeline::VideoPipeline(Display display,
                                 stats->seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - encStart).count();
                             });
                             lastSent = now;
+                            encoded = true;
                         } catch (const std::exception& e) {
                             {
                                 std::lock_guard lock(stats->mutex);
@@ -243,8 +257,18 @@ VideoPipeline::VideoPipeline(Display display,
                         }
                     }
 
-                    next = std::max(next + std::chrono::microseconds(1000000 / fps), std::chrono::steady_clock::now());
-                    {
+                    if (encoded) {
+                        next = std::max(next + frameInterval, std::chrono::steady_clock::now());
+                        std::unique_lock lk(switchMutex_);
+                        switchCv_.wait_until(lk, next, [&] {
+                            return stop.stop_requested() || pendingDisplay_.has_value();
+                        });
+                        if (pendingDisplay_) {
+                            switchRequested = true;
+                            break;
+                        }
+                    } else if (std::chrono::steady_clock::now() - beforeCapture < std::chrono::milliseconds(1)) {
+                        next = std::chrono::steady_clock::now() + std::min(frameInterval, std::chrono::microseconds(16000));
                         std::unique_lock lk(switchMutex_);
                         switchCv_.wait_until(lk, next, [&] {
                             return stop.stop_requested() || pendingDisplay_.has_value();

@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "HttpServer.h"
+#include <timeapi.h>
 #include <algorithm>
 #include <cctype>
 #include <stdexcept>
@@ -48,6 +49,9 @@ Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCu
     if (!transport_) {
         throw std::runtime_error("TailRTC initialization failed");
     }
+    if (timeBeginPeriod(1) == TIMERR_NOERROR) {
+        timerPeriodActive_ = true;
+    }
     http::globalTransferPacer().sessionStarted();
 }
 
@@ -65,6 +69,10 @@ Session::~Session() {
         transport_ = nullptr;
     }
     input_.release();
+    if (timerPeriodActive_) {
+        timeEndPeriod(1);
+        timerPeriodActive_ = false;
+    }
 }
 
 void Session::onConnectedCb(void* ud) {

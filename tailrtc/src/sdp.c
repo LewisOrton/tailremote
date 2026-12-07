@@ -773,7 +773,7 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                    "t=0 0\r\n"
                    "a=group:BUNDLE %s\r\n"
                    "a=extmap-allow-mixed\r\n"
-                   "a=msid-semantic: WMS desktop\r\n",
+                   "a=msid-semantic: WMS desktop-video desktop-audio\r\n",
                    (unsigned)sdp_ver,
                    bundle_mids[0] ? bundle_mids : offer->video_mid) != 0) {
         return -1;
@@ -814,7 +814,7 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                            "a=setup:%s\r\n"
                            "a=mid:%s\r\n"
                            "a=%s\r\n"
-                           "a=msid:desktop screen\r\n"
+                           "a=msid:desktop-video screen\r\n"
                            "a=rtcp-mux\r\n"
                            "a=rtcp-rsize\r\n"
                            "a=rtpmap:%u %s\r\n",
@@ -880,9 +880,9 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                                "a=fmtp:%u apt=%u\r\n"
                                "a=ssrc-group:FID %u %u\r\n"
                                "a=ssrc:%u cname:tailrtc\r\n"
-                               "a=ssrc:%u msid:desktop screen\r\n"
+                               "a=ssrc:%u msid:desktop-video screen\r\n"
                                "a=ssrc:%u cname:tailrtc\r\n"
-                               "a=ssrc:%u msid:desktop screen\r\n",
+                               "a=ssrc:%u msid:desktop-video screen\r\n",
                                (unsigned)offer->rtx_pt,
                                (unsigned)offer->rtx_pt,
                                (unsigned)vpt,
@@ -897,7 +897,7 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
             } else {
                 if (append_fmt(out_buf, out_cap, &pos,
                                "a=ssrc:%u cname:tailrtc\r\n"
-                               "a=ssrc:%u msid:desktop screen\r\n",
+                               "a=ssrc:%u msid:desktop-video screen\r\n",
                                (unsigned)params->video_ssrc,
                                (unsigned)params->video_ssrc) != 0) {
                     return -1;
@@ -951,12 +951,12 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                            "a=setup:%s\r\n"
                            "a=mid:%s\r\n"
                            "a=sendonly\r\n"
-                           "a=msid:desktop system-audio\r\n"
+                           "a=msid:desktop-audio system-audio\r\n"
                            "a=rtcp-mux\r\n"
                            "a=rtpmap:%u opus/48000/2\r\n"
                            "a=fmtp:%u %s\r\n"
                            "a=ssrc:%u cname:tailrtc\r\n"
-                           "a=ssrc:%u msid:desktop system-audio\r\n",
+                           "a=ssrc:%u msid:desktop-audio system-audio\r\n",
                            (unsigned)answer_port,
                            (unsigned)offer->audio_pt,
                            primary_addr_type,
