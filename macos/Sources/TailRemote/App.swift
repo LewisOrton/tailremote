@@ -129,8 +129,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let task = Task {
             defer { tailnetSyncTask = nil }
+            let wasConnected = host.access != nil
             do {
-                let access = try await TSAccess.connect()
+                let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
                 await server.setRemoteURL(access.url)
                 host.access = access
                 host.networkError = nil

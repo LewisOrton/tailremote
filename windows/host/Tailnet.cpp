@@ -54,12 +54,12 @@ std::string tailscale(std::wstring args) {
         }
         if (GetTickCount64() > end || output.size() > 4 * 1024 * 1024) {
             TerminateProcess(proc.h, 1);
-            throw std::runtime_error("Tailscale timed out");
+            throw TailnetTransientError("Tailscale timed out");
         }
     }
     WaitForSingleObject(proc.h, 1000);
     DWORD status = 1; GetExitCodeProcess(proc.h, &status);
-    if (status) throw std::runtime_error("Tailscale command failed");
+    if (status) throw TailnetTransientError("Tailscale command failed");
     return output;
 }
 std::string TailnetPeer::activeNetworkPath() const {
@@ -79,7 +79,9 @@ Tailnet readTailnet() {
     Tailnet result;
     auto stateDoc = JsonDoc::parse(tailscale(L"status --json"));
     auto state = stateDoc.root();
-    if (!state.isObject() || state.str("BackendState") != "Running") throw std::runtime_error("Connect to Tailscale");
+    const std::string backendState = state.isObject() ? state.str("BackendState") : std::string{};
+    if (backendState == "Starting") throw TailnetTransientError("Tailscale is reconnecting...");
+    if (backendState != "Running") throw std::runtime_error("Connect to Tailscale");
     auto self = state["Self"];
     std::string dns = self.str("DNSName");
     if (dns.ends_with('.')) dns.pop_back();
@@ -92,6 +94,7 @@ Tailnet readTailnet() {
         if (result.ip.empty() && ip.find(':') == std::string::npos) result.ip = std::move(ip);
     });
     if (result.ip.empty()) throw std::runtime_error("Tailscale IPv4 unavailable");
+    if (!self.boolean("Online", true)) throw TailnetTransientError("Tailscale is reconnecting...");
     state["CertDomains"].forEachArray([&](JsonVal item) {
         auto domain = item.str();
         if (!domain.empty()) result.certDomains.push_back(std::move(domain));

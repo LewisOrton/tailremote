@@ -12,8 +12,53 @@ struct TSAccess: Sendable {
     let addresses: [String]
     let peers: [Node]
 
+    struct AccessError: LocalizedError, Equatable {
+        let errorDescription: String?
+        let isTransient: Bool
+
+        init(_ message: String, isTransient: Bool = false) {
+            self.errorDescription = message
+            self.isTransient = isTransient
+        }
+
+        static let reconnecting = AccessError("Tailscale is reconnecting...", isTransient: true)
+    }
+
+    struct ValidatedStatus: Sendable {
+        let url: URL
+        let host: String
+        let addresses: [String]
+        let certDomains: [String]
+        let peers: [Node]
+    }
+
+    static let reconnectGraceDelay: Duration = .seconds(2)
+
+    static func isTransientError(_ error: Error) -> Bool {
+        (error as? AccessError)?.isTransient == true
+    }
+
     static func connect() async throws -> TSAccess {
         try await Task.detached(priority: .utility) { try configure() }.value
+    }
+
+    /// Connects to Tailscale with a single-retry grace window for transient failures
+    /// (such as brief sleep-wake `Online == false` or CLI timeouts) when already connected.
+    static func connectWithGrace(
+        wasConnected: Bool,
+        graceDelay: Duration = reconnectGraceDelay,
+        connect: () async throws -> TSAccess = { try await TSAccess.connect() },
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> TSAccess {
+        do {
+            return try await connect()
+        } catch {
+            guard wasConnected, isTransientError(error) else {
+                throw error
+            }
+            try await sleep(graceDelay)
+            return try await connect()
+        }
     }
 
     struct Node: Sendable {
@@ -115,6 +160,9 @@ struct TSAccess: Sendable {
 
     private static func status(_ cli: String) throws -> State {
         let state = try State(data: run(cli, ["status", "--json"]))
+        if state.BackendState == "Starting" {
+            throw AccessError.reconnecting
+        }
         guard state.BackendState == "Running" else { throw AccessError("Connect to Tailscale.") }
         return state
     }
@@ -186,17 +234,37 @@ struct TSAccess: Sendable {
         }.value
     }
 
-    private static func configure() throws -> TSAccess {
-        let cli = try executable()
-        let state = try status(cli)
-        guard let node = state.Self, node.Online, let addresses = node.TailscaleIPs,
+    static func validateStatus(data: Data) throws -> ValidatedStatus {
+        let state = try State(data: data)
+        if state.BackendState == "Starting" {
+            throw AccessError.reconnecting
+        }
+        guard state.BackendState == "Running" else {
+            throw AccessError("Connect to Tailscale.")
+        }
+        guard let node = state.Self, let addresses = node.TailscaleIPs,
               !addresses.isEmpty, let url = node.url, let host = url.host else {
             throw AccessError("A Tailscale address and DNS name are required for HTTPS.")
+        }
+        guard node.Online else {
+            throw AccessError.reconnecting
         }
         guard let certDomains = state.CertDomains, !certDomains.isEmpty else {
             throw AccessError("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).")
         }
-        let authority = "\(host):\(remotePort)"
+        return ValidatedStatus(
+            url: url,
+            host: host,
+            addresses: addresses,
+            certDomains: certDomains,
+            peers: Array((state.Peer ?? [:]).values)
+        )
+    }
+
+    private static func configure() throws -> TSAccess {
+        let cli = try executable()
+        let validated = try validateStatus(data: run(cli, ["status", "--json"]))
+        let authority = "\(validated.host):\(remotePort)"
         let config = try JSONObject.decode(run(cli, ["serve", "status", "--json"]))
         let allowFunnel = config["AllowFunnel"] as? [String: Any]
         guard (allowFunnel.flatMap { JSONObject.bool($0, authority) }) != true else {
@@ -215,7 +283,7 @@ struct TSAccess: Sendable {
         } else {
             _ = try run(cli, ["serve", "--bg", "--https=\(remotePort)", localURL.absoluteString])
         }
-        return TSAccess(url: url, addresses: addresses, peers: Array((state.Peer ?? [:]).values))
+        return TSAccess(url: validated.url, addresses: validated.addresses, peers: validated.peers)
     }
 
     private static func run(_ executable: String, _ arguments: [String]) throws -> Data {
@@ -246,15 +314,10 @@ struct TSAccess: Sendable {
         task.waitUntilExit()
         guard task.terminationStatus == 0 else {
             let message = String(decoding: detail + output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw AccessError(message.isEmpty ? "Tailscale exited with code \(task.terminationStatus)." : message)
+            throw AccessError(message.isEmpty ? "Tailscale exited with code \(task.terminationStatus)." : message, isTransient: true)
         }
         return output
     }
-}
-
-private struct AccessError: LocalizedError {
-    let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
 }
 
 private final class LockedData: @unchecked Sendable {

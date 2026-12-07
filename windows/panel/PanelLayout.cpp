@@ -82,7 +82,8 @@ bool isTailscaleUnexpectedError() {
     if (!model.url.empty() || model.networkError.empty() || isTailscaleHttpsRequired())
         return false;
     return model.networkError != L"Install Tailscale for Windows" &&
-           model.networkError != L"Connect to Tailscale";
+           model.networkError != L"Connect to Tailscale" &&
+           model.networkError != L"Tailscale is reconnecting...";
 }
 
 float desiredCardHeight() {

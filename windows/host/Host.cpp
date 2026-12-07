@@ -195,11 +195,42 @@ void serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     Transfer transfer(options ? options->transferDirectory : std::filesystem::path{});
     std::map<std::string, Active> sessions;
     auto refresh = [&] {
+        bool wasConnected = false;
+        {
+            std::lock_guard lock(mutex);
+            wasConnected = !net.authority.empty();
+        }
+        auto attempt = [&]() -> Tailnet {
+            Tailnet current;
+            if (test) {
+                current.ip = "127.0.0.1";
+            } else {
+                current = readTailnet();
+                configureServe(current);
+            }
+            return current;
+        };
         Tailnet current;
         try {
-            if (test) current.ip = "127.0.0.1";
-            else { current = readTailnet(); configureServe(current); }
-        } catch (const std::exception& e) { current.authority.clear(); current.error = e.what(); }
+            current = attempt();
+        } catch (const TailnetTransientError& e) {
+            if (wasConnected) {
+                for (int i = 0; i < 10 && !quitting; ++i) Sleep(200);
+                if (quitting) return;
+                try {
+                    current = attempt();
+                } catch (const std::exception& retryErr) {
+                    current.authority.clear();
+                    current.error = retryErr.what();
+                }
+            } else {
+                current.authority.clear();
+                current.error = e.what();
+            }
+        } catch (const std::exception& e) {
+            current.authority.clear();
+            current.error = e.what();
+        }
         std::lock_guard lock(mutex);
         net = std::move(current);
     };

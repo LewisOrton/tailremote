@@ -93,4 +93,176 @@ final class TSAccessTests: XCTestCase {
         XCTAssertTrue(enPrompt.contains("Version: 1.2.3"))
         XCTAssertTrue(enPrompt.contains("Error: exit code 127"))
     }
+
+    func testValidateStatusOfflineSelfWithValidIPAndDNSThrowsReconnecting() throws {
+        let json = """
+        {
+          "BackendState": "Running",
+          "Self": {
+            "ID": "self-1",
+            "DNSName": "mac.tail12345.ts.net.",
+            "OS": "macOS",
+            "Online": false,
+            "TailscaleIPs": ["100.64.0.1"]
+          },
+          "CertDomains": ["mac.tail12345.ts.net"]
+        }
+        """
+        XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(json.utf8))) { error in
+            guard let accessError = error as? TSAccess.AccessError else {
+                return XCTFail("Expected TSAccess.AccessError, got \(error)")
+            }
+            XCTAssertEqual(accessError, .reconnecting)
+            XCTAssertTrue(accessError.isTransient)
+            XCTAssertEqual(accessError.localizedDescription, "Tailscale is reconnecting...")
+            XCTAssertFalse(accessError.localizedDescription.contains("A Tailscale address and DNS name are required for HTTPS."))
+            XCTAssertTrue(AITroubleshoot.isSimpleTailscalePrerequisite(accessError.localizedDescription))
+        }
+    }
+
+    func testValidateStatusMissingIPOrDNSThrowsHTTPSConfigError() throws {
+        let missingIP = """
+        {
+          "BackendState": "Running",
+          "Self": {
+            "ID": "self-1",
+            "DNSName": "mac.tail12345.ts.net.",
+            "OS": "macOS",
+            "Online": true,
+            "TailscaleIPs": []
+          },
+          "CertDomains": ["mac.tail12345.ts.net"]
+        }
+        """
+        XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(missingIP.utf8))) { error in
+            XCTAssertEqual(error.localizedDescription, "A Tailscale address and DNS name are required for HTTPS.")
+            XCTAssertFalse(TSAccess.isTransientError(error))
+        }
+
+        let missingDNS = """
+        {
+          "BackendState": "Running",
+          "Self": {
+            "ID": "self-1",
+            "DNSName": "",
+            "OS": "macOS",
+            "Online": true,
+            "TailscaleIPs": ["100.64.0.1"]
+          },
+          "CertDomains": ["mac.tail12345.ts.net"]
+        }
+        """
+        XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(missingDNS.utf8))) { error in
+            XCTAssertEqual(error.localizedDescription, "A Tailscale address and DNS name are required for HTTPS.")
+            XCTAssertFalse(TSAccess.isTransientError(error))
+        }
+    }
+
+    func testValidateStatusStartingBackendIsTransientReconnecting() throws {
+        let starting = #"{"BackendState":"Starting"}"#
+        XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(starting.utf8))) { error in
+            XCTAssertEqual(error as? TSAccess.AccessError, .reconnecting)
+            XCTAssertTrue(TSAccess.isTransientError(error))
+        }
+
+        let stopped = #"{"BackendState":"Stopped"}"#
+        XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(stopped.utf8))) { error in
+            XCTAssertEqual(error.localizedDescription, "Connect to Tailscale.")
+            XCTAssertFalse(TSAccess.isTransientError(error))
+        }
+    }
+
+    func testConnectWithGraceRecoversSilentlyOnSingleTransientFailureWhileConnected() async throws {
+        let expected = TSAccess(
+            url: URL(string: "https://mac.tail12345.ts.net:7443")!,
+            addresses: ["100.64.0.1"],
+            peers: []
+        )
+        var attempts = 0
+        var sleeps: [Duration] = []
+
+        let result = try await TSAccess.connectWithGrace(
+            wasConnected: true,
+            graceDelay: .milliseconds(5),
+            connect: {
+                attempts += 1
+                if attempts == 1 {
+                    throw TSAccess.AccessError.reconnecting
+                }
+                return expected
+            },
+            sleep: { duration in
+                sleeps.append(duration)
+            }
+        )
+
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(sleeps, [.milliseconds(5)])
+        XCTAssertEqual(result.url, expected.url)
+        XCTAssertEqual(result.addresses, expected.addresses)
+    }
+
+    func testConnectWithGraceSurfacesErrorOnConsecutiveTransientFailures() async {
+        var attempts = 0
+        var sleeps: [Duration] = []
+
+        do {
+            _ = try await TSAccess.connectWithGrace(
+                wasConnected: true,
+                graceDelay: .milliseconds(5),
+                connect: {
+                    attempts += 1
+                    throw TSAccess.AccessError.reconnecting
+                },
+                sleep: { duration in
+                    sleeps.append(duration)
+                }
+            )
+            XCTFail("Expected consecutive transient failures to throw")
+        } catch {
+            XCTAssertEqual(attempts, 2)
+            XCTAssertEqual(sleeps, [.milliseconds(5)])
+            XCTAssertEqual(error as? TSAccess.AccessError, .reconnecting)
+        }
+    }
+
+    func testConnectWithGraceDoesNotRetryWhenDisconnectedOrNonTransient() async {
+        var disconnectedAttempts = 0
+        var disconnectedSleeps = 0
+        do {
+            _ = try await TSAccess.connectWithGrace(
+                wasConnected: false,
+                graceDelay: .milliseconds(5),
+                connect: {
+                    disconnectedAttempts += 1
+                    throw TSAccess.AccessError.reconnecting
+                },
+                sleep: { _ in disconnectedSleeps += 1 }
+            )
+            XCTFail("Expected error when not previously connected")
+        } catch {
+            XCTAssertEqual(disconnectedAttempts, 1)
+            XCTAssertEqual(disconnectedSleeps, 0)
+            XCTAssertEqual(error as? TSAccess.AccessError, .reconnecting)
+        }
+
+        var nonTransientAttempts = 0
+        var nonTransientSleeps = 0
+        do {
+            _ = try await TSAccess.connectWithGrace(
+                wasConnected: true,
+                graceDelay: .milliseconds(5),
+                connect: {
+                    nonTransientAttempts += 1
+                    throw TSAccess.AccessError("Connect to Tailscale.")
+                },
+                sleep: { _ in nonTransientSleeps += 1 }
+            )
+            XCTFail("Expected non-transient error to throw immediately")
+        } catch {
+            XCTAssertEqual(nonTransientAttempts, 1)
+            XCTAssertEqual(nonTransientSleeps, 0)
+            XCTAssertEqual(error.localizedDescription, "Connect to Tailscale.")
+        }
+    }
 }

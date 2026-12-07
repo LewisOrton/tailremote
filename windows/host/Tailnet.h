@@ -3,9 +3,13 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 namespace tv {
+struct TailnetTransientError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 std::string tailscale(std::wstring args);
 struct TailnetPeer {
     std::string id, name, dns, os, curAddr, relay, url, deviceType;

@@ -78,5 +78,6 @@ enum AITroubleshoot {
         error.contains("login.tailscale.com/admin/dns")
             || error == "Install and connect Tailscale, then open TailRemote again."
             || error == "Connect to Tailscale."
+            || error == TSAccess.AccessError.reconnecting.errorDescription
     }
 }
