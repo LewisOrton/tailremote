@@ -208,10 +208,8 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
       local = await readLocalClipboard();
     }
     if (!local || local.kind === 'empty') return true;
-    if (remoteOwnsClipboard) {
-      if (!leftSinceRemoteOwnership) return true;
-      if (lastLocalSig !== null && local.sig === lastLocalSig) return true;
-    }
+    if (remoteOwnsClipboard && !leftSinceRemoteOwnership) return true;
+    if (lastLocalSig !== null && local.sig === lastLocalSig) return true;
     try {
       if (local.kind === 'files') {
         await uploadFiles(local.files, 'clipboard');
@@ -359,9 +357,14 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
     }
   });
 
+  function noteRemoteClipboardAction() {
+    snapshotLocalForRemoteOwnership(++remoteClipboardVersion);
+  }
+
   return {
     showToast: (text, durationMs) => showTransferToast(text, { autoHideMs: durationMs }),
     syncClipboardBeforePaste,
+    noteRemoteClipboardAction,
     handleRemoteMessage,
   };
 }

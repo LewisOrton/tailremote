@@ -1284,6 +1284,7 @@ function startViewer() {
     mode: () => prefs?.touch || 'trackpad',
     send: (data) => current?.sendInput(data) ?? false,
     onBeforePaste: transfer.syncClipboardBeforePaste,
+    onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
   const panels = installPanels({
     panel,

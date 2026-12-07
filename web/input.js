@@ -75,7 +75,7 @@ export function inputSender(channel, mouseChannel) {
   };
 }
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, mode, onBeforePaste }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, mode, onBeforePaste, onRemoteClipboardAction }) {
   const transmit = send;
   let pendingInput = null;
   let inputGeneration = 0;
@@ -481,6 +481,11 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       );
       return;
     }
+    if (down && !event.repeat && onRemoteClipboardAction &&
+        (event.code === 'KeyC' || event.code === 'KeyX') &&
+        (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      enqueue(() => onRemoteClipboardAction());
+    }
     event.preventDefault();
     if (down) held.add(event.code);
     else held.delete(event.code);
@@ -690,6 +695,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
             transmit({ type: 'key', action: 'up', code, modifiers: mods, repeat: false });
           });
         } else {
+          if (onRemoteClipboardAction && (code === 'KeyC' || code === 'KeyX') && (mods & 10) && !(mods & 5)) {
+            enqueue(() => onRemoteClipboardAction());
+          }
           keyTap(code);
         }
       }
@@ -771,7 +779,12 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
         if (pressed) emit('up', modCode, mods & ~bit);
       };
       if (onBeforePaste && keyCode === 'KeyV' && (bit === 2 || bit === 8)) paste(combo);
-      else enqueue(combo);
+      else if (onRemoteClipboardAction && (keyCode === 'KeyC' || keyCode === 'KeyX') && (bit === 2 || bit === 8)) {
+        enqueue(() => {
+          onRemoteClipboardAction();
+          combo();
+        });
+      } else enqueue(combo);
     },
     toggleModifier,
     hasModifier: (code) => latched.has(code),
