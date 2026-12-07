@@ -600,6 +600,326 @@ static void test_severe_congestion_high_send_low_ack(void)
     CHECK(bwe.had_overuse == 1);
 }
 
+static void test_reordered_twcc_after_ring_wraparound(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+    uint32_t start_bps = bwe.target_bps;
+
+    /* Send seqs 0..4999 so seqs 0..903 are overwritten in the 4096-slot sent_ring */
+    int64_t t = 1000000LL;
+    for (uint16_t seq = 0u; seq < 5000u; seq++) {
+        tailrtc_bwe_on_packet_sent(&bwe, seq, t, 1200u, 0);
+        t += 1000LL;
+    }
+
+    /* Report 100..199 received first (out-of-order ahead of 0..99) */
+    uint8_t deltas[100];
+    memset(deltas, 4u, sizeof(deltas)); /* 1 ms per packet */
+    uint8_t fb_recv[256];
+    memset(fb_recv, 0, sizeof(fb_recv));
+    size_t recv_len = build_twcc_rl_small(fb_recv, 100u, 100u, 100u, 1u, deltas);
+    uint32_t out_bps = 0;
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, fb_recv, recv_len, t + 20000LL, &out_bps) >= 0);
+
+    /* Now report 0..99 lost (run-length chunk: sym=0, run=100) */
+    uint8_t fb_lost[64];
+    memset(fb_lost, 0, sizeof(fb_lost));
+    size_t pos = build_twcc_header(fb_lost, 0u, 100u, 101u, 2u);
+    wr_be16(fb_lost + pos, 100u); /* bit15=0 (RL), sym=0 (not received), run=100 */
+    pos += 2;
+    size_t lost_len = finalize_twcc(fb_lost, pos);
+
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, fb_lost, lost_len, t + 40000LL, &out_bps) >= 0);
+    CHECK(bwe.last_loss_rate > 0.4);
+    CHECK(bwe.target_bps < start_bps);
+    uint32_t backed_off_bps = bwe.target_bps;
+
+    /* Replay 0..99 lost after loss-decrease cooldown -> must NOT double-count */
+    CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, fb_lost, lost_len, t + 600000LL, &out_bps) >= 0);
+    CHECK(bwe.loss_win_lost == 0u);
+    CHECK(bwe.target_bps == backed_off_bps);
+}
+
+static void test_owd_slow_queue_ramp_vs_route_shift(void)
+{
+    /* Part A: Slow queue growing +2 ms every 50 ms for 5 s (200 ms total growth)
+     * must NOT trigger false route-shift resets. */
+    {
+        tailrtc_bwe_t bwe;
+        tailrtc_bwe_init(&bwe, 300000u, 20000000u);
+        uint16_t seq = 1u;
+        int64_t send_us = 1000000LL;
+        int64_t recv_us = 1020000LL;
+        uint8_t fb_cnt = 0;
+
+        for (int round = 0; round <= 100; round++) {
+            uint8_t deltas[1];
+            uint16_t base = seq;
+            uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+            int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - ref_us) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[0] = (uint8_t)d;
+
+            uint8_t pkt[64];
+            size_t plen = build_twcc_rl_small(pkt, base, 1u, ref_64ms, fb_cnt++, deltas);
+            uint32_t out_bps = 0;
+            CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+
+            send_us += 50000LL;
+            recv_us += 52000LL; /* +2 ms queue growth per 50 ms feedback */
+        }
+        CHECK(bwe.qdelay_ms >= 180.0);
+    }
+
+    /* Part B: Permanent +80 ms route shift held flat (+/-1 ms) for 800 ms
+     * must reset OWD baseline cleanly. */
+    {
+        tailrtc_bwe_t bwe;
+        tailrtc_bwe_init(&bwe, 300000u, 20000000u);
+        uint16_t seq = 1u;
+        int64_t send_us = 1000000LL;
+        int64_t base_owd_us = 20000LL;
+        uint8_t fb_cnt = 0;
+
+        /* Initial baseline sample */
+        for (int round = 0; round < 19; round++) {
+            int64_t owd_us = base_owd_us;
+            if (round >= 1) {
+                /* +80 ms shift with +/-1 ms jitter */
+                owd_us = base_owd_us + 80000LL + ((round & 1) ? 1000LL : -1000LL);
+            }
+            int64_t recv_us = send_us + owd_us;
+            uint8_t deltas[1];
+            uint16_t base = seq;
+            uint32_t ref_64ms = (uint32_t)(recv_us / 64000LL);
+            int64_t ref_us = (int64_t)ref_64ms * 64000LL;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us, 1200u, 0);
+            int64_t d = (recv_us - ref_us) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[0] = (uint8_t)d;
+
+            uint8_t pkt[64];
+            size_t plen = build_twcc_rl_small(pkt, base, 1u, ref_64ms, fb_cnt++, deltas);
+            uint32_t out_bps = 0;
+            CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+
+            send_us += 50000LL;
+        }
+        CHECK(bwe.qdelay_ms <= 5.0);
+    }
+}
+
+static void test_semi_idle_occluded_space_app_nap(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t base_owd_us = 15000LL;
+    uint8_t fb_cnt = 0;
+
+    /* Phase 1: Clean active ~20 Mbps delivery -> ramp target_bps to 25 Mbps */
+    for (int round = 0; round < 260; round++) {
+        uint8_t deltas[40];
+        uint16_t base = seq;
+        int64_t first_recv_us = send_us + base_owd_us;
+        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
+        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+
+        for (int i = 0; i < 40; i++) {
+            int64_t pkt_send_us = send_us + (int64_t)i * 500LL;
+            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1250u, 0);
+            int64_t d = (pkt_recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+        }
+        send_us += 20000LL; /* 40 * 1250 B / 20 ms = 20 Mbps */
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 40u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+    CHECK(bwe.target_bps == 25000000u);
+
+    /* Phase 2: Semi-idle 4K (~1.2 Mbps, 0% loss) with periodic 200-350 ms
+     * occluded-Space App Nap receive coalescing spikes. target_bps must stay
+     * >= 15 Mbps (never crash to 300 kbps-1 Mbps). */
+    const int spike_rounds[] = {20, 60, 100, 140, 180, 220};
+    const int spike_ms[]     = {200, 280, 350, 250, 320, 350};
+    const int num_spikes = (int)(sizeof(spike_rounds) / sizeof(spike_rounds[0]));
+    double max_seen_qdelay_ms = 0.0;
+    uint32_t min_seen_target_bps = bwe.target_bps;
+
+    for (int round = 0; round < 250; round++) {
+        int nap_ms = 0;
+        for (int s = 0; s < num_spikes; s++) {
+            if (round == spike_rounds[s]) {
+                nap_ms = spike_ms[s];
+                break;
+            }
+        }
+
+        if (nap_ms > 0) {
+            /* App Nap delays Chrome's receive/TWCC thread by nap_ms while the
+             * sender keeps emitting 1.2 Mbps (6 x 1250 B every 50 ms). On wake,
+             * the buffered earliest burst is stamped +nap_ms late (qdelay_ms
+             * spikes to 200-350 ms), followed immediately by the caught-up
+             * bursts draining back to baseline OWD. */
+            int nap_slots = nap_ms / 50;
+            uint16_t slot_base[8];
+            int64_t nap_start_us = send_us;
+            for (int slot = 0; slot < nap_slots; slot++) {
+                slot_base[slot] = seq;
+                for (int i = 0; i < 6; i++) {
+                    tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us + (int64_t)i * 1000LL, 1250u, 0);
+                }
+                send_us += 50000LL;
+            }
+            /* Deliver each buffered slot on wake-up (all stamped near wake time) */
+            int64_t wake_recv_us = nap_start_us + (int64_t)nap_ms * 1000LL + base_owd_us;
+            for (int slot = 0; slot < nap_slots; slot++) {
+                int64_t slot_recv_us = wake_recv_us + (int64_t)slot * 2000LL;
+                uint32_t ref_64ms = (uint32_t)(slot_recv_us / 64000LL);
+                int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+                uint8_t deltas[6];
+                for (int i = 0; i < 6; i++) {
+                    int64_t pkt_recv_us = slot_recv_us + (int64_t)i * 250LL;
+                    int64_t d = (pkt_recv_us - prev_r) / 250LL;
+                    if (d < 0) d = 0;
+                    if (d > 255) d = 255;
+                    deltas[i] = (uint8_t)d;
+                    prev_r += d * 250LL;
+                }
+                uint8_t pkt[128];
+                size_t plen = build_twcc_rl_small(pkt, slot_base[slot], 6u, ref_64ms, fb_cnt++, deltas);
+                uint32_t out_bps = 0;
+                CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us + (int64_t)slot * 2000LL, &out_bps) >= 0);
+                if (bwe.qdelay_ms > max_seen_qdelay_ms) max_seen_qdelay_ms = bwe.qdelay_ms;
+                if (bwe.target_bps < min_seen_target_bps) min_seen_target_bps = bwe.target_bps;
+            }
+            round += nap_slots - 1;
+            continue;
+        }
+
+        /* Normal 50 ms semi-idle round: 6 x 1250 B = 7500 B -> 1.2 Mbps */
+        uint8_t deltas[6];
+        uint16_t base = seq;
+        int64_t first_recv_us = send_us + base_owd_us;
+        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
+        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+        for (int i = 0; i < 6; i++) {
+            int64_t pkt_send_us = send_us + (int64_t)i * 1000LL;
+            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1250u, 0);
+            int64_t d = (pkt_recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+        }
+        send_us += 50000LL;
+
+        uint8_t pkt[128];
+        size_t plen = build_twcc_rl_small(pkt, base, 6u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+        if (bwe.qdelay_ms > max_seen_qdelay_ms) max_seen_qdelay_ms = bwe.qdelay_ms;
+        if (bwe.target_bps < min_seen_target_bps) min_seen_target_bps = bwe.target_bps;
+    }
+
+    CHECK(bwe.sent_bps >= 800000.0 && bwe.sent_bps <= 1800000.0);
+    CHECK(max_seen_qdelay_ms >= 200.0);
+    CHECK(min_seen_target_bps >= 15000000u);
+    CHECK(bwe.target_bps >= 15000000u);
+}
+
+static void test_semi_idle_slow_204_to_200_bottleneck(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    int64_t base_owd_us = 15000LL;
+    uint8_t fb_cnt = 0;
+
+    /* Phase 1: Clean active ~20 Mbps delivery -> ramp target_bps to 25 Mbps */
+    for (int round = 0; round < 260; round++) {
+        uint8_t deltas[40];
+        uint16_t base = seq;
+        int64_t first_recv_us = send_us + base_owd_us;
+        uint32_t ref_64ms = (uint32_t)(first_recv_us / 64000LL);
+        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+
+        for (int i = 0; i < 40; i++) {
+            int64_t pkt_send_us = send_us + (int64_t)i * 500LL;
+            int64_t pkt_recv_us = pkt_send_us + base_owd_us;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1250u, 0);
+            int64_t d = (pkt_recv_us - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+        }
+        send_us += 20000LL;
+
+        uint8_t pkt[256];
+        size_t plen = build_twcc_rl_small(pkt, base, 40u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, send_us, &out_bps) >= 0);
+    }
+    CHECK(bwe.target_bps == 25000000u);
+
+    /* Phase 2: Send 2.04 Mbps (1020 B every 4000 us) over a 2.00 Mbps FIFO
+     * bottleneck (4080 us serialization per packet, 0% loss, +20 ms/s queue
+     * ramp) for 15 s. Sustained qdelay > 145 ms for >= 1 s must override
+     * semi-idle suppression and back off cleanly instead of staying at 25 Mbps. */
+    int64_t link_free_us = send_us;
+    for (int round = 0; round < 375; round++) {
+        uint8_t deltas[10];
+        uint16_t base = seq;
+        int64_t recv_us[10];
+
+        for (int i = 0; i < 10; i++) {
+            int64_t pkt_send_us = send_us + (int64_t)i * 4000LL;
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, pkt_send_us, 1020u, 0);
+            int64_t tx_start = (pkt_send_us > link_free_us) ? pkt_send_us : link_free_us;
+            int64_t tx_end = tx_start + 4080LL;
+            link_free_us = tx_end;
+            recv_us[i] = tx_end + base_owd_us;
+        }
+        send_us += 40000LL;
+
+        uint32_t ref_64ms = (uint32_t)(recv_us[0] / 64000LL);
+        int64_t prev_r = (int64_t)ref_64ms * 64000LL;
+        for (int i = 0; i < 10; i++) {
+            int64_t d = (recv_us[i] - prev_r) / 250LL;
+            if (d < 0) d = 0;
+            if (d > 255) d = 255;
+            deltas[i] = (uint8_t)d;
+            prev_r += d * 250LL;
+        }
+
+        uint8_t pkt[128];
+        size_t plen = build_twcc_rl_small(pkt, base, 10u, ref_64ms, fb_cnt++, deltas);
+        uint32_t out_bps = 0;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, pkt, plen, recv_us[9], &out_bps) >= 0);
+    }
+
+    CHECK(bwe.had_overuse == 1);
+    CHECK(bwe.target_bps <= 4000000u);
+}
+
 int main(void)
 {
     test_twcc_malformed_and_truncated();
@@ -610,6 +930,10 @@ int main(void)
     test_acked_bitrate_250ms_intervals();
     test_idle_alr_jitter_and_had_overuse_decay();
     test_severe_congestion_high_send_low_ack();
+    test_reordered_twcc_after_ring_wraparound();
+    test_owd_slow_queue_ramp_vs_route_shift();
+    test_semi_idle_occluded_space_app_nap();
+    test_semi_idle_slow_204_to_200_bottleneck();
     printf("test_bwe: PASS\n");
     return 0;
 }

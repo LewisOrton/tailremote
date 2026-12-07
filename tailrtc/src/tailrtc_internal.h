@@ -462,8 +462,10 @@ void tailrtc_rtcp_parse_compound(const uint8_t *pkt,
                                  tailrtc_rtcp_events_t *out_events);
 
 /* ---- Pure C11 TWCC + Trendline Delay-Based GCC BWE ---- */
-#define TAILRTC_BWE_PKT_RING 2048u
+#define TAILRTC_BWE_PKT_RING 4096u
 #define TAILRTC_BWE_PKT_MASK (TAILRTC_BWE_PKT_RING - 1u)
+#define TAILRTC_BWE_FB_WIN   16384u
+#define TAILRTC_BWE_FB_MASK  (TAILRTC_BWE_FB_WIN - 1u)
 #define TAILRTC_BWE_TREND_WINDOW 20u
 #define TAILRTC_BWE_ACK_WINDOW 64u
 
@@ -486,6 +488,7 @@ typedef struct tailrtc_bwe_burst_s {
     int valid;
     int64_t first_send_us;
     int64_t last_send_us;
+    int64_t first_recv_us;
     int64_t last_recv_us;
 } tailrtc_bwe_burst_t;
 
@@ -509,6 +512,9 @@ typedef struct tailrtc_bwe_s {
     int64_t last_notify_us;
 
     tailrtc_bwe_sent_pkt_t sent_ring[TAILRTC_BWE_PKT_RING];
+    uint64_t fb_reported[TAILRTC_BWE_FB_WIN / 64u];
+    uint16_t last_sent_seq;
+    uint8_t has_sent_seq;
 
     /* Reference time unwrapping for 24-bit TWCC ref_time (64 ms units) */
     int has_ref_time;
@@ -538,14 +544,26 @@ typedef struct tailrtc_bwe_s {
     /* AIMD rate controller */
     int rate_state; /* 0 = INCREASE, 1 = HOLD, 2 = DECREASE */
     int64_t last_rate_update_us;
+    int64_t last_overuse_us;
     int64_t last_decrease_us;
     int had_overuse;
 
-    /* Acknowledged bitrate estimator (350 ms sliding window) */
+    /* Acknowledged bitrate estimator (350 ms sliding window + 120 ms fast window) */
     tailrtc_bwe_ack_sample_t ack_ring[TAILRTC_BWE_ACK_WINDOW];
     size_t ack_head;
     size_t ack_count;
     double acked_bps;
+    double fast_acked_bps;
+
+    /* Relative one-way queuing delay tracker (2-bucket windowed min-OWD) */
+    int has_owd;
+    int64_t owd_win_cur_us;
+    int64_t owd_win_prev_us;
+    int64_t owd_win_start_us;
+    int64_t owd_anchor_us;
+    int64_t last_owd_change_us;
+    int64_t qdelay_high_since_us;
+    double qdelay_ms;
 
     /* Sent bitrate estimator (350 ms sliding window, 20 ms buckets) */
     tailrtc_bwe_ack_sample_t sent_rate_ring[TAILRTC_BWE_ACK_WINDOW];
