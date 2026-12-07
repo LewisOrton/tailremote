@@ -8,7 +8,7 @@
 
 **Tailscale で構築された、約 0.5 MB のリモートデスクトップ。**
 
-**[ウェブサイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
+**[ウェブサイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[サポート](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -141,13 +141,21 @@ Apple 公証（`macos/release.sh`）、ベンチマーク、E2E テスト手順�
 
 TailRemote は **opinionated なオープンソース（オープンコントリビューションではない）プロジェクト**です。ネイティブホストを極小に保ち、プラットフォーム間のアーキテクチャ一貫性を守るため、外部 Pull Request は自動でクローズされます。バグ報告（必要に応じ `tailremote status --json` を添付）、エッジケース、ワークフロー提案は [Issue](https://github.com/LewisOrton/tailremote/issues) からお寄せください。
 
+<br />
+
+## サポート
+
+TailRemote が有料リモートデスクトップの代わりになったり日々の作業に役立ったら、今後の開発を応援していただけると嬉しいです：
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
+
 ---
 
 <div align="center">
 
 <sub>
 <a href="../../LICENSE">AGPL-3.0</a> ライセンス · <a href="../../SECURITY.md">セキュリティ</a> · <a href="../../THIRD_PARTY_LICENSES.md">サードパーティライセンス</a><br />
-Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a>
+Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a> · <a href="https://buymeacoffee.com/lewisorton">サポート</a>
 </sub>
 
 </div>

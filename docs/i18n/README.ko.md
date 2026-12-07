@@ -8,7 +8,7 @@
 
 **Tailscale 기반의 약 0.5 MB 원격 데스크톱.**
 
-**[웹사이트](https://tailremote.com/ko)** &nbsp;·&nbsp; **[문서](https://tailremote.com/ko/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
+**[웹사이트](https://tailremote.com/ko)** &nbsp;·&nbsp; **[문서](https://tailremote.com/ko/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[후원하기](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -141,13 +141,21 @@ Apple 공증(`macos/release.sh`), 벤치마크, E2E 테스트 방법은 **[docs/
 
 TailRemote는 **명확한 방향성을 가진 오픈소스(오픈 컨트리뷰션이 아닌) 프로젝트**입니다. 네이티브 호스트를 최소 크기로 유지하고 플랫폼 간 아키텍처 일관성을 지키기 위해 외부 Pull Request는 자동으로 닫힙니다. 버그 리포트(필요 시 `tailremote status --json` 포함), 엣지 케이스, 워크플로 아이디어는 [Issue](https://github.com/LewisOrton/tailremote/issues)로 남겨 주세요.
 
+<br />
+
+## 후원하기
+
+TailRemote가 유료 원격 데스크톱 구독을 대체하거나 도움이 되셨다면 앞으로의 개발을 응원해 주세요:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
+
 ---
 
 <div align="center">
 
 <sub>
 <a href="../../LICENSE">AGPL-3.0</a> 라이선스 · <a href="../../SECURITY.md">보안</a> · <a href="../../THIRD_PARTY_LICENSES.md">서드파티 라이선스</a><br />
-Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a>
+Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a> · <a href="https://buymeacoffee.com/lewisorton">후원하기</a>
 </sub>
 
 </div>

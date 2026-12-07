@@ -8,7 +8,7 @@
 
 **Un bureau à distance d'environ 0,5 Mo, basé sur Tailscale.**
 
-**[Site web](https://tailremote.com/fr)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/fr/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
+**[Site web](https://tailremote.com/fr)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/fr/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[Soutenir](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -141,13 +141,21 @@ La suite : l'**hôte Linux** (Wayland PipeWire + X11, écran virtuel headless, `
 
 TailRemote est un projet **open-source assumé** (non ouvert aux contributions externes). Pour préserver la légèreté des hôtes natifs et la cohérence architecturale entre plateformes, les Pull Requests externes sont fermées automatiquement. La meilleure façon d'aider est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec vos rapports de bugs (en joignant `tailremote status --json` si pertinent), cas limites ou idées de workflow.
 
+<br />
+
+## Soutenir
+
+Si TailRemote a remplacé un abonnement payant ou vous a fait gagner du temps, vous pouvez soutenir le développement :
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
+
 ---
 
 <div align="center">
 
 <sub>
 Sous licence <a href="../../LICENSE">AGPL-3.0</a> · <a href="../../SECURITY.md">Sécurité</a> · <a href="../../THIRD_PARTY_LICENSES.md">Licences tierces</a><br />
-Créé par <a href="https://x.com/mumblinglewis">@mumblinglewis</a>
+Créé par <a href="https://x.com/mumblinglewis">@mumblinglewis</a> · <a href="https://buymeacoffee.com/lewisorton">Soutenir</a>
 </sub>
 
 </div>

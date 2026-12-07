@@ -8,7 +8,7 @@
 
 **0.5 MB native remote desktop (win+mac), ultra-low-latency, butter smooth, built on Tailscale.**
 
-**[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)**
+**[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <b>English</b> ·
@@ -181,13 +181,21 @@ Linux host (Wayland PipeWire + X11, headless virtual display, `uinput`) is next.
 
 TailRemote is an **opinionated, open-source** (not open-contribution) project. To keep the native hosts minimal and preserve strict architectural consistency across platforms, external pull requests are closed automatically. The best way to help is by opening an [Issue](https://github.com/LewisOrton/tailremote/issues) with bug reports (including `tailremote status --json` when relevant), edge cases, or workflow ideas.
 
+<br />
+
+## Support
+
+If TailRemote replaced a paid remote desktop subscription or saved you a headache, consider supporting ongoing development:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
+
 ---
 
 <div align="center">
 
 <sub>
 Licensed under <a href="LICENSE">AGPL-3.0</a> · <a href="SECURITY.md">Security</a> · <a href="THIRD_PARTY_LICENSES.md">Third-Party Licenses</a><br />
-Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a>
+Built by <a href="https://x.com/mumblinglewis">@mumblinglewis</a> · <a href="https://buymeacoffee.com/lewisorton">Support</a>
 </sub>
 
 </div>

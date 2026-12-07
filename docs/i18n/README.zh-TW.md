@@ -8,7 +8,7 @@
 
 **基於 Tailscale 的約 0.5 MB 遠端桌面。**
 
-**[官方網站](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)**
+**[官方網站](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[贊助支持](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -141,13 +141,21 @@ Apple 公證（`macos/release.sh`）、基準測試與端對端測試指南請�
 
 TailRemote 是一個**有主見的開源（非開放貢獻）專案**。為了維持各平台原生主機端的極致精簡與架構一致性，外部 Pull Request 會自動關閉。最好的參與方式是建立 [Issue](https://github.com/LewisOrton/tailremote/issues) 回報問題（視情況附上 `tailremote status --json`）、邊界情境或工作流程建議。
 
+<br />
+
+## 贊助支持
+
+如果 TailRemote 幫你省下了遠控訂閱費或解決了痛點，歡迎請作者喝杯咖啡，支持後續開發：
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20TailRemote-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=000000)](https://buymeacoffee.com/lewisorton)
+
 ---
 
 <div align="center">
 
 <sub>
 依 <a href="../../LICENSE">AGPL-3.0</a> 授權開源 · <a href="../../SECURITY.md">安全性</a> · <a href="../../THIRD_PARTY_LICENSES.md">第三方授權</a><br />
-由 <a href="https://x.com/mumblinglewis">@mumblinglewis</a> 打造
+由 <a href="https://x.com/mumblinglewis">@mumblinglewis</a> · <a href="https://buymeacoffee.com/lewisorton">贊助支持</a> 打造
 </sub>
 
 </div>
