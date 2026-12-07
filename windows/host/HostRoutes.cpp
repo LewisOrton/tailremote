@@ -715,7 +715,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto body = bodyDoc.root();
         if (!body.isObject())
             throw std::invalid_argument("Expected clipboard payload");
-        if (body["text"].isString()) {
+        if (body["html"].isString()) {
+            transfer.setClipboardHtml(body.str("html"), body["text"].isString() ? body.str("text") : "");
+        } else if (body["text"].isString()) {
             transfer.setClipboardText(body.str("text"));
         } else if (body["files"].isArray()) {
             std::vector<std::string> files;
@@ -724,7 +726,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             });
             transfer.setClipboardFiles(files);
         } else {
-            throw std::invalid_argument("Expected clipboard text or files");
+            throw std::invalid_argument("Expected clipboard text, html, or files");
         }
         replyEmpty(res);
     });

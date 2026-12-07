@@ -153,6 +153,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     if (/^[a-z0-9]+$/.test(sub)) return sub;
     return 'png';
   }
+  const hasHtmlMedia = (html) => /<(?:img|svg|picture|canvas|video|object)\b|data:image\//i.test(html);
   function extractClipboardData(dt) {
     if (!dt) return { kind: 'empty' };
     const rawFiles = Array.from(dt.files || []);
@@ -177,7 +178,9 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
       });
       return { kind: 'files', files };
     }
+    const html = dt.getData('text/html');
     const text = dt.getData('text/plain');
+    if (html && (hasHtmlMedia(html) || !text)) return { kind: 'html', html, text };
     if (text) return { kind: 'text', text };
     return { kind: 'empty' };
   }

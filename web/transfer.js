@@ -27,7 +27,9 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
     if (document.hidden && remoteOwnsClipboard) leftSinceRemoteOwnership = true;
   });
 
+  const hasHtmlMedia = (html) => /<(?:img|svg|picture|canvas|video|object)\b|data:image\//i.test(html);
   const textSig = (text) => `text:${text.length}:${text}`;
+  const htmlSig = (html, text) => `html:${html.length}:${html}|${text.length}:${text}`;
   const filesSig = (files) => 'files:' + files.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join('|');
   function mimeToExt(type) {
     const sub = String(type || '').toLowerCase().split('/')[1]?.split(';')[0]?.split('+')[0] || '';
@@ -60,6 +62,20 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
             const ext = mimeToExt(imgType);
             const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType });
             return { kind: 'files', files: [file], sig: await imageSig(blob, imgType) };
+          }
+        }
+        for (const item of items) {
+          if (item.types.includes('text/html')) {
+            const html = await (await item.getType('text/html')).text();
+            let text = '';
+            if (item.types.includes('text/plain')) {
+              text = await (await item.getType('text/plain')).text();
+            } else if (navigator.clipboard.readText) {
+              try { text = await navigator.clipboard.readText(); } catch {}
+            }
+            if (html && (hasHtmlMedia(html) || !text)) {
+              return { kind: 'html', html, text, sig: htmlSig(html, text) };
+            }
           }
         }
       }
@@ -199,6 +215,9 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
             ? await imageSig(files[0], files[0].type)
             : filesSig(files);
         local = { kind: 'files', files, sig };
+      } else if (pastedPayload?.kind === 'html' && pastedPayload.html) {
+        const text = pastedPayload.text || '';
+        local = { kind: 'html', html: pastedPayload.html, text, sig: htmlSig(pastedPayload.html, text) };
       } else if (pastedPayload?.kind === 'text' && pastedPayload.text) {
         local = { kind: 'text', text: pastedPayload.text, sig: textSig(pastedPayload.text) };
       } else {
@@ -213,6 +232,8 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
     try {
       if (local.kind === 'files') {
         await uploadFiles(local.files, 'clipboard');
+      } else if (local.kind === 'html') {
+        await api('/api/clipboard', 'POST', { html: local.html, text: local.text });
       } else if (local.kind === 'text') {
         await api('/api/clipboard', 'POST', { text: local.text });
       }
@@ -238,6 +259,10 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
   }
 
   async function handleRemoteMessage(msg) {
+    if (msg.type === 'clipboard-rich') {
+      snapshotLocalForRemoteOwnership(++remoteClipboardVersion);
+      return;
+    }
     if (msg.type === 'clipboard-text' || msg.type === 'clipboard-file') {
       const version = ++remoteClipboardVersion;
       if (msg.type === 'clipboard-file') {

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import UniformTypeIdentifiers
 
 /// Manages bidirectional clipboard sync and tokenized file transfers on macOS.
 @MainActor
@@ -39,12 +40,27 @@ final class PlatformTransfer {
     }
 
     func setClipboardText(_ text: String) throws {
-        guard text.utf8.count <= Self.maxClipboardTextBytes else {
-            throw PlatformError("Clipboard text exceeds 2 MB limit.", status: 413)
+        try setClipboardContent(text: text, html: nil)
+    }
+
+    func setClipboardContent(text: String?, html: String?) throws {
+        let textBytes = text?.utf8.count ?? 0
+        let htmlBytes = html?.utf8.count ?? 0
+        guard textBytes <= Self.maxClipboardTextBytes,
+              htmlBytes <= Self.maxClipboardTextBytes,
+              textBytes + htmlBytes <= Self.maxClipboardTextBytes else {
+            throw PlatformError("Clipboard content exceeds 2 MB limit.", status: 413)
         }
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setString(text, forType: .string)
+        if let html, !html.isEmpty {
+            pb.setString(html, forType: .html)
+        }
+        if let text, !text.isEmpty {
+            pb.setString(text, forType: .string)
+        } else if (html == nil || html?.isEmpty == true), let text {
+            pb.setString(text, forType: .string)
+        }
         lastChangeCount = pb.changeCount
     }
 
@@ -97,7 +113,14 @@ final class PlatformTransfer {
         downloads[token]
     }
 
-    private func pollPasteboard() {
+    static func htmlContainsMedia(_ html: String) -> Bool {
+        html.range(
+            of: #"<(?:img|svg|picture|canvas|video|object)\b|data:image/"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+
+    func pollPasteboard() {
         let pb = NSPasteboard.general
         let current = pb.changeCount
         guard current != lastChangeCount else { return }
@@ -124,8 +147,22 @@ final class PlatformTransfer {
             }
         }
 
+        // Preserve images, rich HTML containing media, and non-text clipboards without downgrading to plain text.
+        let types = pb.types ?? []
+        let hasImageOrAttachment = types.contains { type in
+            type == .png || type == .tiff || type == .pdf || type == .rtfd ||
+            UTType(type.rawValue)?.conforms(to: .image) == true
+        }
+        let htmlHasMedia = !hasImageOrAttachment && (pb.string(forType: .html).map(Self.htmlContainsMedia) == true)
+        let text = pb.string(forType: .string)
+        let hasNonEmptyText = text.map { !$0.isEmpty } ?? false
+        if hasImageOrAttachment || htmlHasMedia || (!types.isEmpty && !hasNonEmptyText) {
+            emit(["type": "clipboard-rich"])
+            return
+        }
+
         // Otherwise check plain text (up to 2 MB).
-        if let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= Self.maxClipboardTextBytes {
+        if let text, !text.isEmpty, text.utf8.count <= Self.maxClipboardTextBytes {
             if text.utf8.count <= 64 * 1024 {
                 emit(["type": "clipboard-text", "text": text])
             } else {

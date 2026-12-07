@@ -8,7 +8,9 @@
 #include <wtsapi32.h>
 #include "Json.h"
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <stdexcept>
@@ -262,6 +264,54 @@ Transfer::UploadFile createExclusiveFile(const std::filesystem::path& dir, const
         throw std::runtime_error("Could not create destination file");
     return {h, fallback};
 }
+bool htmlContainsMedia(std::string_view html) {
+    std::string lower;
+    lower.reserve(html.size());
+    for (unsigned char c : html) {
+        lower.push_back(static_cast<char>(std::tolower(c)));
+    }
+    if (lower.find("data:image/") != std::string::npos) return true;
+    static constexpr std::string_view kTags[] = {
+        "<img", "<svg", "<picture", "<canvas", "<video", "<object"
+    };
+    for (auto tag : kTags) {
+        size_t pos = 0;
+        while ((pos = lower.find(tag, pos)) != std::string::npos) {
+            size_t end = pos + tag.size();
+            if (end >= lower.size()) return true;
+            unsigned char next = static_cast<unsigned char>(lower[end]);
+            if (!std::isalnum(next) && next != '_' && next != '-') return true;
+            pos = end;
+        }
+    }
+    return false;
+}
+
+std::string formatCfHtml(const std::string& html) {
+    constexpr std::string_view kPrefix = "<!--StartFragment-->";
+    constexpr std::string_view kSuffix = "<!--EndFragment-->";
+    char header[160];
+    int headerLen = std::snprintf(
+        header, sizeof(header),
+        "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n",
+        size_t{0}, size_t{0}, size_t{0}, size_t{0});
+    if (headerLen <= 0) return {};
+    const size_t startHtml = static_cast<size_t>(headerLen);
+    const size_t startFragment = startHtml + kPrefix.size();
+    const size_t endFragment = startFragment + html.size();
+    const size_t endHtml = endFragment + kSuffix.size();
+    std::snprintf(
+        header, sizeof(header),
+        "Version:0.9\r\nStartHTML:%010zu\r\nEndHTML:%010zu\r\nStartFragment:%010zu\r\nEndFragment:%010zu\r\n",
+        startHtml, endHtml, startFragment, endFragment);
+    std::string out;
+    out.reserve(endHtml);
+    out.append(header, startHtml);
+    out.append(kPrefix);
+    out.append(html);
+    out.append(kSuffix);
+    return out;
+}
 } // namespace
 
 Transfer::Transfer(const std::filesystem::path& fixtureDirectory)
@@ -319,6 +369,66 @@ void Transfer::setClipboardText(const std::string& text) {
     }
     CloseClipboard();
     lastSeq_ = GetClipboardSequenceNumber();
+}
+
+void Transfer::setClipboardHtml(const std::string& html, const std::string& text) {
+    if (html.size() > kMaxClipboardTextBytes || text.size() > kMaxClipboardTextBytes ||
+        html.size() + text.size() > kMaxClipboardTextBytes) {
+        throw std::runtime_error("Clipboard content exceeds 2 MB limit.");
+    }
+    if (html.empty()) {
+        setClipboardText(text);
+        return;
+    }
+    const UINT htmlFmt = RegisterClipboardFormatW(L"HTML Format");
+    if (htmlFmt == 0) throw std::runtime_error("Failed to register HTML clipboard format.");
+
+    const std::string cfHtml = formatCfHtml(html);
+    ScopedHGlobal htmlMem(GlobalAlloc(GMEM_MOVEABLE, cfHtml.size() + 1));
+    if (!htmlMem) throw std::bad_alloc();
+    if (void* ptr = GlobalLock(htmlMem.h)) {
+        std::memcpy(ptr, cfHtml.c_str(), cfHtml.size() + 1);
+        GlobalUnlock(htmlMem.h);
+    } else {
+        throw std::runtime_error("Clipboard memory lock failed.");
+    }
+
+    ScopedHGlobal textMem;
+    if (!text.empty()) {
+        auto wide = utf8ToWide(text);
+        const size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+        textMem = ScopedHGlobal(GlobalAlloc(GMEM_MOVEABLE, bytes));
+        if (!textMem) throw std::bad_alloc();
+        if (void* ptr = GlobalLock(textMem.h)) {
+            std::memcpy(ptr, wide.c_str(), bytes);
+            GlobalUnlock(textMem.h);
+        } else {
+            throw std::runtime_error("Clipboard memory lock failed.");
+        }
+    }
+
+    std::lock_guard lock(mutex_);
+    ClipboardOwner owner;
+    if (!owner.hwnd || !openClipboardRetry(owner.hwnd)) {
+        throw std::runtime_error("Windows clipboard is busy.");
+    }
+    if (!EmptyClipboard()) {
+        CloseClipboard();
+        throw std::runtime_error("Failed to empty clipboard.");
+    }
+    if (!SetClipboardData(htmlFmt, htmlMem.h)) {
+        lastSeq_ = GetClipboardSequenceNumber();
+        CloseClipboard();
+        throw std::runtime_error("Failed to write clipboard HTML.");
+    }
+    htmlMem.release();
+    if (textMem) {
+        if (SetClipboardData(CF_UNICODETEXT, textMem.h)) {
+            textMem.release();
+        }
+    }
+    lastSeq_ = GetClipboardSequenceNumber();
+    CloseClipboard();
 }
 
 struct DecodedClipboardImage {
@@ -597,23 +707,65 @@ std::optional<std::string> Transfer::pollClipboard() {
         }
     }
 
-    if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+    static const UINT kFmtPng = RegisterClipboardFormatW(L"PNG");
+    static const UINT kFmtJfif = RegisterClipboardFormatW(L"JFIF");
+    static const UINT kFmtGif = RegisterClipboardFormatW(L"GIF");
+    static const UINT kFmtImagePng = RegisterClipboardFormatW(L"image/png");
+    static const UINT kFmtImageJpeg = RegisterClipboardFormatW(L"image/jpeg");
+    static const UINT kFmtHtml = RegisterClipboardFormatW(L"HTML Format");
+
+    const bool hasImage =
+        IsClipboardFormatAvailable(CF_DIB) ||
+        IsClipboardFormatAvailable(CF_DIBV5) ||
+        IsClipboardFormatAvailable(CF_BITMAP) ||
+        IsClipboardFormatAvailable(CF_ENHMETAFILE) ||
+        (kFmtPng != 0 && IsClipboardFormatAvailable(kFmtPng)) ||
+        (kFmtJfif != 0 && IsClipboardFormatAvailable(kFmtJfif)) ||
+        (kFmtGif != 0 && IsClipboardFormatAvailable(kFmtGif)) ||
+        (kFmtImagePng != 0 && IsClipboardFormatAvailable(kFmtImagePng)) ||
+        (kFmtImageJpeg != 0 && IsClipboardFormatAvailable(kFmtImageJpeg));
+
+    bool htmlHasMedia = false;
+    if (!hasImage && kFmtHtml != 0 && IsClipboardFormatAvailable(kFmtHtml)) {
+        if (HANDLE h = GetClipboardData(kFmtHtml)) {
+            const SIZE_T maxBytes = GlobalSize(h);
+            if (maxBytes > 0) {
+                if (const auto* ptr = static_cast<const char*>(GlobalLock(h))) {
+                    const size_t len = strnlen(ptr, std::min<size_t>(maxBytes, kMaxClipboardTextBytes));
+                    htmlHasMedia = (len == kMaxClipboardTextBytes) || htmlContainsMedia(std::string_view(ptr, len));
+                    GlobalUnlock(h);
+                }
+            }
+        }
+    }
+
+    std::string text;
+    bool hasText = false;
+    if (!hasImage && !htmlHasMedia && IsClipboardFormatAvailable(CF_UNICODETEXT)) {
         if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
             if (const auto* wptr = static_cast<const wchar_t*>(GlobalLock(h))) {
                 std::wstring wide(wptr);
                 GlobalUnlock(h);
-                auto text = wideToUtf8(wide);
-                if (!text.empty() && text.size() <= kMaxClipboardTextBytes) {
-                    auto doc = MutJsonDoc::object();
-                    if (text.size() <= kMaxInlineClipboardBytes) {
-                        doc.root().set("type", "clipboard-text").set("text", text);
-                    } else {
-                        doc.root().set("type", "clipboard-text").set("fetch", true);
-                    }
-                    return doc.dump();
-                }
+                text = wideToUtf8(wide);
+                hasText = !text.empty();
             }
         }
+    }
+
+    if (hasImage || htmlHasMedia || (CountClipboardFormats() > 0 && !hasText)) {
+        auto doc = MutJsonDoc::object();
+        doc.root().set("type", "clipboard-rich");
+        return doc.dump();
+    }
+
+    if (hasText && text.size() <= kMaxClipboardTextBytes) {
+        auto doc = MutJsonDoc::object();
+        if (text.size() <= kMaxInlineClipboardBytes) {
+            doc.root().set("type", "clipboard-text").set("text", text);
+        } else {
+            doc.root().set("type", "clipboard-text").set("fetch", true);
+        }
+        return doc.dump();
     }
 
     return std::nullopt;

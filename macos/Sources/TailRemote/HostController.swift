@@ -308,12 +308,14 @@ final class HostController {
                 response = ["text": transfer.clipboardText()]
             case ("POST", "/api/clipboard"):
                 let payload = try JSONObject.decode(req.body)
-                if let text = payload["text"] as? String {
-                    try transfer.setClipboardText(text)
+                let html = payload["html"] as? String
+                let text = payload["text"] as? String
+                if html != nil || text != nil {
+                    try transfer.setClipboardContent(text: text, html: html)
                 } else if let files = payload["files"] as? [String] {
                     try transfer.setClipboardFiles(files)
                 } else {
-                    return .error("Expected clipboard text or files.", status: 400)
+                    return .error("Expected clipboard text, html, or files.", status: 400)
                 }
                 response = [:] as [String: String]
             case ("POST", "/api/displays"):

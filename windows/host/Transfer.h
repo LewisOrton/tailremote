@@ -29,6 +29,7 @@ public:
     void syncSequence();
     std::string clipboardText() const;
     void setClipboardText(const std::string& text);
+    void setClipboardHtml(const std::string& html, const std::string& text = {});
     void setClipboardFiles(const std::vector<std::string>& filenames);
     UploadFile createUploadFile(const std::string& rawFilename, const std::string& destination) const;
     std::optional<DownloadEntry> lookupDownload(const std::string& token) const;
