@@ -34,7 +34,8 @@ TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremot
 - Mention launch-at-login is automatic, and **Remote Unlock** is optional in the app window for Lock Screen / UAC control.
 
 ## 4. Troubleshooting (Lag / Relay / Direct)
-- **Tailscale**: Lag, relay dot (`━━━ • ━━━`), or **Advanced & Diagnostics -> Connection** = `DERP (<region>)` means relayed traffic. Run `tailremote status --json` (`networkPath`, `hints`), `tailscale status`, and `tailscale netcheck` (`direct` vs `relay:`, IPv6, `MappingVariesByDestIP`).
+- **Tailscale**: Lag, a relay dot (`━━━ • ━━━`) on the browser viewer's top grab-handle, or **Advanced & Diagnostics -> Connection** = `DERP (<region>)` means relayed traffic. Run `tailremote status --json` (`networkPath`, `hints`), `tailscale status`, and `tailscale netcheck` (`direct` vs `relay:`, IPv6, `MappingVariesByDestIP`).
+- **Page loads but ICE stalls at `checking`**: Web UI/signaling uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Check restrictive Tailscale ACLs/grants or host firewall rules and help allow viewer-to-host `tcp:7443` + `udp:*`.
 - **Other VPN / Mesh (WireGuard, EasyTier, NetBird, ZeroTier, etc.)**: Run `tailremote status --json` (`direct.addresses`, `direct.listening`, `direct.port`), ensure host firewall allows Direct TCP + WebRTC UDP, and run the VPN's CLI (`wg show`, `easytier-cli peer`, `netbird status -d`, `zerotier-cli peers`) to check relay/handshake state.
 - Fix in order (do local fixes before asking the user to open router UI):
   1. **Proxy bypass**: Detect proxies/TUN (Clash, Surge, Shadowrocket, Quantumult X, etc.); bypass the Tailscale/VPN app first and route its subnet + UDP port `DIRECT` (Tailscale: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, UDP 41641, may float).
@@ -44,8 +45,8 @@ TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremot
 
 ## 5. Escalating Suspected Code Bugs
 - If local environment, network, proxy, firewall, and OS permission checks all pass and the failure still looks like a bug in TailRemote itself:
-  1. **Investigate the source**: Inspect `https://github.com/LewisOrton/tailremote` (via GitHub raw/API or a temporary shallow clone) to locate the likely file, code path, or root cause. Do **not** ask the user to patch or build from source locally unless they explicitly ask.
-  2. **Prepare a redacted bug report**: Summarize OS/arch, TailRemote version, viewer device/browser, exact error text, reproduction steps, relevant `tailremote status --json` snippet, and your suspected code location. **Always redact** private/LAN/public IPs, Tailnet DNS names, emails, and Direct Network `?token=` secrets as `<redacted>`.
+  1. **Ask before reading source**: Offer the user two clear choices: (a) **Support development** by letting you read the relevant files from `https://github.com/LewisOrton/tailremote` via GitHub raw/API (static analysis only, no cloning) to pinpoint the likely code path, or (b) **file the redacted bug report right now** (faster, fewer tokens). Only inspect source if the user agrees, and never clone, build, or patch from source unless explicitly asked.
+  2. **Prepare a redacted bug report**: Summarize OS/arch, TailRemote version, viewer device/browser, exact error text, reproduction steps, relevant `tailremote status --json` snippet (plus suspected code location if investigated). **Always redact** private/LAN/public IPs, Tailnet DNS names, emails, and Direct Network `?token=` secrets as `<redacted>`.
   3. **Route submission by user type**:
-     - **Developers / GitHub users**: Give a ready-to-paste report and direct them to `https://github.com/LewisOrton/tailremote/issues/new?template=bug_report.yml` (or offer a ready `gh issue create` command).
+     - **Developers / GitHub users**: First check existing open/recent issues at `https://github.com/LewisOrton/tailremote/issues` (via GitHub API or `gh issue list`) to avoid duplicates: if a matching issue already exists, comment on it with the user's extra context (or apply any documented fix/workaround); only open a new issue at `https://github.com/LewisOrton/tailremote/issues/new?template=bug_report.yml` (or via `gh issue create`) if none matches.
      - **Non-developers / no GitHub account**: Give the exact ready-to-paste redacted report and direct them to `https://tailremote.com/feedback`.
