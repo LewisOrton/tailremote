@@ -94,13 +94,23 @@ struct TSAccess: Sendable {
         }
     }
 
-    private static func executable() throws -> String {
-        let paths = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-                     "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-        guard let cli = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            throw AccessError("Install and connect Tailscale, then open TailRemote again.")
+    static let defaultCandidatePaths = [
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale"
+    ]
+
+    static func resolveExecutable(candidates: [String] = defaultCandidatePaths) throws -> String {
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            if (try? run(path, ["--version"])) != nil {
+                return path
+            }
         }
-        return cli
+        throw AccessError("Install and connect Tailscale, then open TailRemote again.")
+    }
+
+    private static func executable() throws -> String {
+        try resolveExecutable()
     }
 
     private static func status(_ cli: String) throws -> State {

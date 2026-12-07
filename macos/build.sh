@@ -44,7 +44,19 @@ if [[ -n "${SIGN_IDENTITY:-}" ]]; then
     identity=$SIGN_IDENTITY
 else
     identities=$(security find-identity -v -p codesigning)
-    identity=$(awk -F'"' '/"Developer ID Application:/ {print $2; exit}' <<< "$identities")
+    identity=""
+    for installed in "$HOME/Applications/TailRemote.app" "/Applications/TailRemote.app"; do
+        if [[ -d "$installed" ]]; then
+            installed_auth=$(codesign -dvv "$installed" 2>&1 | awk -F= '/^Authority=/{print $2; exit}')
+            if [[ -n "$installed_auth" ]] && grep -Fq "\"$installed_auth\"" <<< "$identities"; then
+                identity=$installed_auth
+                break
+            fi
+        fi
+    done
+    if [[ -z "$identity" ]]; then
+        identity=$(awk -F'"' '/"Developer ID Application:/ {print $2; exit}' <<< "$identities")
+    fi
     if [[ -z "$identity" ]]; then
         identity=$(awk -F'"' '/"Apple Development:/ {print $2; exit}' <<< "$identities")
     fi
