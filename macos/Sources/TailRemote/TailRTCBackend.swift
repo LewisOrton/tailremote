@@ -1067,6 +1067,7 @@ private final class TailRTCSession: MediaTransportSession {
             return (nil, oldEncoder)
         }
 
+        let initExpectedFps = min(12, max(1, targetFps))
         let coreProps: [(CFString, CFTypeRef)] = [
             (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
             (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
@@ -1074,7 +1075,7 @@ private final class TailRTCSession: MediaTransportSession {
             (kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2),
             (kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2),
             (kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
-            (kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: targetFps)),
+            (kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: initExpectedFps)),
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: 7200)),
             (kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, NSNumber(value: 240))
         ]
@@ -1098,8 +1099,8 @@ private final class TailRTCSession: MediaTransportSession {
         vtWidth = width
         vtHeight = height
         lastEncodeTimestampNs = 0
-        smoothedEncodeFps = Double(targetFps)
-        appliedExpectedFps = targetFps
+        smoothedEncodeFps = Double(initExpectedFps)
+        appliedExpectedFps = initExpectedFps
         return (created, oldEncoder)
     }
 

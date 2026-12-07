@@ -370,9 +370,15 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
         !is_tailscale_sockaddr(peer)) {
         return -1;
     }
+    int peer_changed = (!rtc->has_remote_addr || !sockaddr_eq_storage(&rtc->remote_addr, peer));
     rtc->remote_addr = *peer;
     rtc->remote_addr_len = peer_len;
     rtc->has_remote_addr = 1;
+    if (peer_changed && !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
+        tailrtc_mutex_lock(&rtc->stats_lock);
+        rtc->rtt_ms = 0.0;
+        tailrtc_mutex_unlock(&rtc->stats_lock);
+    }
     return 0;
 }
 
@@ -556,6 +562,18 @@ static void drain_dtls_rx(tailrtc_t *rtc)
     }
 }
 
+static void maybe_apply_initial_rtt_bwe(tailrtc_t *rtc, double rtt_ms)
+{
+    uint32_t new_bps = 0;
+    if (tailrtc_bwe_on_initial_rtt(&rtc->bwe, rtt_ms, &new_bps) > 0) {
+        tailrtc_mutex_lock(&rtc->stats_lock);
+        rtc->available_outgoing_bitrate_bps = rtc->bwe.target_bps;
+        rtc->target_bitrate_bps = rtc->bwe.target_bps;
+        tailrtc_mutex_unlock(&rtc->stats_lock);
+        fire_target_bitrate(rtc, new_bps);
+    }
+}
+
 static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
 {
     tailrtc_srtp_t *srtp = tailrtc_srtp_create(keys);
@@ -575,6 +593,11 @@ static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
     if (rtc->sctp) {
         tailrtc_sctp_start(rtc->sctp, tailrtc_now_ms());
     }
+
+    tailrtc_mutex_lock(&rtc->stats_lock);
+    double init_rtt = rtc->rtt_ms;
+    tailrtc_mutex_unlock(&rtc->stats_lock);
+    maybe_apply_initial_rtt_bwe(rtc, init_rtt);
 
     fire_cb_void(rtc, rtc->config.on_connected);
 }
@@ -612,6 +635,7 @@ static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *de
 
     memcpy(rtc->stun_txs[rtc->stun_tx_next].id, tx_id, 12);
     rtc->stun_txs[rtc->stun_tx_next].dest = *dest;
+    rtc->stun_txs[rtc->stun_tx_next].sent_us = tailrtc_now_us();
     rtc->stun_tx_next = (rtc->stun_tx_next + 1u) % TAILRTC_STUN_TX_RING;
     if (rtc->stun_tx_count < TAILRTC_STUN_TX_RING) {
         rtc->stun_tx_count++;
@@ -1270,7 +1294,9 @@ static void *io_thread_main(void *arg)
                                      (const struct sockaddr *)&from, from_len);
                     }
                     if (rlen >= 0) {
+                        uint64_t matched_sent_us = 0;
                         if (matched_tx_idx >= 0 && (size_t)matched_tx_idx < TAILRTC_STUN_TX_RING) {
+                            matched_sent_us = rtc->stun_txs[matched_tx_idx].sent_us;
                             memset(&rtc->stun_txs[matched_tx_idx], 0, sizeof(rtc->stun_txs[matched_tx_idx]));
                         }
                         if (stun_err == 403) {
@@ -1333,6 +1359,22 @@ static void *io_thread_main(void *arg)
                                 rtc->last_consent_ms = tailrtc_now_ms();
                                 if (!atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed)) {
                                     atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                }
+                            }
+                            if (matched_sent_us > 0 && rtc->has_remote_addr &&
+                                sockaddr_eq_storage(&from, &rtc->remote_addr)) {
+                                uint64_t now_us = tailrtc_now_us();
+                                if (now_us >= matched_sent_us) {
+                                    double stun_rtt_ms = (now_us > matched_sent_us)
+                                        ? (double)(now_us - matched_sent_us) / 1000.0 : 0.001;
+                                    tailrtc_mutex_lock(&rtc->stats_lock);
+                                    if (rtc->rtt_ms <= 0.0) {
+                                        rtc->rtt_ms = stun_rtt_ms;
+                                    }
+                                    tailrtc_mutex_unlock(&rtc->stats_lock);
+                                    if (atomic_load_explicit(&rtc->connected, memory_order_acquire)) {
+                                        maybe_apply_initial_rtt_bwe(rtc, stun_rtt_ms);
+                                    }
                                 }
                             }
                         }

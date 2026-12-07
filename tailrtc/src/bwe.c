@@ -63,6 +63,21 @@ void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_b
     bwe->target_bps = clamp_u32((double)combined, bwe->min_bps, bwe->max_bps);
 }
 
+int tailrtc_bwe_on_initial_rtt(tailrtc_bwe_t *bwe, double rtt_ms, uint32_t *out_new_target_bps)
+{
+    if (!bwe || rtt_ms <= 0.0 || rtt_ms >= 15.0) return 0;
+    if (bwe->had_overuse || bwe->num_deltas != 0) return 0;
+    uint32_t lan_start = clamp_u32(12000000.0, bwe->min_bps, bwe->max_bps);
+    if (lan_start <= bwe->delay_target_bps) return 0;
+    bwe->delay_target_bps = lan_start;
+    uint32_t combined = bwe->delay_target_bps < bwe->loss_target_bps
+        ? bwe->delay_target_bps : bwe->loss_target_bps;
+    bwe->target_bps = clamp_u32((double)combined, bwe->min_bps, bwe->max_bps);
+    bwe->last_notified_bps = bwe->target_bps;
+    if (out_new_target_bps) *out_new_target_bps = bwe->target_bps;
+    return 1;
+}
+
 static void rate_window_estimate(const tailrtc_bwe_ack_sample_t *ring,
                                  size_t count,
                                  int64_t now_us,

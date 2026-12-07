@@ -262,6 +262,7 @@ uint32_t tailrtc_crc32(const uint8_t *data, size_t len);
 typedef struct tailrtc_stun_tx_s {
     uint8_t id[12];
     struct sockaddr_storage dest;
+    uint64_t sent_us;
 } tailrtc_stun_tx_t;
 
 int tailrtc_sockaddr_eq(const struct sockaddr *a, const struct sockaddr *b);
@@ -582,6 +583,7 @@ typedef struct tailrtc_bwe_s {
 
 void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
 void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps);
+int tailrtc_bwe_on_initial_rtt(tailrtc_bwe_t *bwe, double rtt_ms, uint32_t *out_new_target_bps);
 void tailrtc_bwe_on_packet_sent(tailrtc_bwe_t *bwe,
                                 uint16_t twcc_seq,
                                 int64_t send_time_us,
