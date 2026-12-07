@@ -1,7 +1,11 @@
 #pragma once
+#include <cerrno>
 #include <charconv>
+#include <clocale>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -13,6 +17,28 @@
 namespace tv {
 
 namespace detail {
+
+#ifdef _WIN32
+inline _locale_t cLocale() {
+    static _locale_t loc = _create_locale(LC_NUMERIC, "C");
+    return loc;
+}
+inline double strtodC(const char* s, char** end) {
+    _locale_t loc = cLocale();
+    return loc ? _strtod_l(s, end, loc) : std::strtod(s, end);
+}
+inline int formatDoubleC(char* buf, size_t cap, double d) {
+    _locale_t loc = cLocale();
+    return loc ? _snprintf_l(buf, cap, "%.17g", loc, d) : std::snprintf(buf, cap, "%.17g", d);
+}
+#else
+inline double strtodC(const char* s, char** end) {
+    return std::strtod(s, end);
+}
+inline int formatDoubleC(char* buf, size_t cap, double d) {
+    return std::snprintf(buf, cap, "%.17g", d);
+}
+#endif
 
 enum class JsonKind : uint8_t { Null, Bool, Int, Uint, Double, String, Array, Object };
 
@@ -294,39 +320,26 @@ private:
                 }
             }
         }
-        double d = 0.0;
-        auto [ptr, ec] = std::from_chars(start, numEnd, d);
-        if (ptr != numEnd) return nullptr;
-        if (ec == std::errc::result_out_of_range) {
-            // Distinguish underflow (to 0) from overflow (to inf) without locale-dependent strtod.
-            int64_t mag = 0;
-            bool seenNz = false, inFrac = false;
-            const char* p = neg ? start + 1 : start;
-            for (; p < numEnd && *p != 'e' && *p != 'E'; ++p) {
-                if (*p == '.') { inFrac = true; continue; }
-                if (!inFrac) {
-                    if (seenNz) ++mag;
-                    else if (*p != '0') seenNz = true;
-                } else if (!seenNz) {
-                    --mag;
-                    if (*p != '0') seenNz = true;
-                }
-            }
-            if (!seenNz) return JsonNode::makeDouble(neg ? -0.0 : 0.0);
-            if (p < numEnd && (*p == 'e' || *p == 'E')) {
-                ++p;
-                bool eneg = false;
-                if (p < numEnd && (*p == '+' || *p == '-')) { eneg = (*p == '-'); ++p; }
-                int64_t ev = 0;
-                for (; p < numEnd; ++p) {
-                    if (ev < 1000000) ev = ev * 10 + (*p - '0');
-                }
-                mag += eneg ? -ev : ev;
-            }
-            if (mag < 0) return JsonNode::makeDouble(neg ? -0.0 : 0.0);
-            return nullptr;
+        const size_t nlen = static_cast<size_t>(numEnd - start);
+        char stackBuf[128];
+        std::string heapBuf;
+        const char* cstr = stackBuf;
+        if (nlen < sizeof(stackBuf)) {
+            std::memcpy(stackBuf, start, nlen);
+            stackBuf[nlen] = '\0';
+        } else {
+            heapBuf.assign(start, nlen);
+            cstr = heapBuf.c_str();
         }
-        if (ec != std::errc{} || !std::isfinite(d)) return nullptr;
+        char* endPtr = nullptr;
+        errno = 0;
+        const double d = strtodC(cstr, &endPtr);
+        if (endPtr != cstr + nlen) return nullptr;
+        if (errno == ERANGE) {
+            if (std::isinf(d)) return nullptr;
+            return JsonNode::makeDouble(d);
+        }
+        if (!std::isfinite(d)) return nullptr;
         return JsonNode::makeDouble(d);
     }
 
@@ -510,8 +523,8 @@ inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool es
             if (!std::isfinite(n.d)) {
                 out.append("null");
             } else {
-                auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), n.d);
-                if (ec == std::errc{}) out.append(buf, p);
+                const int written = formatDoubleC(buf, sizeof(buf), n.d);
+                if (written > 0 && static_cast<size_t>(written) < sizeof(buf)) out.append(buf, static_cast<size_t>(written));
                 else out.append("null");
             }
             break;
