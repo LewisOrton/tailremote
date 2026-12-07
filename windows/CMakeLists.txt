@@ -21,7 +21,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
   add_compile_options(
     $<$<CONFIG:Release>:/O1>
-    $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,yyjson>>>:/Ob1>
+    $<$<CONFIG:Release>:/Ob1>
     $<$<CONFIG:Release>:/Gy>
     $<$<CONFIG:Release>:/Gw>
     $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>>:/GL>
@@ -51,15 +51,8 @@ target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d
 add_executable(tailremote-probe host/probe.cpp)
 target_link_libraries(tailremote-probe PRIVATE media)
 
-set(HEADER_ROOT "" CACHE PATH "yyjson and qrcodegen headers")
+set(HEADER_ROOT "" CACHE PATH "qrcodegen headers")
 set(OPUS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/.deps/opus-min" CACHE PATH "Minimal static libopus prefix")
-
-add_library(yyjson STATIC "${HEADER_ROOT}/yyjson.c")
-target_include_directories(yyjson PUBLIC "${HEADER_ROOT}")
-target_compile_definitions(yyjson PRIVATE YYJSON_DISABLE_UTILS=1 YYJSON_DISABLE_FAST_FP_CONV=1 YYJSON_DISABLE_NON_STANDARD=1)
-if(MSVC)
-  target_compile_options(yyjson PRIVATE $<$<CONFIG:Release>:/Ob0>)
-endif()
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
@@ -71,7 +64,7 @@ add_library(rtc STATIC host/Input.cpp host/RtcMedia.cpp host/Session.cpp host/Lo
 target_include_directories(rtc PUBLIC "${HEADER_ROOT}" "${OPUS_INCLUDE_DIR}")
 target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
 target_compile_options(rtc PUBLIC /utf-8)
-target_link_libraries(rtc PUBLIC media yyjson tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
+target_link_libraries(rtc PUBLIC media tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm)
 
 add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/I18n.cpp host/Updater.cpp host/VirtualDisplay.cpp)

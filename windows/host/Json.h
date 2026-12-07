@@ -1,41 +1,615 @@
 #pragma once
-#include <yyjson.h>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace tv {
+
+namespace detail {
+
+enum class JsonKind : uint8_t { Null, Bool, Int, Uint, Double, String, Array, Object };
+
+struct JsonNode {
+    JsonKind kind = JsonKind::Null;
+    union {
+        bool b = false;
+        int64_t i;
+        uint64_t u;
+        double d;
+    };
+    std::string s;
+    std::vector<std::unique_ptr<JsonNode>> arr;
+    std::vector<std::pair<std::string, std::unique_ptr<JsonNode>>> obj;
+
+    static std::unique_ptr<JsonNode> makeNull() {
+        return std::make_unique<JsonNode>();
+    }
+    static std::unique_ptr<JsonNode> makeBool(bool v) {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Bool;
+        n->b = v;
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeInt(int64_t v) {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Int;
+        n->i = v;
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeUint(uint64_t v) {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Uint;
+        n->u = v;
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeDouble(double v) {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Double;
+        n->d = v;
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeString(std::string v) {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::String;
+        n->s = std::move(v);
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeArray() {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Array;
+        return n;
+    }
+    static std::unique_ptr<JsonNode> makeObject() {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = JsonKind::Object;
+        return n;
+    }
+
+    std::unique_ptr<JsonNode> clone() const {
+        auto n = std::make_unique<JsonNode>();
+        n->kind = kind;
+        switch (kind) {
+            case JsonKind::Null: break;
+            case JsonKind::Bool: n->b = b; break;
+            case JsonKind::Int: n->i = i; break;
+            case JsonKind::Uint: n->u = u; break;
+            case JsonKind::Double: n->d = d; break;
+            case JsonKind::String: n->s = s; break;
+            case JsonKind::Array:
+                n->arr.reserve(arr.size());
+                for (const auto& item : arr) n->arr.push_back(item ? item->clone() : makeNull());
+                break;
+            case JsonKind::Object:
+                n->obj.reserve(obj.size());
+                for (const auto& kv : obj) n->obj.emplace_back(kv.first, kv.second ? kv.second->clone() : makeNull());
+                break;
+        }
+        return n;
+    }
+};
+
+class JsonParser {
+public:
+    static constexpr int kMaxDepth = 64;
+
+    explicit JsonParser(std::string_view text)
+        : cur_(text.data()), end_(text.data() + text.size()) {}
+
+    std::unique_ptr<JsonNode> parse() {
+        skipWs();
+        auto root = parseValue();
+        if (!root) return nullptr;
+        skipWs();
+        return cur_ == end_ ? std::move(root) : nullptr;
+    }
+
+private:
+    const char* cur_;
+    const char* end_;
+    int depth_ = 0;
+
+    void skipWs() {
+        while (cur_ < end_) {
+            char c = *cur_;
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') ++cur_;
+            else break;
+        }
+    }
+
+    bool consumeLiteral(const char* lit, size_t len) {
+        if (static_cast<size_t>(end_ - cur_) < len || std::memcmp(cur_, lit, len) != 0) return false;
+        cur_ += len;
+        return true;
+    }
+
+    bool parseHex4(uint32_t& out) {
+        if (end_ - cur_ < 4) return false;
+        uint32_t v = 0;
+        for (int i = 0; i < 4; ++i) {
+            unsigned char c = static_cast<unsigned char>(cur_[i]);
+            uint32_t d = 0;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = 10u + (c - 'a');
+            else if (c >= 'A' && c <= 'F') d = 10u + (c - 'A');
+            else return false;
+            v = (v << 4) | d;
+        }
+        cur_ += 4;
+        out = v;
+        return true;
+    }
+
+    static void appendUtf8(std::string& out, uint32_t cp) {
+        if (cp <= 0x7Fu) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFu) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp <= 0xFFFFu) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+
+    bool parseString(std::string& out) {
+        if (cur_ >= end_ || *cur_ != '"') return false;
+        ++cur_;
+        const char* seg = cur_;
+        while (cur_ < end_) {
+            unsigned char c = static_cast<unsigned char>(*cur_);
+            if (c == '"') {
+                out.append(seg, static_cast<size_t>(cur_ - seg));
+                ++cur_;
+                return true;
+            }
+            if (c == '\\') {
+                out.append(seg, static_cast<size_t>(cur_ - seg));
+                ++cur_;
+                if (cur_ >= end_) return false;
+                char esc = *cur_++;
+                switch (esc) {
+                    case '"': case '\\': case '/': out.push_back(esc); break;
+                    case 'b': out.push_back('\b'); break;
+                    case 'f': out.push_back('\f'); break;
+                    case 'n': out.push_back('\n'); break;
+                    case 'r': out.push_back('\r'); break;
+                    case 't': out.push_back('\t'); break;
+                    case 'u': {
+                        uint32_t cp = 0;
+                        if (!parseHex4(cp)) return false;
+                        if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                            if (end_ - cur_ < 6 || cur_[0] != '\\' || cur_[1] != 'u') return false;
+                            cur_ += 2;
+                            uint32_t lo = 0;
+                            if (!parseHex4(lo) || lo < 0xDC00u || lo > 0xDFFFu) return false;
+                            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                            return false;
+                        }
+                        appendUtf8(out, cp);
+                        break;
+                    }
+                    default: return false;
+                }
+                seg = cur_;
+            } else if (c < 0x20u) {
+                return false;
+            } else if (c < 0x80u) {
+                ++cur_;
+            } else {
+                const size_t rem = static_cast<size_t>(end_ - cur_);
+                if (c >= 0xC2u && c <= 0xDFu) {
+                    if (rem < 2 || (static_cast<unsigned char>(cur_[1]) & 0xC0u) != 0x80u) return false;
+                    cur_ += 2;
+                } else if (c >= 0xE0u && c <= 0xEFu) {
+                    if (rem < 3) return false;
+                    const unsigned char b1 = static_cast<unsigned char>(cur_[1]);
+                    const unsigned char b2 = static_cast<unsigned char>(cur_[2]);
+                    if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) return false;
+                    if (c == 0xE0u && b1 < 0xA0u) return false;
+                    if (c == 0xEDu && b1 >= 0xA0u) return false;
+                    cur_ += 3;
+                } else if (c >= 0xF0u && c <= 0xF4u) {
+                    if (rem < 4) return false;
+                    const unsigned char b1 = static_cast<unsigned char>(cur_[1]);
+                    const unsigned char b2 = static_cast<unsigned char>(cur_[2]);
+                    const unsigned char b3 = static_cast<unsigned char>(cur_[3]);
+                    if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) return false;
+                    if (c == 0xF0u && b1 < 0x90u) return false;
+                    if (c == 0xF4u && b1 >= 0x90u) return false;
+                    cur_ += 4;
+                } else {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    std::unique_ptr<JsonNode> parseNumber() {
+        const char* start = cur_;
+        bool neg = false;
+        if (cur_ < end_ && *cur_ == '-') {
+            neg = true;
+            ++cur_;
+        }
+        if (cur_ >= end_) return nullptr;
+        if (*cur_ == '0') {
+            ++cur_;
+        } else if (*cur_ >= '1' && *cur_ <= '9') {
+            while (cur_ < end_ && *cur_ >= '0' && *cur_ <= '9') ++cur_;
+        } else {
+            return nullptr;
+        }
+        bool isFloat = false;
+        if (cur_ < end_ && *cur_ == '.') {
+            isFloat = true;
+            ++cur_;
+            if (cur_ >= end_ || *cur_ < '0' || *cur_ > '9') return nullptr;
+            while (cur_ < end_ && *cur_ >= '0' && *cur_ <= '9') ++cur_;
+        }
+        if (cur_ < end_ && (*cur_ == 'e' || *cur_ == 'E')) {
+            isFloat = true;
+            ++cur_;
+            if (cur_ < end_ && (*cur_ == '+' || *cur_ == '-')) ++cur_;
+            if (cur_ >= end_ || *cur_ < '0' || *cur_ > '9') return nullptr;
+            while (cur_ < end_ && *cur_ >= '0' && *cur_ <= '9') ++cur_;
+        }
+        const char* numEnd = cur_;
+        if (!isFloat) {
+            uint64_t val = 0;
+            bool overflow = false;
+            for (const char* p = neg ? start + 1 : start; p < numEnd; ++p) {
+                uint64_t d = static_cast<uint64_t>(*p - '0');
+                if (val > (std::numeric_limits<uint64_t>::max() - d) / 10u) {
+                    overflow = true;
+                    break;
+                }
+                val = val * 10u + d;
+            }
+            if (!overflow) {
+                if (neg) {
+                    constexpr uint64_t kMinMag = static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL;
+                    if (val == 0) return JsonNode::makeInt(0);
+                    if (val < kMinMag) return JsonNode::makeInt(-static_cast<int64_t>(val));
+                    if (val == kMinMag) return JsonNode::makeInt(std::numeric_limits<int64_t>::min());
+                } else {
+                    if (val <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+                        return JsonNode::makeInt(static_cast<int64_t>(val));
+                    }
+                    return JsonNode::makeUint(val);
+                }
+            }
+        }
+        double d = 0.0;
+        auto [ptr, ec] = std::from_chars(start, numEnd, d);
+        if (ptr != numEnd) return nullptr;
+        if (ec == std::errc::result_out_of_range) {
+            // Distinguish underflow (to 0) from overflow (to inf) without locale-dependent strtod.
+            int64_t mag = 0;
+            bool seenNz = false, inFrac = false;
+            const char* p = neg ? start + 1 : start;
+            for (; p < numEnd && *p != 'e' && *p != 'E'; ++p) {
+                if (*p == '.') { inFrac = true; continue; }
+                if (!inFrac) {
+                    if (seenNz) ++mag;
+                    else if (*p != '0') seenNz = true;
+                } else if (!seenNz) {
+                    --mag;
+                    if (*p != '0') seenNz = true;
+                }
+            }
+            if (!seenNz) return JsonNode::makeDouble(neg ? -0.0 : 0.0);
+            if (p < numEnd && (*p == 'e' || *p == 'E')) {
+                ++p;
+                bool eneg = false;
+                if (p < numEnd && (*p == '+' || *p == '-')) { eneg = (*p == '-'); ++p; }
+                int64_t ev = 0;
+                for (; p < numEnd; ++p) {
+                    if (ev < 1000000) ev = ev * 10 + (*p - '0');
+                }
+                mag += eneg ? -ev : ev;
+            }
+            if (mag < 0) return JsonNode::makeDouble(neg ? -0.0 : 0.0);
+            return nullptr;
+        }
+        if (ec != std::errc{} || !std::isfinite(d)) return nullptr;
+        return JsonNode::makeDouble(d);
+    }
+
+    std::unique_ptr<JsonNode> parseArray() {
+        if (++depth_ > kMaxDepth) return nullptr;
+        ++cur_;
+        skipWs();
+        auto node = JsonNode::makeArray();
+        if (cur_ < end_ && *cur_ == ']') {
+            ++cur_;
+            --depth_;
+            return node;
+        }
+        for (;;) {
+            auto item = parseValue();
+            if (!item) return nullptr;
+            node->arr.push_back(std::move(item));
+            skipWs();
+            if (cur_ >= end_) return nullptr;
+            if (*cur_ == ']') {
+                ++cur_;
+                --depth_;
+                return node;
+            }
+            if (*cur_ != ',') return nullptr;
+            ++cur_;
+            skipWs();
+        }
+    }
+
+    std::unique_ptr<JsonNode> parseObject() {
+        if (++depth_ > kMaxDepth) return nullptr;
+        ++cur_;
+        skipWs();
+        auto node = JsonNode::makeObject();
+        if (cur_ < end_ && *cur_ == '}') {
+            ++cur_;
+            --depth_;
+            return node;
+        }
+        for (;;) {
+            std::string key;
+            if (!parseString(key)) return nullptr;
+            skipWs();
+            if (cur_ >= end_ || *cur_ != ':') return nullptr;
+            ++cur_;
+            skipWs();
+            auto val = parseValue();
+            if (!val) return nullptr;
+            bool replaced = false;
+            for (auto& kv : node->obj) {
+                if (kv.first == key) {
+                    kv.second = std::move(val);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) node->obj.emplace_back(std::move(key), std::move(val));
+            skipWs();
+            if (cur_ >= end_) return nullptr;
+            if (*cur_ == '}') {
+                ++cur_;
+                --depth_;
+                return node;
+            }
+            if (*cur_ != ',') return nullptr;
+            ++cur_;
+            skipWs();
+        }
+    }
+
+    std::unique_ptr<JsonNode> parseValue() {
+        if (cur_ >= end_) return nullptr;
+        switch (*cur_) {
+            case '{': return parseObject();
+            case '[': return parseArray();
+            case '"': {
+                std::string s;
+                if (!parseString(s)) return nullptr;
+                return JsonNode::makeString(std::move(s));
+            }
+            case 't': return consumeLiteral("true", 4) ? JsonNode::makeBool(true) : nullptr;
+            case 'f': return consumeLiteral("false", 5) ? JsonNode::makeBool(false) : nullptr;
+            case 'n': return consumeLiteral("null", 4) ? JsonNode::makeNull() : nullptr;
+            case '-': case '0': case '1': case '2': case '3': case '4':
+            case '5': case '6': case '7': case '8': case '9':
+                return parseNumber();
+            default:
+                return nullptr;
+        }
+    }
+};
+
+inline void appendHex4(std::string& out, uint32_t v) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    char buf[6] = {'\\', 'u', kHex[(v >> 12) & 0xFu], kHex[(v >> 8) & 0xFu], kHex[(v >> 4) & 0xFu], kHex[v & 0xFu]};
+    out.append(buf, 6);
+}
+
+inline void writeString(std::string_view s, std::string& out, bool escapeUnicode) {
+    out.push_back('"');
+    for (size_t i = 0; i < s.size();) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        switch (c) {
+            case '"': out.append("\\\""); ++i; break;
+            case '\\': out.append("\\\\"); ++i; break;
+            case '\b': out.append("\\b"); ++i; break;
+            case '\f': out.append("\\f"); ++i; break;
+            case '\n': out.append("\\n"); ++i; break;
+            case '\r': out.append("\\r"); ++i; break;
+            case '\t': out.append("\\t"); ++i; break;
+            default:
+                if (c < 0x20u) {
+                    appendHex4(out, c);
+                    ++i;
+                } else if (c < 0x80u || !escapeUnicode) {
+                    out.push_back(static_cast<char>(c));
+                    ++i;
+                } else {
+                    uint32_t cp = 0xFFFDu;
+                    size_t len = 1;
+                    if ((c & 0xE0u) == 0xC0u && i + 1 < s.size()) {
+                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+                        if ((b1 & 0xC0u) == 0x80u) {
+                            uint32_t v = ((c & 0x1Fu) << 6) | (b1 & 0x3Fu);
+                            if (v >= 0x80u) { cp = v; len = 2; }
+                        }
+                    } else if ((c & 0xF0u) == 0xE0u && i + 2 < s.size()) {
+                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+                        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+                        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                            uint32_t v = ((c & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+                            if (v >= 0x800u && !(v >= 0xD800u && v <= 0xDFFFu)) { cp = v; len = 3; }
+                        }
+                    } else if ((c & 0xF8u) == 0xF0u && i + 3 < s.size()) {
+                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
+                        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
+                        unsigned char b3 = static_cast<unsigned char>(s[i + 3]);
+                        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                            uint32_t v = ((c & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+                            if (v >= 0x10000u && v <= 0x10FFFFu) { cp = v; len = 4; }
+                        }
+                    }
+                    if (cp <= 0xFFFFu) {
+                        appendHex4(out, cp);
+                    } else {
+                        cp -= 0x10000u;
+                        appendHex4(out, 0xD800u + (cp >> 10));
+                        appendHex4(out, 0xDC00u + (cp & 0x3FFu));
+                    }
+                    i += len;
+                }
+                break;
+        }
+    }
+    out.push_back('"');
+}
+
+inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool escapeUnicode, int indent) {
+    char buf[64];
+    switch (n.kind) {
+        case JsonKind::Null:
+            out.append("null");
+            break;
+        case JsonKind::Bool:
+            out.append(n.b ? "true" : "false");
+            break;
+        case JsonKind::Int: {
+            auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), n.i);
+            if (ec == std::errc{}) out.append(buf, p);
+            else out.append("0");
+            break;
+        }
+        case JsonKind::Uint: {
+            auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), n.u);
+            if (ec == std::errc{}) out.append(buf, p);
+            else out.append("0");
+            break;
+        }
+        case JsonKind::Double:
+            if (!std::isfinite(n.d)) {
+                out.append("null");
+            } else {
+                auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), n.d);
+                if (ec == std::errc{}) out.append(buf, p);
+                else out.append("null");
+            }
+            break;
+        case JsonKind::String:
+            writeString(n.s, out, escapeUnicode);
+            break;
+        case JsonKind::Array:
+            if (n.arr.empty()) {
+                out.append("[]");
+                break;
+            }
+            out.push_back('[');
+            for (size_t i = 0; i < n.arr.size(); ++i) {
+                if (i > 0) out.push_back(',');
+                if (pretty) {
+                    out.push_back('\n');
+                    out.append(static_cast<size_t>(indent + 2), ' ');
+                }
+                if (n.arr[i]) writeValue(*n.arr[i], out, pretty, escapeUnicode, indent + 2);
+                else out.append("null");
+            }
+            if (pretty) {
+                out.push_back('\n');
+                out.append(static_cast<size_t>(indent), ' ');
+            }
+            out.push_back(']');
+            break;
+        case JsonKind::Object:
+            if (n.obj.empty()) {
+                out.append("{}");
+                break;
+            }
+            out.push_back('{');
+            for (size_t i = 0; i < n.obj.size(); ++i) {
+                if (i > 0) out.push_back(',');
+                if (pretty) {
+                    out.push_back('\n');
+                    out.append(static_cast<size_t>(indent + 2), ' ');
+                }
+                writeString(n.obj[i].first, out, escapeUnicode);
+                out.append(pretty ? ": " : ":");
+                if (n.obj[i].second) writeValue(*n.obj[i].second, out, pretty, escapeUnicode, indent + 2);
+                else out.append("null");
+            }
+            if (pretty) {
+                out.push_back('\n');
+                out.append(static_cast<size_t>(indent), ' ');
+            }
+            out.push_back('}');
+            break;
+    }
+}
+
+inline std::string dumpJson(const JsonNode& n, bool pretty, bool escapeUnicode) {
+    std::string out;
+    out.reserve(128);
+    writeValue(n, out, pretty, escapeUnicode, 0);
+    return out;
+}
+
+} // namespace detail
 
 class JsonVal {
 public:
     JsonVal() = default;
-    explicit JsonVal(yyjson_val* v) : v_(v) {}
+    explicit JsonVal(const detail::JsonNode* v) : v_(v) {}
 
     explicit operator bool() const { return v_ != nullptr; }
 
-    bool isObject() const { return v_ && yyjson_is_obj(v_); }
-    bool isArray() const { return v_ && yyjson_is_arr(v_); }
-    bool isString() const { return v_ && yyjson_is_str(v_); }
-    bool isBool() const { return v_ && yyjson_is_bool(v_); }
-    bool isNum() const { return v_ && yyjson_is_num(v_); }
-    bool isInt() const { return v_ && yyjson_is_int(v_); }
-    bool isNull() const { return !v_ || yyjson_is_null(v_); }
+    bool isObject() const { return v_ && v_->kind == detail::JsonKind::Object; }
+    bool isArray() const { return v_ && v_->kind == detail::JsonKind::Array; }
+    bool isString() const { return v_ && v_->kind == detail::JsonKind::String; }
+    bool isBool() const { return v_ && v_->kind == detail::JsonKind::Bool; }
+    bool isNum() const {
+        return v_ && (v_->kind == detail::JsonKind::Int || v_->kind == detail::JsonKind::Uint ||
+                      v_->kind == detail::JsonKind::Double);
+    }
+    bool isInt() const {
+        return v_ && (v_->kind == detail::JsonKind::Int || v_->kind == detail::JsonKind::Uint);
+    }
+    bool isNull() const { return !v_ || v_->kind == detail::JsonKind::Null; }
 
     size_t size() const {
         if (!v_) return 0;
-        if (yyjson_is_arr(v_)) return yyjson_arr_size(v_);
-        if (yyjson_is_obj(v_)) return yyjson_obj_size(v_);
+        if (v_->kind == detail::JsonKind::Array) return v_->arr.size();
+        if (v_->kind == detail::JsonKind::Object) return v_->obj.size();
         return 0;
     }
 
     JsonVal get(const char* key) const {
-        return isObject() ? JsonVal(yyjson_obj_get(v_, key)) : JsonVal();
+        return key ? get(std::string_view(key)) : JsonVal();
     }
     JsonVal get(std::string_view key) const {
-        return isObject() ? JsonVal(yyjson_obj_getn(v_, key.data(), key.size())) : JsonVal();
+        if (!isObject()) return JsonVal();
+        for (const auto& kv : v_->obj) {
+            if (kv.first == key) return JsonVal(kv.second.get());
+        }
+        return JsonVal();
     }
     JsonVal operator[](const char* key) const { return get(key); }
     JsonVal operator[](std::string_view key) const { return get(key); }
@@ -44,15 +618,14 @@ public:
     bool contains(std::string_view key) const { return static_cast<bool>(get(key)); }
 
     std::string str(std::string_view def = {}) const {
-        if (isString()) return std::string(yyjson_get_str(v_), yyjson_get_len(v_));
-        return std::string(def);
+        return isString() ? v_->s : std::string(def);
     }
     std::string str(const char* key, std::string_view def = {}) const {
         return get(key).str(def);
     }
 
     bool boolean(bool def = false) const {
-        return isBool() ? yyjson_get_bool(v_) : def;
+        return isBool() ? v_->b : def;
     }
     bool boolean(const char* key, bool def = false) const {
         return get(key).boolean(def);
@@ -60,9 +633,9 @@ public:
 
     int64_t i64(int64_t def = 0) const {
         if (!v_) return def;
-        if (yyjson_is_sint(v_)) return yyjson_get_sint(v_);
-        if (yyjson_is_uint(v_)) return static_cast<int64_t>(yyjson_get_uint(v_));
-        if (yyjson_is_real(v_)) return static_cast<int64_t>(yyjson_get_real(v_));
+        if (v_->kind == detail::JsonKind::Int) return v_->i;
+        if (v_->kind == detail::JsonKind::Uint) return static_cast<int64_t>(v_->u);
+        if (v_->kind == detail::JsonKind::Double) return static_cast<int64_t>(v_->d);
         return def;
     }
     int64_t i64(const char* key, int64_t def = 0) const {
@@ -73,7 +646,11 @@ public:
     int i32(const char* key, int def = 0) const { return static_cast<int>(get(key).i64(def)); }
 
     double num(double def = 0.0) const {
-        return isNum() ? yyjson_get_num(v_) : def;
+        if (!v_) return def;
+        if (v_->kind == detail::JsonKind::Int) return static_cast<double>(v_->i);
+        if (v_->kind == detail::JsonKind::Uint) return static_cast<double>(v_->u);
+        if (v_->kind == detail::JsonKind::Double) return v_->d;
+        return def;
     }
     double num(const char* key, double def = 0.0) const {
         return get(key).num(def);
@@ -82,52 +659,40 @@ public:
     template <class Fn>
     void forEachArray(Fn&& fn) const {
         if (!isArray()) return;
-        size_t idx = 0, max = 0;
-        yyjson_val* item = nullptr;
-        yyjson_arr_foreach(v_, idx, max, item) {
-            fn(JsonVal(item));
+        for (const auto& item : v_->arr) {
+            fn(JsonVal(item.get()));
         }
     }
 
     template <class Fn>
     void forEachObject(Fn&& fn) const {
         if (!isObject()) return;
-        size_t idx = 0, max = 0;
-        yyjson_val* key = nullptr;
-        yyjson_val* val = nullptr;
-        yyjson_obj_foreach(v_, idx, max, key, val) {
-            fn(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), JsonVal(val));
+        for (const auto& kv : v_->obj) {
+            fn(std::string_view(kv.first), JsonVal(kv.second.get()));
         }
     }
 
 private:
-    yyjson_val* v_ = nullptr;
+    const detail::JsonNode* v_ = nullptr;
 };
 
 class JsonDoc {
 public:
     JsonDoc() = default;
-    explicit JsonDoc(yyjson_doc* d) : doc_(d) {}
-    ~JsonDoc() { if (doc_) yyjson_doc_free(doc_); }
+    explicit JsonDoc(std::unique_ptr<detail::JsonNode> d) : doc_(std::move(d)) {}
 
     JsonDoc(const JsonDoc&) = delete;
     JsonDoc& operator=(const JsonDoc&) = delete;
-    JsonDoc(JsonDoc&& o) noexcept : doc_(std::exchange(o.doc_, nullptr)) {}
-    JsonDoc& operator=(JsonDoc&& o) noexcept {
-        if (this != &o) {
-            if (doc_) yyjson_doc_free(doc_);
-            doc_ = std::exchange(o.doc_, nullptr);
-        }
-        return *this;
-    }
+    JsonDoc(JsonDoc&&) noexcept = default;
+    JsonDoc& operator=(JsonDoc&&) noexcept = default;
 
     static JsonDoc parse(std::string_view text) {
         if (text.empty()) return {};
-        return JsonDoc(yyjson_read(text.data(), text.size(), 0));
+        return JsonDoc(detail::JsonParser(text).parse());
     }
 
     explicit operator bool() const { return doc_ != nullptr; }
-    JsonVal root() const { return doc_ ? JsonVal(yyjson_doc_get_root(doc_)) : JsonVal(); }
+    JsonVal root() const { return JsonVal(doc_.get()); }
 
     bool isObject() const { return root().isObject(); }
     bool isArray() const { return root().isArray(); }
@@ -136,156 +701,134 @@ public:
 
     std::string dump(bool pretty = false, bool escapeUnicode = false) const {
         if (!doc_) return "{}";
-        yyjson_mut_doc* mdoc = yyjson_doc_mut_copy(doc_, nullptr);
-        if (!mdoc) return "{}";
-        yyjson_write_flag flags = (pretty ? YYJSON_WRITE_PRETTY_TWO_SPACES : 0) |
-                                  (escapeUnicode ? YYJSON_WRITE_ESCAPE_UNICODE : 0);
-        size_t len = 0;
-        char* str = yyjson_mut_write(mdoc, flags, &len);
-        yyjson_mut_doc_free(mdoc);
-        if (!str) return "{}";
-        std::string out(str, len);
-        std::free(str);
-        return out;
+        return detail::dumpJson(*doc_, pretty, escapeUnicode);
     }
 
-    yyjson_mut_doc* mutCopyRaw() const {
-        return doc_ ? yyjson_doc_mut_copy(doc_, nullptr) : nullptr;
+    std::unique_ptr<detail::JsonNode> mutCopyRaw() const {
+        return doc_ ? doc_->clone() : nullptr;
     }
 
 private:
-    yyjson_doc* doc_ = nullptr;
+    std::unique_ptr<detail::JsonNode> doc_;
 };
 
 class MutJsonVal {
 public:
     MutJsonVal() = default;
-    MutJsonVal(yyjson_mut_doc* doc, yyjson_mut_val* val) : doc_(doc), val_(val) {}
+    explicit MutJsonVal(detail::JsonNode* val) : val_(val) {}
 
-    explicit operator bool() const { return doc_ != nullptr && val_ != nullptr; }
+    explicit operator bool() const { return val_ != nullptr; }
 
-    MutJsonVal& set(const char* key, yyjson_mut_val* v) {
-        if (doc_ && val_ && v) yyjson_mut_obj_put(val_, yyjson_mut_strcpy(doc_, key), v);
+    MutJsonVal& set(const char* key, std::unique_ptr<detail::JsonNode> v) {
+        if (val_ && val_->kind == detail::JsonKind::Object && key && v) {
+            for (auto& kv : val_->obj) {
+                if (kv.first == key) {
+                    kv.second = std::move(v);
+                    return *this;
+                }
+            }
+            val_->obj.emplace_back(key, std::move(v));
+        }
         return *this;
     }
-    MutJsonVal& set(const char* key, bool v) { return set(key, yyjson_mut_bool(doc_, v)); }
-    MutJsonVal& set(const char* key, int v) { return set(key, yyjson_mut_sint(doc_, v)); }
-    MutJsonVal& set(const char* key, uint16_t v) { return set(key, yyjson_mut_uint(doc_, v)); }
-    MutJsonVal& set(const char* key, int64_t v) { return set(key, yyjson_mut_sint(doc_, v)); }
-    MutJsonVal& set(const char* key, uint64_t v) { return set(key, yyjson_mut_uint(doc_, v)); }
-    MutJsonVal& set(const char* key, double v) { return set(key, yyjson_mut_real(doc_, v)); }
+    MutJsonVal& set(const char* key, bool v) { return set(key, detail::JsonNode::makeBool(v)); }
+    MutJsonVal& set(const char* key, int v) { return set(key, detail::JsonNode::makeInt(v)); }
+    MutJsonVal& set(const char* key, uint16_t v) { return set(key, detail::JsonNode::makeUint(v)); }
+    MutJsonVal& set(const char* key, int64_t v) { return set(key, detail::JsonNode::makeInt(v)); }
+    MutJsonVal& set(const char* key, uint64_t v) { return set(key, detail::JsonNode::makeUint(v)); }
+    MutJsonVal& set(const char* key, double v) { return set(key, detail::JsonNode::makeDouble(v)); }
     MutJsonVal& set(const char* key, const char* v) {
-        return set(key, yyjson_mut_strcpy(doc_, v ? v : ""));
+        return set(key, detail::JsonNode::makeString(v ? v : ""));
     }
     MutJsonVal& set(const char* key, std::string_view v) {
-        return set(key, yyjson_mut_strncpy(doc_, v.data(), v.size()));
+        return set(key, detail::JsonNode::makeString(std::string(v)));
     }
     MutJsonVal& set(const char* key, const std::string& v) {
-        return set(key, std::string_view(v));
+        return set(key, detail::JsonNode::makeString(v));
     }
 
     void erase(const char* key) {
-        if (val_) yyjson_mut_obj_remove_key(val_, key);
+        if (!val_ || val_->kind != detail::JsonKind::Object || !key) return;
+        for (auto it = val_->obj.begin(); it != val_->obj.end(); ++it) {
+            if (it->first == key) {
+                val_->obj.erase(it);
+                return;
+            }
+        }
     }
 
     MutJsonVal addObj(const char* key) {
-        auto* o = yyjson_mut_obj(doc_);
-        set(key, o);
-        return MutJsonVal(doc_, o);
+        if (!val_ || val_->kind != detail::JsonKind::Object || !key) return {};
+        auto o = detail::JsonNode::makeObject();
+        auto* raw = o.get();
+        set(key, std::move(o));
+        return MutJsonVal(raw);
     }
     MutJsonVal addArr(const char* key) {
-        auto* a = yyjson_mut_arr(doc_);
-        set(key, a);
-        return MutJsonVal(doc_, a);
+        if (!val_ || val_->kind != detail::JsonKind::Object || !key) return {};
+        auto a = detail::JsonNode::makeArray();
+        auto* raw = a.get();
+        set(key, std::move(a));
+        return MutJsonVal(raw);
     }
 
-    MutJsonVal& push(yyjson_mut_val* v) {
-        if (val_ && v) yyjson_mut_arr_append(val_, v);
+    MutJsonVal& push(std::unique_ptr<detail::JsonNode> v) {
+        if (val_ && val_->kind == detail::JsonKind::Array && v) {
+            val_->arr.push_back(std::move(v));
+        }
         return *this;
     }
-    MutJsonVal& push(bool v) { return push(yyjson_mut_bool(doc_, v)); }
-    MutJsonVal& push(int v) { return push(yyjson_mut_sint(doc_, v)); }
-    MutJsonVal& push(int64_t v) { return push(yyjson_mut_sint(doc_, v)); }
-    MutJsonVal& push(uint64_t v) { return push(yyjson_mut_uint(doc_, v)); }
-    MutJsonVal& push(double v) { return push(yyjson_mut_real(doc_, v)); }
-    MutJsonVal& push(const char* v) { return push(yyjson_mut_strcpy(doc_, v ? v : "")); }
-    MutJsonVal& push(std::string_view v) {
-        return push(yyjson_mut_strncpy(doc_, v.data(), v.size()));
-    }
-    MutJsonVal& push(const std::string& v) { return push(std::string_view(v)); }
+    MutJsonVal& push(bool v) { return push(detail::JsonNode::makeBool(v)); }
+    MutJsonVal& push(int v) { return push(detail::JsonNode::makeInt(v)); }
+    MutJsonVal& push(int64_t v) { return push(detail::JsonNode::makeInt(v)); }
+    MutJsonVal& push(uint64_t v) { return push(detail::JsonNode::makeUint(v)); }
+    MutJsonVal& push(double v) { return push(detail::JsonNode::makeDouble(v)); }
+    MutJsonVal& push(const char* v) { return push(detail::JsonNode::makeString(v ? v : "")); }
+    MutJsonVal& push(std::string_view v) { return push(detail::JsonNode::makeString(std::string(v))); }
+    MutJsonVal& push(const std::string& v) { return push(detail::JsonNode::makeString(v)); }
 
     MutJsonVal pushObj() {
-        auto* o = yyjson_mut_obj(doc_);
-        if (val_ && o) yyjson_mut_arr_append(val_, o);
-        return MutJsonVal(doc_, o);
+        if (!val_ || val_->kind != detail::JsonKind::Array) return {};
+        auto o = detail::JsonNode::makeObject();
+        auto* raw = o.get();
+        val_->arr.push_back(std::move(o));
+        return MutJsonVal(raw);
     }
 
 private:
-    yyjson_mut_doc* doc_ = nullptr;
-    yyjson_mut_val* val_ = nullptr;
+    detail::JsonNode* val_ = nullptr;
 };
 
 class MutJsonDoc {
 public:
-    MutJsonDoc() : doc_(yyjson_mut_doc_new(nullptr)) {}
-    explicit MutJsonDoc(yyjson_mut_doc* d) : doc_(d) {}
-    ~MutJsonDoc() { if (doc_) yyjson_mut_doc_free(doc_); }
+    MutJsonDoc() = default;
+    explicit MutJsonDoc(std::unique_ptr<detail::JsonNode> d) : doc_(std::move(d)) {}
 
     MutJsonDoc(const MutJsonDoc&) = delete;
     MutJsonDoc& operator=(const MutJsonDoc&) = delete;
-    MutJsonDoc(MutJsonDoc&& o) noexcept : doc_(std::exchange(o.doc_, nullptr)) {}
-    MutJsonDoc& operator=(MutJsonDoc&& o) noexcept {
-        if (this != &o) {
-            if (doc_) yyjson_mut_doc_free(doc_);
-            doc_ = std::exchange(o.doc_, nullptr);
-        }
-        return *this;
-    }
+    MutJsonDoc(MutJsonDoc&&) noexcept = default;
+    MutJsonDoc& operator=(MutJsonDoc&&) noexcept = default;
 
-    static MutJsonDoc object() {
-        MutJsonDoc d;
-        yyjson_mut_doc_set_root(d.doc_, yyjson_mut_obj(d.doc_));
-        return d;
-    }
-    static MutJsonDoc array() {
-        MutJsonDoc d;
-        yyjson_mut_doc_set_root(d.doc_, yyjson_mut_arr(d.doc_));
-        return d;
-    }
+    static MutJsonDoc object() { return MutJsonDoc(detail::JsonNode::makeObject()); }
+    static MutJsonDoc array() { return MutJsonDoc(detail::JsonNode::makeArray()); }
     static MutJsonDoc parseObjectOrEmpty(std::string_view text) {
         if (!text.empty()) {
-            if (auto* idoc = yyjson_read(text.data(), text.size(), 0)) {
-                yyjson_val* r = yyjson_doc_get_root(idoc);
-                if (r && yyjson_is_obj(r)) {
-                    auto* mdoc = yyjson_doc_mut_copy(idoc, nullptr);
-                    yyjson_doc_free(idoc);
-                    if (mdoc) return MutJsonDoc(mdoc);
-                } else {
-                    yyjson_doc_free(idoc);
-                }
+            if (auto root = detail::JsonParser(text).parse(); root && root->kind == detail::JsonKind::Object) {
+                return MutJsonDoc(std::move(root));
             }
         }
         return object();
     }
 
-    MutJsonVal root() const {
-        return MutJsonVal(doc_, doc_ ? yyjson_mut_doc_get_root(doc_) : nullptr);
-    }
+    MutJsonVal root() const { return MutJsonVal(doc_.get()); }
 
     std::string dump(bool pretty = false, bool escapeUnicode = false) const {
         if (!doc_) return "{}";
-        yyjson_write_flag flags = (pretty ? YYJSON_WRITE_PRETTY_TWO_SPACES : 0) |
-                                  (escapeUnicode ? YYJSON_WRITE_ESCAPE_UNICODE : 0);
-        size_t len = 0;
-        char* str = yyjson_mut_write(doc_, flags, &len);
-        if (!str) return "{}";
-        std::string out(str, len);
-        std::free(str);
-        return out;
+        return detail::dumpJson(*doc_, pretty, escapeUnicode);
     }
 
 private:
-    yyjson_mut_doc* doc_ = nullptr;
+    std::unique_ptr<detail::JsonNode> doc_;
 };
 
 } // namespace tv

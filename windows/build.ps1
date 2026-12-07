@@ -17,8 +17,6 @@ function Fetch([string]$Url,[string]$File,[string]$Hash) {
 }
 $deps="$Cache/headers"
 New-Item -ItemType Directory -Force $deps | Out-Null
-Fetch 'https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.h' "$deps/yyjson.h" 'ef803cda5c06b8962face6dfa39c3284b3bcf3e73f4d7317664690cc779679ca'
-Fetch 'https://raw.githubusercontent.com/ibireme/yyjson/0.13.0/src/yyjson.c' "$deps/yyjson.c" 'd2d58ef0a3b2267862dc363832c4f3185fd375aea933d5d3419d1a940d6ece2e'
 Fetch 'https://raw.githubusercontent.com/nayuki/QR-Code-generator/v1.8.0/c/qrcodegen.c' "$deps/qrcodegen.c" '300eff07ee25baaa7578f20284411638154716379437391e7e689c0e6ce81403'
 Fetch 'https://raw.githubusercontent.com/nayuki/QR-Code-generator/v1.8.0/c/qrcodegen.h' "$deps/qrcodegen.h" 'e82df4bff37d18b5863b9e7486fe6bda1b6cda8c3b9ecebfec473907265cb589'
 
