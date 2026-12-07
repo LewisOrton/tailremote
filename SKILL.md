@@ -5,7 +5,7 @@ description: Autonomously install, configure networking, start, inspect, and tro
 
 # TailRemote Agent Skill
 
-TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (0.45 MB macOS / 0.57 MB Windows), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+) and Windows (x64, 10/11). Official releases are code-signed (Apple Developer ID / Windows Authenticode OV) and ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).
+TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (~0.5 MB), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+) and Windows (x64, 10/11). Official releases are code-signed (Apple Developer ID / Windows Authenticode EV) and ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).
 
 ## Principles
 - **Reply in the user's language.** Fail fast on unsupported OS/arch (Linux in development: `https://github.com/LewisOrton/tailremote`).
@@ -41,3 +41,11 @@ TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremot
   2. **IPv6**: Check `tailscale netcheck` / OS interface IPv6; enable locally if off. If no LAN IPv6 prefix, detect default gateway, open router admin, and help enable IPv6 to bypass double NAT/CGNAT.
   3. **Router UPnP / NAT-PMP**: Check `UPnP` / `PMP` / `PCP` and `MappingVariesByDestIP`. If still Hard NAT without IPv6, share router gateway URL + host LAN IP (for `UDP 41641` or VPN listen port), open router admin, and help enable UPnP / NAT-PMP.
 - Re-run `tailremote status --json` and the VPN CLI (`tailscale status` / `wg show` / etc.) to confirm direct P2P.
+
+## 5. Escalating Suspected Code Bugs
+- If local environment, network, proxy, firewall, and OS permission checks all pass and the failure still looks like a bug in TailRemote itself:
+  1. **Investigate the source**: Inspect `https://github.com/LewisOrton/tailremote` (via GitHub raw/API or a temporary shallow clone) to locate the likely file, code path, or root cause. Do **not** ask the user to patch or build from source locally unless they explicitly ask.
+  2. **Prepare a redacted bug report**: Summarize OS/arch, TailRemote version, viewer device/browser, exact error text, reproduction steps, relevant `tailremote status --json` snippet, and your suspected code location. **Always redact** private/LAN/public IPs, Tailnet DNS names, emails, and Direct Network `?token=` secrets as `<redacted>`.
+  3. **Route submission by user type**:
+     - **Developers / GitHub users**: Give a ready-to-paste report and direct them to `https://github.com/LewisOrton/tailremote/issues/new?template=bug_report.yml` (or offer a ready `gh issue create` command).
+     - **Non-developers / no GitHub account**: Give the exact ready-to-paste redacted report and direct them to `https://tailremote.com/feedback`.
