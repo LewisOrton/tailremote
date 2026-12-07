@@ -16,10 +16,25 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
   let pendingClipboardFiles = [];
   let lastLocalSig = null;
   let remoteOwnsClipboard = false;
+  let leftSinceRemoteOwnership = false;
   let remoteClipboardVersion = 0;
   let localSnapshot = Promise.resolve();
 
+  window.addEventListener('blur', () => {
+    if (remoteOwnsClipboard) leftSinceRemoteOwnership = true;
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && remoteOwnsClipboard) leftSinceRemoteOwnership = true;
+  });
+
   const textSig = (text) => `text:${text.length}:${text}`;
+  const filesSig = (files) => 'files:' + files.map((f) => `${f.name}:${f.size}:${f.lastModified}`).join('|');
+  function mimeToExt(type) {
+    const sub = String(type || '').toLowerCase().split('/')[1]?.split(';')[0]?.split('+')[0] || '';
+    if (sub === 'jpeg') return 'jpg';
+    if (/^[a-z0-9]+$/.test(sub)) return sub;
+    return 'png';
+  }
   async function imageSig(blob, type) {
     const head = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
     const tail = new Uint8Array(await blob.slice(Math.max(0, blob.size - 64)).arrayBuffer());
@@ -36,12 +51,15 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
       if (navigator.clipboard.read) {
         const items = await navigator.clipboard.read();
         for (const item of items) {
-          const imgType = item.types.find((t) => t === 'image/png' || t === 'image/jpeg');
+          const imgType =
+            item.types.find((type) => type === 'image/png') ||
+            item.types.find((type) => type === 'image/jpeg') ||
+            item.types.find((type) => type.startsWith('image/'));
           if (imgType) {
             const blob = await item.getType(imgType);
-            const ext = imgType === 'image/jpeg' ? 'jpg' : 'png';
+            const ext = mimeToExt(imgType);
             const file = new File([blob], `clipboard-${Date.now()}.${ext}`, { type: imgType });
-            return { kind: 'image', file, sig: await imageSig(blob, imgType) };
+            return { kind: 'files', files: [file], sig: await imageSig(blob, imgType) };
           }
         }
       }
@@ -156,12 +174,14 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
     }
   }
 
-  async function syncClipboardBeforePaste() {
+  async function syncClipboardBeforePaste(pastedPayload) {
     if (pendingClipboardFiles.length > 0) {
       const files = pendingClipboardFiles;
       pendingClipboardFiles = [];
       try {
         await uploadFiles(files, 'clipboard');
+        remoteOwnsClipboard = false;
+        leftSinceRemoteOwnership = false;
         return true;
       } catch (err) {
         if (pendingClipboardFiles.length === 0) pendingClipboardFiles = files;
@@ -170,20 +190,36 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
       }
     }
     await localSnapshot;
-    const local = await readLocalClipboard();
+    let local;
+    if (pastedPayload !== undefined) {
+      if (pastedPayload?.kind === 'files' && pastedPayload.files?.length > 0) {
+        const { files } = pastedPayload;
+        const sig =
+          files.length === 1 && files[0].type?.startsWith('image/')
+            ? await imageSig(files[0], files[0].type)
+            : filesSig(files);
+        local = { kind: 'files', files, sig };
+      } else if (pastedPayload?.kind === 'text' && pastedPayload.text) {
+        local = { kind: 'text', text: pastedPayload.text, sig: textSig(pastedPayload.text) };
+      } else {
+        local = { kind: 'empty', sig: '' };
+      }
+    } else {
+      local = await readLocalClipboard();
+    }
     if (!local || local.kind === 'empty') return true;
-    if (remoteOwnsClipboard && lastLocalSig !== null && local.sig === lastLocalSig) {
-      return true;
+    if (remoteOwnsClipboard) {
+      if (!leftSinceRemoteOwnership) return true;
+      if (lastLocalSig !== null && local.sig === lastLocalSig) return true;
     }
     try {
-      if (local.kind === 'image') {
-        const res = await uploadFile(local.file, 'clipboard');
-        await api('/api/clipboard', 'POST', { files: [res.name] });
-        showTransferToast(t('transfer.pastedOne', { name: res.name }), { autoHideMs: 3200 });
+      if (local.kind === 'files') {
+        await uploadFiles(local.files, 'clipboard');
       } else if (local.kind === 'text') {
         await api('/api/clipboard', 'POST', { text: local.text });
       }
       remoteOwnsClipboard = false;
+      leftSinceRemoteOwnership = false;
       lastLocalSig = local.sig;
       return true;
     } catch (err) {
@@ -194,9 +230,10 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
 
   function snapshotLocalForRemoteOwnership(version) {
     remoteOwnsClipboard = true;
+    leftSinceRemoteOwnership = Boolean(document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus()));
     localSnapshot = (async () => {
       const local = await readLocalClipboard();
-      if (version === remoteClipboardVersion && local) {
+      if (version === remoteClipboardVersion && local && local.kind !== 'empty') {
         lastLocalSig = local.sig;
       }
     })();
@@ -224,6 +261,7 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
         await navigator.clipboard.writeText(msg.text);
         if (version === remoteClipboardVersion) {
           remoteOwnsClipboard = false;
+          leftSinceRemoteOwnership = false;
           lastLocalSig = textSig(msg.text);
         }
       } catch {
@@ -235,6 +273,7 @@ export function installTransfer({ stage, getCurrent, getHostName }) {
           onAction: () => navigator.clipboard?.writeText(msg.text).then(() => {
             if (version === remoteClipboardVersion) {
               remoteOwnsClipboard = false;
+              leftSinceRemoteOwnership = false;
               lastLocalSig = textSig(msg.text);
             }
           }).catch(() => {}),

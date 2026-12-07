@@ -122,13 +122,57 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     queuedMove = null;
     enqueue(() => transmit(event));
   };
-  function paste(command) {
+  function paste(command, payloadPromise) {
     const generation = inputGeneration;
     enqueue(async () => {
+      const payload = payloadPromise ? await payloadPromise : undefined;
+      if (generation !== inputGeneration) return;
       let proceed;
-      try { proceed = await onBeforePaste(); } catch { proceed = false; }
+      try { proceed = await onBeforePaste(payload); } catch { proceed = false; }
       if (generation === inputGeneration && proceed !== false) command();
     });
+  }
+  function mimeToExt(type) {
+    const sub = String(type || '').toLowerCase().split('/')[1]?.split(';')[0]?.split('+')[0] || '';
+    if (sub === 'jpeg') return 'jpg';
+    if (/^[a-z0-9]+$/.test(sub)) return sub;
+    return 'png';
+  }
+  function extractClipboardData(dt) {
+    if (!dt) return { kind: 'empty' };
+    const rawFiles = Array.from(dt.files || []);
+    if (!rawFiles.length && dt.items) {
+      for (const item of dt.items) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) rawFiles.push(f);
+        }
+      }
+    }
+    if (rawFiles.length) {
+      const ts = Date.now();
+      const files = rawFiles.map((file, i) => {
+        if (file.name && file.name.trim()) return file;
+        const ext = mimeToExt(file.type);
+        const suffix = rawFiles.length > 1 ? `-${i + 1}` : '';
+        return new File([file], `clipboard-${ts}${suffix}.${ext}`, {
+          type: file.type,
+          lastModified: file.lastModified,
+        });
+      });
+      return { kind: 'files', files };
+    }
+    const text = dt.getData('text/plain');
+    if (text) return { kind: 'text', text };
+    return { kind: 'empty' };
+  }
+  let pendingPaste = null;
+  function clearPendingPaste() {
+    if (!pendingPaste) return;
+    const entry = pendingPaste;
+    pendingPaste = null;
+    clearTimeout(entry.timer);
+    entry.resolve(undefined);
   }
   const mouseDock = document.getElementById('mouseDock');
   const statsHud = document.getElementById('statsHud');
@@ -399,21 +443,42 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   function hardwareKey(event) {
     if (event.isComposing || !event.code || event.code === 'Unidentified' || event.keyCode === 229)
       return;
-    event.preventDefault();
     const down = event.type === 'keydown';
     if (down && !event.repeat && onBeforePaste && event.code === 'KeyV' &&
         (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       const mods = modifiers(event);
       held.add(event.code);
-      paste(() => transmit({ type: 'key', action: 'down', code: 'KeyV', modifiers: mods, repeat: false }));
+      clearPendingPaste();
+      let resolvePaste;
+      const payloadPromise = new Promise((resolve) => { resolvePaste = resolve; });
+      const entry = {
+        resolve(payload) {
+          if (pendingPaste === entry) pendingPaste = null;
+          clearTimeout(entry.timer);
+          resolvePaste(payload);
+        },
+        timer: setTimeout(() => entry.resolve(undefined), 80),
+      };
+      pendingPaste = entry;
+      paste(
+        () => transmit({ type: 'key', action: 'down', code: 'KeyV', modifiers: mods, repeat: false }),
+        payloadPromise,
+      );
       return;
     }
+    event.preventDefault();
     if (down) held.add(event.code);
     else held.delete(event.code);
     key(down ? 'down' : 'up', event.code, modifiers(event), event.repeat);
   }
   stage.addEventListener('keydown', hardwareKey);
   stage.addEventListener('keyup', hardwareKey);
+  window.addEventListener('paste', (event) => {
+    if (!onBeforePaste || !pendingPaste) return;
+    if (document.activeElement !== stage && !stage.contains(document.activeElement)) return;
+    event.preventDefault();
+    pendingPaste.resolve(extractClipboardData(event.clipboardData));
+  });
 
   let gesture;
   let holdTimer;
@@ -648,6 +713,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     clearPendingMove();
     if (cancelPaste) {
       inputGeneration++;
+      clearPendingPaste();
       pendingInput = null;
       queuedMove = null;
     }
