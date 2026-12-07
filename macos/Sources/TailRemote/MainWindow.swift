@@ -1479,6 +1479,7 @@ final class HubViewController: NSViewController {
         footerUpdateBox.translatesAutoresizingMaskIntoConstraints = false
         footerUpdateBox.setContentHuggingPriority(.required, for: .horizontal)
         footerUpdateBox.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerUpdateBox.pinSize(height: 24)
 
         displayErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -1694,11 +1695,7 @@ final class HubViewController: NSViewController {
         case .error(let message):
             let a11y = message.isEmpty ? lang.t("menu.checkUpdates") : message
             next = makeFooterIconButton(symbol: "exclamationmark.circle.fill", size: 15, tint: .systemOrange, tooltip: message, a11y: a11y) {
-                if let release = updater.lastAvailableRelease {
-                    updater.install(release: release)
-                } else {
-                    Task { await updater.checkForUpdates(manual: true) }
-                }
+                updater.retryInstall()
             }
         case .idle, .checking:
             let btn = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.06)
@@ -1721,7 +1718,11 @@ final class HubViewController: NSViewController {
         }
 
         footerUpdateBox.addSubview(next)
-        next.pinEdges(to: footerUpdateBox)
+        NSLayoutConstraint.activate([
+            next.leadingAnchor.constraint(equalTo: footerUpdateBox.leadingAnchor),
+            next.trailingAnchor.constraint(equalTo: footerUpdateBox.trailingAnchor),
+            next.centerYAnchor.constraint(equalTo: footerUpdateBox.centerYAnchor)
+        ])
         currentFooterUpdateView = next
     }
 

@@ -141,8 +141,8 @@ final class AppUpdater {
         case .downloading, .verifying, .installing: return true
         case .available(let release): install(release: release)
         case .error:
-            guard let release = lastAvailableRelease else { return false }
-            install(release: release)
+            guard lastAvailableRelease != nil else { return false }
+            retryInstall()
         default: return false
         }
         return true
@@ -200,9 +200,8 @@ final class AppUpdater {
             default:
                 break
             }
-            guard SemVer.isNewer(manifest.version, than: currentVersion),
-                  let asset = manifest.assetForCurrentMac(),
-                  !asset.resolvedURLs.isEmpty else {
+            guard let release = release(from: manifest) else {
+                lastAvailableRelease = nil
                 state = .idle
                 if manual {
                     showInfoAlert(
@@ -214,17 +213,11 @@ final class AppUpdater {
             }
 
             let skipped = SettingsStore.loadSkippedUpdateVersion()
-            if !manual && skipped == manifest.version {
+            if !manual && skipped == release.version {
                 state = .idle
                 return
             }
 
-            let release = UpdateRelease(
-                version: manifest.version,
-                notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
-                urls: asset.resolvedURLs,
-                sha256: asset.sha256.lowercased()
-            )
             lastAvailableRelease = release
             state = .available(release)
         } catch {
@@ -249,6 +242,50 @@ final class AppUpdater {
     func skipVersion(_ version: String) {
         SettingsStore.saveSkippedUpdateVersion(version)
         state = .idle
+    }
+
+    func retryInstall() {
+        switch state {
+        case .checking, .downloading, .verifying, .installing:
+            return
+        default:
+            break
+        }
+        activeTask?.cancel()
+        lastCheckedAt = Date()
+        state = .checking
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let manifest = try await self.fetchManifest()
+                guard !Task.isCancelled else { return }
+                guard let release = self.release(from: manifest) else {
+                    self.lastAvailableRelease = nil
+                    self.state = .idle
+                    return
+                }
+                self.install(release: release)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.state = .error(error.localizedDescription)
+                NSLog("TailRemote update retry failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    private func release(from manifest: UpdateManifest) -> UpdateRelease? {
+        guard SemVer.isNewer(manifest.version, than: currentVersion),
+              let asset = manifest.assetForCurrentMac(),
+              !asset.resolvedURLs.isEmpty else {
+            return nil
+        }
+        return UpdateRelease(
+            version: manifest.version,
+            notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
+            urls: asset.resolvedURLs,
+            sha256: asset.sha256.lowercased()
+        )
     }
 
     func install(release: UpdateRelease) {
