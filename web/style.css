@@ -1596,7 +1596,7 @@ body:not(.touch-mode) .touch-only {
   }
   dialog {
     top: calc(max(12px, env(safe-area-inset-top)) + 56px);
-    width: calc(100% - 20px);
+    width: min(368px, calc(100% - 20px));
     padding: 16px;
   }
   dialog button {
