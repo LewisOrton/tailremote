@@ -1,13 +1,72 @@
-import { setViewerOffer, supportsEfficientHEVC } from './codec.js';
 import { api } from './api.js';
-import { getLanguage, onLanguageChange, setHostLanguage, t } from './i18n.js';
+import { onLanguageChange, setHostLanguage, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
-import { inputSender, installInput } from './input.js';
+import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
 import { installMobileUI } from './mobile-ui.js';
-import { formatNetworkPath, installPanels } from './panels.js';
+import { installPanels } from './panels.js';
+import {
+  $,
+  clearCompletedUpdateVersion,
+  completedUpdateVersion,
+  hostUpdating,
+  initOverlay,
+  receiveHostUpdate,
+  refreshHud,
+  showAuth,
+  showConnection,
+} from './overlay.js';
+import {
+  claimTab,
+  codecName,
+  connect,
+  current,
+  initSession,
+  resetStartupRecovery,
+  retireOnPageHide,
+  setSuppressAutoReconnect,
+  stopSession,
+} from './session.js';
 
-const $ = (id) => document.getElementById(id);
+function measureViewerHz() {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (hz) => {
+      if (done) return;
+      done = true;
+      resolve(hz);
+    };
+    const fallback = setTimeout(() => finish(60), 400);
+    const deltas = [];
+    let last = 0;
+    const step = (now) => {
+      if (done) return;
+      if (last) deltas.push(now - last);
+      last = now;
+      if (deltas.length < 14) {
+        requestAnimationFrame(step);
+        return;
+      }
+      clearTimeout(fallback);
+      deltas.sort((a, b) => a - b);
+      const median = deltas[Math.floor(deltas.length / 2)];
+      const hz = median > 0 ? 1000 / median : 60;
+      finish(hz >= 110 ? 120 : hz >= 82 ? 90 : 60);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+const DEFAULTS = {
+  codec: 'auto',
+  fps: 60,
+  maxBitrate: 'auto',
+  audio: true,
+  touch: 'trackpad',
+  view: 'fit',
+  hud: false,
+};
+
 startViewer();
 
 function startViewer() {
@@ -22,190 +81,181 @@ function startViewer() {
   const stage = $('stage');
   const toolbar = $('toolbar');
   const panel = $('panel');
-  let host,
-    display,
-    prefs,
-    current,
-    input,
-    hideTimer,
-    hudTimer,
-    connectOverlayTimer,
-    slowConnectTimer,
-    slowConnectPoll,
-    viewerHz = 60,
-    version = 0;
-  let hostUpdating = false;
-  let updatePollTimer;
-  let updatePollGeneration = 0;
-  let autoReconnectTimer = null;
-  let disconnectTimer = null;
-  let autoReconnectAttempts = 0;
-  let pendingReconnect = false;
-  let suppressAutoReconnect = false;
-  const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
-  let completedUpdateVersion = sessionStorage.getItem('tailremote-updated-version');
-  sessionStorage.removeItem('tailremote-updated-version');
-
-  function clearAutoReconnect(resetAttempts = false) {
-    clearTimeout(autoReconnectTimer);
-    autoReconnectTimer = null;
-    clearTimeout(disconnectTimer);
-    disconnectTimer = null;
-    pendingReconnect = false;
-    if (resetAttempts) autoReconnectAttempts = 0;
-  }
-
-  function scheduleAutoReconnect(fallbackMessage) {
-    if (hostUpdating || suppressAutoReconnect || !display) return false;
-    clearTimeout(autoReconnectTimer);
-    autoReconnectTimer = null;
-    clearTimeout(disconnectTimer);
-    disconnectTimer = null;
-    if (document.visibilityState !== 'visible') {
-      pendingReconnect = true;
-      return true;
-    }
-    if (autoReconnectAttempts >= AUTO_RECONNECT_DELAYS.length) {
-      clearAutoReconnect(true);
-      showConnection(t('conn.lost'), true, {
-        context: 'Web Viewer reconnect',
-        error: fallbackMessage || 'Auto-reconnect exhausted',
-      });
-      return false;
-    }
-    const delay = AUTO_RECONNECT_DELAYS[autoReconnectAttempts++];
-    showConnection(host?.name ? t('conn.connectingTo', { name: host.name }) : t('conn.connecting'), false);
-    autoReconnectTimer = setTimeout(() => {
-      autoReconnectTimer = null;
-      if (!hostUpdating && !suppressAutoReconnect && display) connect();
-    }, delay);
-    return true;
-  }
-
-  function receiveHostUpdate(update) {
-    panels.refreshUpdate(update);
-    if (hostUpdating && ['error', 'available', 'idle'].includes(update?.state)) {
-      hostUpdating = false;
-      ++updatePollGeneration;
-      clearTimeout(updatePollTimer);
-      sessionStorage.removeItem('tailremote-updated-version');
-      completedUpdateVersion = null;
-      if (current?.pc.connectionState === 'connected') {
-        $('connection').hidden = true;
-        $('connectionSub').hidden = true;
-        current.armFirstFrameWatchdog?.();
-      }
-      else showConnection(t('update.failed'), true, {
-        context: 'Host update',
-        error: update.error || 'Update failed',
-      });
-      if (update.state === 'error') transfer.showToast(update.error || t('update.failed'), 5000);
-      return;
-    }
-    if (update?.state !== 'installing' || hostUpdating) return;
-    panels.closePanel();
-    sessionStorage.setItem('tailremote-updated-version', update.available || '');
-    showConnection(t('update.reconnectingTitle', { version: update.available || '' }));
-    hostUpdating = true;
-    $('connectionSub').textContent = t('update.reconnectingSub');
-    $('connectionSub').hidden = false;
-    const expectedVersion = update.available;
-    const pollGeneration = ++updatePollGeneration;
-    const deadline = Date.now() + 45000;
-    const poll = async () => {
-      if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        hostUpdating = false;
-        showConnection(t('conn.lost'), true, {
-          context: 'Host update reconnect',
-          error: 'Timed out waiting for host after update',
-        });
-        return;
-      }
-      try {
-        const response = await fetch('/api/status', { cache: 'no-store', signal: AbortSignal.timeout(Math.min(remaining, 2000)) });
-        if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-        if (response.ok) {
-          const status = await response.json();
-          if (!hostUpdating || pollGeneration !== updatePollGeneration) return;
-          if (expectedVersion && status.update?.current === expectedVersion) {
-            location.reload();
-            return;
-          }
-          receiveHostUpdate(status.update);
-        }
-      } catch {}
-      if (hostUpdating && pollGeneration === updatePollGeneration) {
-        updatePollTimer = setTimeout(poll, Math.min(350, Math.max(0, deadline - Date.now())));
-      }
-    };
-    updatePollTimer = setTimeout(poll, 400);
-  }
-
+  let host, display, prefs, input, panels, transfer;
+  let hideTimer;
+  let viewerHz = 60;
   let selectionGeneration = 0;
+
+  const getHost = () => host;
+  const getDisplay = () => display;
+  const setDisplay = (next) => { display = next; };
+  const getPrefs = () => prefs;
+  const getCurrent = () => current;
   const beginSelection = () => ++selectionGeneration;
+  const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
-  function measureViewerHz() {
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = (hz) => {
-        if (done) return;
-        done = true;
-        resolve(hz);
-      };
-      const fallback = setTimeout(() => finish(60), 400);
-      const deltas = [];
-      let last = 0;
-      const step = (now) => {
-        if (done) return;
-        if (last) deltas.push(now - last);
-        last = now;
-        if (deltas.length < 14) {
-          requestAnimationFrame(step);
-          return;
-        }
-        clearTimeout(fallback);
-        deltas.sort((a, b) => a - b);
-        const median = deltas[Math.floor(deltas.length / 2)];
-        const hz = median > 0 ? 1000 / median : 60;
-        finish(hz >= 110 ? 120 : hz >= 82 ? 90 : 60);
-      };
-      requestAnimationFrame(step);
-    });
-  }
+
   const viewerHzReady = measureViewerHz().then((hz) => {
     viewerHz = hz;
     return hz;
   });
+
   function availableFps() {
     const rawHost = Number(display?.refreshRate) || 60;
     const hostHz = rawHost >= 110 ? 120 : rawHost >= 82 ? 90 : 60;
     const cap = Math.min(hostHz, viewerHz);
     return [30, 60, 90, 120].filter((f) => f <= cap);
   }
-  const defaults = {
-    codec: 'auto',
-    fps: 60,
-    maxBitrate: 'auto',
-    audio: true,
-    touch: 'trackpad',
-    view: 'fit',
-    hud: false,
-  };
+
   const prefKey = () => 'tailremote.display.' + display.id;
+  function save() {
+    localStorage.setItem(prefKey(), JSON.stringify(prefs));
+  }
+  const setLabel = (id, text) => {
+    const el = $(id);
+    const label = el.querySelector('.btnLabel');
+    if (label) label.textContent = text;
+    else el.textContent = text;
+  };
+
+  function refreshBadges() {
+    if (!display || !prefs) return;
+    const mismatch = !phoneViewer && (display.width !== screen.width || display.height !== screen.height);
+    $('displayMismatchDot').hidden = !mismatch;
+    const capLabel = prefs.maxBitrate === 'auto' ? '' : prefs.maxBitrate + 'M · ';
+    setLabel('qualityButton', capLabel + prefs.fps + ' fps');
+    $('qualityButton').title = t('toolbar.streamTitle');
+  }
+
+  function refreshSound() {
+    const active = prefs.audio && !video.muted;
+    setLabel('sound', t('toolbar.sound'));
+    $('sound').setAttribute('aria-pressed', String(active));
+    $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
+  }
+
+  $('sound').onclick = async () => {
+    const session = current;
+    if (!prefs || !session?.id) return;
+    const enable = !(prefs.audio && !video.muted);
+    prefs.audio = enable;
+    save();
+    video.muted = !enable;
+    refreshSound();
+    if (!enable) return;
+    const sound = $('sound');
+    sound.title = t('toolbar.sound');
+    const playing = video.play().then(() => null, (error) => error);
+    try {
+      if (!session.audio) {
+        sound.disabled = true;
+        session.pc.addTransceiver('audio', { direction: 'recvonly' });
+        await session.pc.setLocalDescription(await session.pc.createOffer());
+        const answer = await api('/api/sessions/' + encodeURIComponent(session.id) + '/audio', 'POST', {
+          sdp: session.pc.localDescription.sdp,
+        });
+        if (current !== session) return;
+        await session.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+        session.audio = true;
+      }
+      const playbackError = await playing;
+      if (playbackError) throw playbackError;
+    } catch (error) {
+      if (current !== session) return;
+      video.muted = true;
+      prefs.audio = false;
+      save();
+      refreshSound();
+      sound.title = error.message;
+    } finally {
+      if (current === session) sound.disabled = false;
+    }
+  };
+
+  // On macOS Chrome --app= standalone windows, the native green traffic-light button enters
+  // OS fullscreen directly (avoiding double-fullscreen conflicts). On Windows, --app= windows
+  // have no native fullscreen button (only Maximize, which keeps the titlebar & taskbar), so
+  // keep the toolbar fullscreen toggle visible there.
+  const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const isMacStandalone = () =>
+    isMacClient &&
+    window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches;
+  const isOsFullscreen = () =>
+    !document.fullscreenElement &&
+    (window.matchMedia('(display-mode: fullscreen)').matches ||
+      (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
+  const syncFullscreenButton = () => {
+    const active = Boolean(document.fullscreenElement);
+    const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
+    setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
+    $('full').dataset.fullscreen = String(active);
+    $('full').hidden = hideFull;
+    const prev = $('full').previousElementSibling;
+    if (prev?.classList.contains('divider')) prev.hidden = hideFull;
+  };
+  document.addEventListener('fullscreenchange', () => {
+    const active = Boolean(document.fullscreenElement);
+    syncFullscreenButton();
+    if (active) navigator.keyboard?.lock?.(['Escape']).catch(() => {});
+    else navigator.keyboard?.unlock?.();
+  });
+  window.addEventListener('resize', syncFullscreenButton);
+  syncFullscreenButton();
+  $('full').onclick = async () => {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
+    stage.focus({ preventScroll: true });
+  };
+
+  let hasPlayedFirstFrame = false;
+  let initialHideUntil = 0;
+  let toolbarPinned = localStorage.getItem('tailremote.pinBar') === '1';
+  function refreshPin() {
+    const btn = $('pinBarButton');
+    btn.setAttribute('aria-pressed', String(toolbarPinned));
+    btn.title = toolbarPinned ? t('toolbar.unpinTitle') : t('toolbar.pinTitle');
+    if (toolbarPinned) {
+      clearTimeout(hideTimer);
+      toolbar.classList.remove('collapsed');
+      $('revealBar').classList.remove('visible');
+    } else {
+      scheduleHide();
+    }
+  }
+  $('pinBarButton').onclick = () => {
+    toolbarPinned = !toolbarPinned;
+    localStorage.setItem('tailremote.pinBar', toolbarPinned ? '1' : '0');
+    refreshPin();
+  };
+  function reveal(delay = 2400) {
+    toolbar.classList.remove('collapsed');
+    $('revealBar').classList.remove('visible');
+    scheduleHide(delay);
+  }
+  function scheduleHide(delay = 2400) {
+    clearTimeout(hideTimer);
+    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
+    const baseMs = typeof delay === 'number' ? delay : 2400;
+    const waitMs = Math.max(baseMs, initialHideUntil - performance.now());
+    hideTimer = setTimeout(() => {
+      if (toolbarPinned || toolbar.matches(':focus-within') || panel.open) return;
+      toolbar.classList.add('collapsed');
+      $('revealBar').classList.add('visible');
+    }, waitMs);
+  }
+  refreshPin();
 
   async function load() {
     const generation = beginSelection();
     stopSession();
     display = null;
-    suppressAutoReconnect = true;
+    setSuppressAutoReconnect(true);
     try {
       const status = await api('/api/status');
       if (!isSelectionCurrent(generation)) return;
       host = status;
       if (completedUpdateVersion && status.update?.current !== completedUpdateVersion) {
-        completedUpdateVersion = null;
+        clearCompletedUpdateVersion();
       }
       receiveHostUpdate(host.update);
       if (hostUpdating) return;
@@ -244,15 +294,6 @@ function startViewer() {
     }
   }
 
-  function save() {
-    localStorage.setItem(prefKey(), JSON.stringify(prefs));
-  }
-  const setLabel = (id, text) => {
-    const el = $(id);
-    const label = el.querySelector('.btnLabel');
-    if (label) label.textContent = text;
-    else el.textContent = text;
-  };
   async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
@@ -281,7 +322,7 @@ function startViewer() {
     const prevCodec = prefs?.codec;
     display = next;
     const saved = JSON.parse(localStorage.getItem(prefKey()) || '{}');
-    prefs = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, saved[key] ?? value]));
+    prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     const tiers = availableFps();
     if (!tiers.includes(prefs.fps)) prefs.fps = tiers[tiers.length - 1];
     if (!['auto', '20', '6', '1'].includes(String(prefs.maxBitrate))) prefs.maxBitrate = 'auto';
@@ -330,7 +371,7 @@ function startViewer() {
           if (prevSession.switching) prevSession.switching = null;
         }
         if (!isSelectionCurrent(generation) || current !== prevSession) return;
-        tabChannel?.postMessage({ type: 'claim', tabId, displayId: display.id });
+        claimTab(display.id);
         prevSession.applyAudio?.();
         prevSession.sendRaw?.('request-keyframe');
         return;
@@ -342,900 +383,58 @@ function startViewer() {
     await connect();
   }
 
-  let hudPrev = null;
-  function setRevealNetState(state) {
-    const bar = $('revealBar');
-    if (!bar) return;
-    if (!state || state === 'ok') delete bar.dataset.net;
-    else bar.dataset.net = state;
-  }
-  let hudPath = '';
-  let hudPathSession = null;
-  let hudPathFetchedAt = 0;
-  function setRevealRelayState(path) {
-    const bar = $('revealBar');
-    if (!bar) return;
-    const isRelay = typeof path === 'string' && path.startsWith('relay:');
-    if (isRelay) {
-      bar.dataset.relay = 'true';
-      bar.title = t('toolbar.showControls') + ' (' + formatNetworkPath(path) + ')';
-    } else {
-      delete bar.dataset.relay;
-      bar.title = t('toolbar.showControls');
-    }
-  }
-  function refreshHud() {
-    clearInterval(hudTimer);
-    hudPrev = null;
-    const hud = $('statsHud');
-    const showHud = Boolean(prefs?.hud);
-    hud.hidden = !showHud;
-    if (showHud) {
-      $('statsHudText').textContent = t('hud.connecting');
-      $('statsHudDot').className = 'hudDot';
-    }
-    const sampleHud = async () => {
-      if (document.visibilityState !== 'visible') return;
-      const session = current;
-      if (!session) {
-        setRevealNetState('ok');
-        setRevealRelayState('');
-        hudPath = '';
-        hudPathSession = null;
-        return;
-      }
-      if (session.pc.connectionState === 'disconnected' || session.pc.connectionState === 'failed') {
-        setRevealNetState('err');
-        return;
-      }
-      if (session.id) {
-        const nowMs = Date.now();
-        if (hudPathSession !== session || nowMs - hudPathFetchedAt >= 5000) {
-          hudPathSession = session;
-          hudPathFetchedAt = nowMs;
-          api('/api/sessions/' + encodeURIComponent(session.id) + '/stats')
-            .then((rec) => {
-              if (current !== session) return;
-              hudPath = rec.networkPath || '';
-              setRevealRelayState(hudPath);
-            })
-            .catch(() => {});
-        }
-      }
+  function createDisplayConfigHandler(session) {
+    const selection = selectionGeneration;
+    return async () => {
+      if (current !== session || !isSelectionCurrent(selection)) return;
       try {
-        const report = await session.pc.getStats();
-        if (session !== current) return;
-        let videoIn, codec, pair;
-        for (const s of report.values()) {
-          if (s.type === 'inbound-rtp' && s.kind === 'video') videoIn = s;
-          if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
+        const status = await api('/api/status');
+        if (current !== session || !isSelectionCurrent(selection)) return;
+        const next = status.displays.find((d) => d.id === display.id);
+        if (next) await selectDisplay(next, false, beginSelection(), false);
+        else {
+          stopSession();
+          display = null;
+          setSuppressAutoReconnect(true);
+          showConnection(t('conn.displayGone'), true);
         }
-        if (videoIn?.codecId) codec = report.get(videoIn.codecId);
-        if (!videoIn) return;
-        const now = videoIn.timestamp;
-        const bytes = videoIn.bytesReceived ?? 0;
-        const recv = videoIn.packetsReceived ?? 0;
-        const lost = videoIn.packetsLost ?? 0;
-        let mbps = null, lossPct = 0;
-        if (hudPrev && hudPrev.session === session && now > hudPrev.now) {
-          const dt = (now - hudPrev.now) / 1000;
-          mbps = ((bytes - hudPrev.bytes) * 8) / (dt * 1e6);
-          const dRecv = Math.max(0, recv - hudPrev.recv);
-          const dLost = Math.max(0, lost - hudPrev.lost);
-          lossPct = dRecv + dLost > 0 ? (dLost * 100) / (dRecv + dLost) : 0;
+      } catch (err) {
+        if (current === session && isSelectionCurrent(selection)) {
+          showConnection(t('conn.failed'), true, { context: 'Display refresh', error: err.message || String(err) });
         }
-        hudPrev = { session, now, bytes, recv, lost };
-        const fps = Number.isFinite(videoIn.framesPerSecond) ? Math.round(videoIn.framesPerSecond) : null;
-        const rtt = Number.isFinite(pair?.currentRoundTripTime) ? Math.round(pair.currentRoundTripTime * 1000) : null;
-        const barState =
-          (rtt !== null && rtt >= 260) || lossPct >= 4
-            ? 'err'
-            : (rtt !== null && rtt >= 120) || lossPct >= 1
-              ? 'warn'
-              : 'ok';
-        setRevealNetState(barState);
-        if (!prefs?.hud) return;
-        const relayLabel = hudPath.startsWith('relay:') ? formatNetworkPath(hudPath) : null;
-        const parts = [
-          codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
-          fps !== null ? fps + ' fps' : null,
-          rtt !== null ? rtt + ' ms' : null,
-          relayLabel,
-          mbps !== null ? mbps.toFixed(1) + ' Mbps' : null,
-          lossPct >= 0.1 ? t('hud.loss', { pct: lossPct.toFixed(1) }) : t('hud.loss', { pct: '0' }),
-        ].filter(Boolean);
-        $('statsHudText').textContent = parts.join(' · ') || t('hud.waiting');
-        const state =
-          (rtt !== null && rtt >= 100) || lossPct >= 3
-            ? 'err'
-            : (rtt !== null && rtt >= 40) || lossPct >= 1
-              ? 'warn'
-              : 'ok';
-        $('statsHudDot').className = 'hudDot ' + state;
-      } catch {
-        // Ignore transient stats errors while reconnecting.
       }
     };
-    if (document.visibilityState !== 'visible') return;
-    sampleHud();
-    hudTimer = setInterval(sampleHud, 1000);
   }
 
-  function refreshBadges() {
-    if (!display || !prefs) return;
-    const mismatch = !phoneViewer && (display.width !== screen.width || display.height !== screen.height);
-    $('displayMismatchDot').hidden = !mismatch;
-    const capLabel = prefs.maxBitrate === 'auto' ? '' : prefs.maxBitrate + 'M · ';
-    setLabel('qualityButton', capLabel + prefs.fps + ' fps');
-    $('qualityButton').title = t('toolbar.streamTitle');
-  }
-
-  let lastAIDiag = null;
-  let aiCopyResetTimer = null;
-  let lastIceState = 'none';
-  let lastConnState = 'none';
-
-  const redactToken = (s) => String(s ?? '').replace(/\btoken=[^\s&'"`,;)\]]+/gi, 'token=<redacted>');
-
-  async function copyTextToClipboard(text) {
-    if (navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(text);
-        return true;
-      } catch {}
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch {}
-    ta.remove();
-    return ok;
-  }
-
-  function buildAIPrompt(diag) {
-    const lang = getLanguage();
-    const isZh = lang === 'zh-Hans' || lang === 'zh-Hant';
-    const platform = `Web Viewer (${navigator.userAgent})`;
-    const version = host?.update?.current || host?.version || 'unknown';
-    const ctx = redactToken(diag.context || 'Web Viewer');
-    const err = redactToken(diag.error || 'Unknown error');
-    const statusParts = [
-      `url=${redactToken(location.href)}`,
-      `hostPlatform=${host?.platform || 'unknown'}`,
-      `ice=${current?.pc?.iceConnectionState || lastIceState}`,
-      `conn=${current?.pc?.connectionState || lastConnState}`,
-    ];
-    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, bitrate=${prefs.maxBitrate}`);
-    if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
-    const status = redactToken(statusParts.join(', '));
-    if (isZh) {
-      return `参考 https://tailremote.com/SKILL.md 排查以下问题：\n平台: ${platform}\n版本: ${version}\n场景: ${ctx}\n错误: ${err}\n状态: ${status}`;
-    }
-    return `Troubleshoot this issue using https://tailremote.com/SKILL.md:\nPlatform: ${platform}\nVersion: ${version}\nContext: ${ctx}\nError: ${err}\nStatus: ${status}`;
-  }
-
-  function showConnection(title, failed = false, aiDiag = null) {
-    if (hostUpdating) return;
-    $('connectionSub').hidden = true;
-    clearTimeout(connectOverlayTimer);
-    $('connection').hidden = false;
-    $('connection').classList.toggle('failed', failed);
-    $('connectionTitle').textContent = title;
-    $('authForm').hidden = true;
-    $('authError').hidden = true;
-    $('switchDirection').hidden = true;
-    $('keepDirection').hidden = true;
-    $('addVirtualButton').hidden = true;
-    $('fallbackH264Button').hidden = true;
-    $('reconnect').hidden = !failed;
-    const copyBtn = $('copyForAI');
-    clearTimeout(aiCopyResetTimer);
-    aiCopyResetTimer = null;
-    copyBtn.classList.remove('copied');
-    copyBtn.textContent = t('ai.copy');
-    if (failed && aiDiag) {
-      lastAIDiag = aiDiag;
-      copyBtn.hidden = false;
-    } else {
-      lastAIDiag = null;
-      copyBtn.hidden = true;
-    }
-    if (failed) clearSlowConnect();
-    reveal();
-  }
-
-  function clearSlowConnect() {
-    clearTimeout(slowConnectTimer);
-    clearInterval(slowConnectPoll);
-    slowConnectTimer = null;
-    slowConnectPoll = null;
-    $('fallbackH264Button').hidden = true;
-  }
-
-  function startSlowConnectDiag(session) {
-    clearSlowConnect();
-    const updateDiag = async () => {
-      if (hostUpdating || current !== session || $('connection').hidden || $('connection').classList.contains('failed')) {
-        clearSlowConnect();
-        return;
-      }
-      const ice = session.pc.iceConnectionState || 'new';
-      let pkts = 0;
-      let decoded = 0;
-      try {
-        const report = await session.pc.getStats();
-        for (const s of report.values()) {
-          if (s.type === 'inbound-rtp' && s.kind === 'video') {
-            pkts = s.packetsReceived || 0;
-            decoded = s.framesDecoded || 0;
-            break;
-          }
-        }
-      } catch {}
-      if (hostUpdating || current !== session || $('connection').hidden || $('connection').classList.contains('failed')) return;
-      const sub = $('connectionSub');
-      if (ice !== 'connected' && ice !== 'completed') {
-        sub.textContent = t('conn.diagIce', { state: ice });
-      } else if (pkts === 0) {
-        sub.textContent = t('conn.diagNoVideo');
+  initOverlay(getHost, getPrefs, () => panels, () => transfer, reveal, load);
+  initSession(
+    touchViewer,
+    getHost,
+    getDisplay,
+    getPrefs,
+    refreshSound,
+    scheduleHide,
+    () => {
+      if (!hasPlayedFirstFrame) {
+        hasPlayedFirstFrame = true;
+        initialHideUntil = performance.now() + 2800;
+        reveal(2800);
       } else {
-        sub.textContent = t('conn.diagDecode', { pkts, decoded });
+        scheduleHide();
       }
-      sub.hidden = false;
-      const hostCodecs = Array.isArray(host?.codecs) ? host.codecs : [];
-      const canH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
-      $('fallbackH264Button').hidden = !(canH264 && (prefs.codec !== 'H264' || String(prefs.maxBitrate) !== '1'));
-    };
-    slowConnectTimer = setTimeout(() => {
-      slowConnectTimer = null;
-      updateDiag();
-      slowConnectPoll = setInterval(updateDiag, 1000);
-    }, 4000);
-  }
-
-  function showAuth(message = '') {
-    showConnection(t('conn.authPrompt'), true);
-    $('reconnect').hidden = true;
-    $('authForm').hidden = false;
-    $('authError').textContent = message;
-    $('authError').hidden = !message;
-    $('authSubmit').disabled = false;
-    setTimeout(() => $('authToken').focus(), 0);
-  }
-
-  $('authForm').onsubmit = async (event) => {
-    event.preventDefault();
-    const token = $('authToken').value.trim();
-    if (!token) return;
-    $('authSubmit').disabled = true;
-    $('authError').hidden = true;
-    try {
-      await api('/api/auth', 'POST', { token });
-      $('authToken').value = '';
-      showConnection(t('conn.connecting'));
-      await load();
-    } catch (error) {
-      if (error.language) setHostLanguage(error.language);
-      showAuth(error.message || t('conn.badToken'));
-    }
-  };
-
-  const touchCursor = $('touchCursor');
-  const TOUCH_CURSORS = {
-    default: {
-      cx: 3.8, cy: 2.3,
-      svg: '<path d="M4 2.5L4 19.2L8.4 14.9L11.6 21.4L14.2 20.1L11 13.7L17.2 13.7Z" fill="#111114" stroke="#ffffff" stroke-width="1.65" stroke-linejoin="round"/>',
     },
-    pointer: {
-      cx: 9.2, cy: 2.2,
-      svg: '<path d="M8.2 11.2V3.3a1.45 1.45 0 0 1 2.9 0v5.1h.6a1.35 1.35 0 0 1 2.4.7h.5a1.35 1.35 0 0 1 2.3.8h.3a1.35 1.35 0 0 1 2.3 1v3.7c0 3.7-2.4 6.2-5.9 6.2H11c-2.1 0-3.7-1-4.8-2.9l-2.3-3.8a1.45 1.45 0 0 1 2.4-1.6l1.9 2.2Z" fill="#ffffff" stroke="#111114" stroke-width="1.2" stroke-linejoin="round"/><path d="M11.3 9.2v2.9M14.1 9.8v2.5M16.9 10.6v2" fill="none" stroke="#111114" stroke-width="0.95" stroke-linecap="round"/>',
-    },
-    text: {
-      cx: 12, cy: 12,
-      svg: '<path d="M9 4h6M9 20h6M12 4v16" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round"/><path d="M9 4h6M9 20h6M12 4v16" fill="none" stroke="#111114" stroke-width="1.6" stroke-linecap="round"/>',
-    },
-    grab: {
-      cx: 12, cy: 11,
-      svg: '<path d="M7.8 11.8V6.1a1.35 1.35 0 0 1 2.7 0v3.7h.3V4.9a1.35 1.35 0 0 1 2.7 0v4.9h.3V5.8a1.35 1.35 0 0 1 2.7 0v4.4h.3V7.6a1.3 1.3 0 0 1 2.6 0v6.6c0 3.5-2.3 6-5.8 6h-2.4c-2.1 0-3.7-1-4.8-2.8l-1.9-3.1a1.4 1.4 0 0 1 2.3-1.6l1 1.3Z" fill="#ffffff" stroke="#111114" stroke-width="1.15" stroke-linejoin="round"/><path d="M10.6 9.8v2.4M13.6 9.8v2.4M16.6 10.2v2.2" fill="none" stroke="#111114" stroke-width="0.9" stroke-linecap="round"/>',
-    },
-    grabbing: {
-      cx: 12, cy: 12,
-      svg: '<path d="M7.5 11.4V9.3a1.35 1.35 0 0 1 2.7 0v-.5a1.35 1.35 0 0 1 2.7 0v.2a1.35 1.35 0 0 1 2.7 0v.6a1.3 1.3 0 0 1 2.6 0v4.8c0 3.2-2.2 5.4-5.5 5.4h-2.4c-2.1 0-3.6-1-4.6-2.7l-1.3-2.3a1.35 1.35 0 0 1 2.3-1.4l.8 1Z" fill="#ffffff" stroke="#111114" stroke-width="1.15" stroke-linejoin="round"/><path d="M10.3 9.8v2.2M13 9.8v2.2M15.7 10.2v2" fill="none" stroke="#111114" stroke-width="0.9" stroke-linecap="round"/>',
-    },
-    'ew-resize': {
-      cx: 12, cy: 12,
-      svg: '<path d="M3 12l4-3.5V11h10V8.5L21 12l-4 3.5V13H7v2.5Z" fill="#111114" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>',
-    },
-    'ns-resize': {
-      cx: 12, cy: 12,
-      svg: '<path d="M12 3l3.5 4H13v10h2.5L12 21l-3.5-4H11V7H8.5Z" fill="#111114" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/>',
-    },
-    'nwse-resize': {
-      cx: 12, cy: 12,
-      svg: '<g transform="rotate(45 12 12)"><path d="M3 12l4-3.5V11h10V8.5L21 12l-4 3.5V13H7v2.5Z" fill="#111114" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></g>',
-    },
-    'nesw-resize': {
-      cx: 12, cy: 12,
-      svg: '<g transform="rotate(-45 12 12)"><path d="M3 12l4-3.5V11h10V8.5L21 12l-4 3.5V13H7v2.5Z" fill="#111114" stroke="#ffffff" stroke-width="1.4" stroke-linejoin="round"/></g>',
-    },
-    move: {
-      cx: 12, cy: 12,
-      svg: '<path d="M12 2.5l3 3.2h-2v4.3h4.3V8l3.2 3-3.2 3v-2H13v4.3h2L12 21.5l-3-3.2h2V14H6.7v2L3.5 13l3.2-3v2H11V5.7H9Z" fill="#111114" stroke="#ffffff" stroke-width="1.25" stroke-linejoin="round"/>',
-    },
-    crosshair: {
-      cx: 12, cy: 12,
-      svg: '<path d="M12 4v16M4 12h16" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round"/><path d="M12 4v16M4 12h16" stroke="#111114" stroke-width="1.5" stroke-linecap="round"/>',
-    },
-    'not-allowed': {
-      cx: 12, cy: 12,
-      svg: '<circle cx="12" cy="12" r="7.5" fill="rgba(17,17,20,0.85)" stroke="#ffffff" stroke-width="1.7"/><path d="M7.2 7.2l9.6 9.6" stroke="#f87171" stroke-width="2" stroke-linecap="round"/>',
-    },
-  };
-  let activeTouchCursorShape = 'default';
-  function setTouchCursorShape(shape) {
-    if (!touchCursor) return;
-    const key = TOUCH_CURSORS[shape] ? shape : 'default';
-    if (key === activeTouchCursorShape) return;
-    activeTouchCursorShape = key;
-    const spec = TOUCH_CURSORS[key];
-    const svg = touchCursor.querySelector('svg');
-    if (!svg) return;
-    touchCursor.style.setProperty('--cx', spec.cx + 'px');
-    touchCursor.style.setProperty('--cy', spec.cy + 'px');
-    svg.innerHTML = spec.svg;
-  }
+    createDisplayConfigHandler,
+    () => input,
+    () => transfer,
+  );
 
-  function resetRemoteCursor() {
-    stage.classList.remove('cursor-embedded');
-    stage.style.cursor = '';
-    setTouchCursorShape('default');
-  }
-
-  let startupRecoveryAttempts = 0;
-
-  function clearFirstFrameWatchdog(session, resetAttempts = false) {
-    if (session?.firstFrameTimer) {
-      clearTimeout(session.firstFrameTimer);
-      session.firstFrameTimer = null;
-    }
-    if (resetAttempts) startupRecoveryAttempts = 0;
-  }
-
-  function stopSession() {
-    clearSlowConnect();
-    clearAutoReconnect(true);
-    clearFirstFrameWatchdog(current, true);
-    ++version;
-    clearTimeout(connectOverlayTimer);
-    retire(current);
-    current = null;
-    resetRemoteCursor();
-    video.srcObject = null;
-    $('sound').disabled = true;
-  }
-
-  function retire(session, pageExit = false) {
-    if (!session) return;
-    clearFirstFrameWatchdog(session, false);
-    if (session === current) input.releaseAll({ cancelPaste: true });
-    session.pc.close();
-    if (session.id) {
-      const path = '/api/sessions/' + encodeURIComponent(session.id);
-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
-    }
-  }
-
-  const tabId = Math.random().toString(36).slice(2);
-  const tabChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('tailremote.sessions') : null;
-  if (tabChannel) {
-    tabChannel.onmessage = ({ data }) => {
-      if (!data || data.type !== 'claim' || data.tabId === tabId) return;
-      if (!display || data.displayId !== display.id || !current) return;
-      suppressAutoReconnect = true;
-      clearAutoReconnect(true);
-      ++version;
-      retire(current);
-      current = null;
-      resetRemoteCursor();
-      video.srcObject = null;
-      $('sound').disabled = true;
-      showConnection(t('conn.activeOtherTab'), true);
-    };
-  }
-
-  async function connect(switchDirection = false) {
-    suppressAutoReconnect = false;
-    clearAutoReconnect(false);
-    const generation = ++version;
-    const hadPicture = Boolean(video.srcObject && video.videoWidth > 0 && $('connection').hidden);
-    clearTimeout(connectOverlayTimer);
-    retire(current);
-    current = null;
-    resetRemoteCursor();
-    if (!hadPicture) video.srcObject = null;
-    $('sound').disabled = true;
-    tabChannel?.postMessage({ type: 'claim', tabId, displayId: display.id });
-    if (hadPicture) {
-      connectOverlayTimer = setTimeout(() => {
-        if (generation === version) showConnection(t('conn.connectingTo', { name: host.name }));
-      }, 1500);
-    } else if (completedUpdateVersion) {
-      showConnection(t('update.reconnectingTitle', { version: completedUpdateVersion }));
-      $('connectionSub').textContent = t('update.reconnectingSub');
-      $('connectionSub').hidden = false;
-    } else {
-      showConnection(t('conn.connectingTo', { name: host.name }));
-    }
-    try {
-      if (!window.RTCPeerConnection) throw new Error(t('conn.noWebRTC'));
-      const pc = new RTCPeerConnection({ iceServers: [] });
-      const channel = pc.createDataChannel('input');
-      const mouseChannel = pc.createDataChannel('mouse', { ordered: false, maxRetransmits: 0 });
-      const session = {
-        pc,
-        sendInput: inputSender(channel, mouseChannel),
-        sendRaw: (text) => {
-          if (channel.readyState === 'open') channel.send(text);
-        },
-        audio: prefs.audio,
-        id: null,
-      };
-      current = session;
-      startSlowConnectDiag(session);
-      const selection = selectionGeneration;
-      const directionSwitched = () => {
-        if (current !== session) return;
-        suppressAutoReconnect = true;
-        clearAutoReconnect(true);
-        clearFirstFrameWatchdog(session, true);
-        ++version;
-        current = null;
-        input.releaseAll({ cancelPaste: true });
-        session.pc.close();
-        video.srcObject = null;
-        resetRemoteCursor();
-        showConnection(t('conn.directionSwitched'), true);
-      };
-      channel.onmessage = async ({ data }) => {
-        if (session !== current) return;
-        if (typeof data === 'string' && data.startsWith('{')) {
-          try {
-            const msg = JSON.parse(data);
-            if (msg?.type === 'host-update-state' && current === session) {
-              receiveHostUpdate(msg.update);
-              return;
-            }
-            if (msg?.type === 'direction-switched') {
-              directionSwitched();
-              return;
-            }
-            if (msg?.type === 'host-language' && typeof msg.language === 'string') {
-              setHostLanguage(msg.language);
-              return;
-            }
-            if (msg?.type === 'cursor-embedded' && current === session) {
-              stage.classList.toggle('cursor-embedded', !!msg.embedded);
-              return;
-            }
-            if (msg?.type === 'cursor-shape' && current === session && typeof msg.cursor === 'string') {
-              const allowed = new Set([
-                'default', 'text', 'pointer', 'ew-resize', 'ns-resize', 'nwse-resize',
-                'nesw-resize', 'move', 'wait', 'progress', 'crosshair', 'not-allowed', 'grab', 'grabbing'
-              ]);
-              const nextCursor = allowed.has(msg.cursor) ? msg.cursor : 'default';
-              stage.style.cursor = allowed.has(msg.cursor) ? msg.cursor : '';
-              setTouchCursorShape(nextCursor);
-              return;
-            }
-            await transfer.handleRemoteMessage(msg);
-          } catch {
-            // Ignore malformed control payload.
-          }
-          return;
-        }
-        if (data === 'display-configuration-changed' && current === session && isSelectionCurrent(selection)) {
-          try {
-            const status = await api('/api/status');
-            if (current !== session || !isSelectionCurrent(selection)) return;
-            const next = status.displays.find(d => d.id === display.id);
-            if (next) await selectDisplay(next, false, beginSelection(), false);
-            else {
-              stopSession();
-              display = null;
-              suppressAutoReconnect = true;
-              showConnection(t('conn.displayGone'), true);
-            }
-          } catch (err) { if (current === session && isSelectionCurrent(selection)) showConnection(t('conn.failed'), true, { context: 'Display refresh', error: err.message || String(err) }); }
-          return;
-        }
-        if (data === 'direction-switched') directionSwitched();
-      };
-      const stream = new MediaStream();
-      let firstFrameReady = false;
-      const isStreamReady = () => video.srcObject === stream && video.videoWidth > 0 && video.readyState >= 2;
-      const markFirstFrameReady = () => {
-        if (firstFrameReady) return;
-        firstFrameReady = true;
-        clearFirstFrameWatchdog(session, true);
-        const acknowledge = () => session.sendRaw('video-ready');
-        if (channel.readyState === 'open') acknowledge();
-        else channel.addEventListener('open', acknowledge, { once: true });
-      };
-      session.onFirstFrame = () => {
-        if (video.srcObject === stream && video.videoWidth > 0) markFirstFrameReady();
-      };
-      const scheduleFirstFrameWatchdog = () => {
-        if (firstFrameReady || session.firstFrameTimer || current !== session ||
-            document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-        session.firstFrameTimer = setTimeout(async () => {
-          session.firstFrameTimer = null;
-          if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-          if (isStreamReady()) {
-            markFirstFrameReady();
-            ensureVideoPlaying();
-            return;
-          }
-          const decoded = await readDecodedFrames(pc);
-          if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-          if (decoded === null || decoded === 0) session.sendRaw('request-keyframe');
-          ensureVideoPlaying();
-          const retryWaitMs = 2500 + startupRecoveryAttempts * 2000;
-          session.firstFrameTimer = setTimeout(async () => {
-            session.firstFrameTimer = null;
-            if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-            if (isStreamReady()) {
-              markFirstFrameReady();
-              ensureVideoPlaying();
-              return;
-            }
-            const after = await readDecodedFrames(pc);
-            if (current !== session || firstFrameReady || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-            if (after === null || after === 0 || !isStreamReady()) {
-              if (startupRecoveryAttempts < 2) {
-                startupRecoveryAttempts++;
-                clearAutoReconnect(false);
-                connect();
-              } else {
-                stopSession();
-                showConnection(t('conn.lost'), true, {
-                  context: 'WebRTC video stream',
-                  error: 'No video frames decoded after recovery retries',
-                });
-              }
-            } else {
-              ensureVideoPlaying();
-            }
-          }, retryWaitMs);
-        }, 1500);
-      };
-      session.armFirstFrameWatchdog = scheduleFirstFrameWatchdog;
-      video.onloadeddata = () => {
-        if (current !== session || video.srcObject !== stream || !video.videoWidth) return;
-        clearTimeout(connectOverlayTimer);
-        video.onloadeddata = null;
-        markFirstFrameReady();
-      };
-      let autoplayBlocked = false;
-      const ensureVideoPlaying = () => {
-        if (current !== session || video.srcObject !== stream) return;
-        video.muted = !prefs.audio;
-        video.play().catch(() => {
-          if (current === session && !video.muted) {
-            autoplayBlocked = true;
-            video.muted = true;
-            refreshSound();
-            video.play().catch(() => {});
-          }
-        });
-      };
-      session.applyAudio = () => {
-        autoplayBlocked = false;
-        ensureVideoPlaying();
-        refreshSound();
-      };
-      session.tryAutoUnmute = () => {
-        if (!autoplayBlocked || current !== session || !prefs?.audio || !video.muted || !video.srcObject) return;
-        autoplayBlocked = false;
-        video.muted = false;
-        refreshSound();
-        video.play().catch(() => {
-          if (current === session) {
-            autoplayBlocked = true;
-            video.muted = true;
-            refreshSound();
-          }
-        });
-      };
-      pc.ontrack = ({ track }) => {
-        if (current !== session) return;
-        stream.addTrack(track);
-        if (track.kind === 'video') {
-          video.srcObject = stream;
-          ensureVideoPlaying();
-          track.onunmute = () => {
-            if (current === session && video.paused) ensureVideoPlaying();
-          };
-        }
-      };
-      pc.oniceconnectionstatechange = () => {
-        if (current === session) lastIceState = pc.iceConnectionState || 'none';
-      };
-      pc.onconnectionstatechange = () => {
-        if (current !== session) return;
-        lastConnState = pc.connectionState || 'none';
-        lastIceState = pc.iceConnectionState || lastIceState;
-        if (pc.connectionState === 'connected') {
-          clearAutoReconnect(true);
-          if (!video.srcObject && stream.getVideoTracks().length > 0) video.srcObject = stream;
-          ensureVideoPlaying();
-          scheduleFirstFrameWatchdog();
-          scheduleHide();
-        } else if (pc.connectionState === 'disconnected') {
-          if (hostUpdating) return;
-          clearTimeout(disconnectTimer);
-          disconnectTimer = setTimeout(() => {
-            if (hostUpdating || current !== session || pc.connectionState !== 'disconnected') return;
-            scheduleAutoReconnect(t('conn.lost'));
-          }, 1500);
-        } else if (pc.connectionState === 'failed') {
-          if (hostUpdating) return;
-          if (!scheduleAutoReconnect(t('conn.lost'))) {
-            video.pause();
-            video.srcObject = null;
-            showConnection(t('conn.lost'), true, {
-              context: 'WebRTC session',
-              error: `PeerConnection failed (ice=${pc.iceConnectionState || 'unknown'})`,
-            });
-          }
-        }
-      };
-      const transceiver = pc.addTransceiver('video', { direction: 'recvonly' });
-      const localCodecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs || [];
-      const streamGeometry = {
-        pixelWidth: Math.max(2, Math.floor(Math.round(display.pixelWidth) / 2) * 2),
-        pixelHeight: Math.max(2, Math.floor(Math.round(display.pixelHeight) / 2) * 2),
-      };
-      const autoHEVC = prefs.codec === 'auto' &&
-        await supportsEfficientHEVC(host.codecs, localCodecs, streamGeometry, prefs.fps);
-      const preferred = codecName(prefs.codec === 'auto' ? (autoHEVC ? 'H265' : 'H264') : prefs.codec);
-      if (localCodecs.length && transceiver.setCodecPreferences) {
-        const priority = (c) => {
-          const name = codecName(c.mimeType);
-          if (name !== preferred) return autoHEVC && name === 'H264' ? 2 : 3;
-          // VideoToolbox's low-latency H.264 path sends regular High in mode 1.
-          const fmtp = c.sdpFmtpLine || '';
-          return preferred === 'H264' && fmtp.includes('profile-level-id=6400') &&
-            fmtp.includes('packetization-mode=1') ? 0 : 1;
-        };
-        transceiver.setCodecPreferences([...localCodecs].sort((a, b) => priority(a) - priority(b)));
-      }
-      if (prefs.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
-      await setViewerOffer(pc, streamGeometry, prefs.fps, prefs.codec);
-      // The browser connects to the private UDP candidate in the host answer.
-      if (generation !== version) return;
-      const request = {
-        sdp: pc.localDescription.sdp,
-        displayID: display.id,
-        fps: prefs.fps,
-        audio: prefs.audio,
-        showCursor: false,
-      };
-      if (prefs.maxBitrate !== 'auto') request.maxBitrateMbps = Number(prefs.maxBitrate);
-      if (prefs.codec !== 'auto') request.codec = prefs.codec;
-      if (autoHEVC) request.preferredCodec = 'H265';
-      if (switchDirection) request.switchDirection = true;
-      const answer = await api('/api/offer', 'POST', request);
-      session.id = answer.sessionID;
-      if (generation !== version) {
-        retire(session);
-        return;
-      }
-      await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-      if (generation !== version) return;
-      $('sound').disabled = false;
-      ensureVideoPlaying();
-    } catch (error) {
-      if (generation !== version) return;
-      retire(current);
-      current = null;
-      resetRemoteCursor();
-      if (error.language) setHostLanguage(error.language);
-      if (error.status === 401 || error.authRequired) {
-        suppressAutoReconnect = true;
-        clearAutoReconnect(true);
-        showAuth();
-      } else if (error.code === 'reverse-control') {
-        suppressAutoReconnect = true;
-        clearAutoReconnect(true);
-        showConnection(t('conn.reverseControl', { name: host.name }), true);
-        $('reconnect').hidden = $('addVirtualButton').hidden = true;
-        $('switchDirection').hidden = $('keepDirection').hidden = false;
-      } else if (error.status && error.status >= 400 && error.status < 500) {
-        suppressAutoReconnect = true;
-        clearAutoReconnect(true);
-        showConnection(t('conn.failed'), true, {
-          context: 'WebRTC signaling',
-          error: error.message || `HTTP ${error.status}`,
-        });
-      } else if (!scheduleAutoReconnect(error.message)) {
-        showConnection(t('conn.failed'), true, {
-          context: 'WebRTC signaling',
-          error: error.message || String(error),
-        });
-      }
-    }
-  }
-
-  function codecName(name) {
-    return String(name)
-      .replace(/^video\//i, '')
-      .replaceAll('.', '')
-      .toUpperCase();
-  }
-  function refreshSound() {
-    const active = prefs.audio && !video.muted;
-    setLabel('sound', t('toolbar.sound'));
-    $('sound').setAttribute('aria-pressed', String(active));
-    $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
-  }
-  const unlockAutoplayAudio = () => current?.tryAutoUnmute?.();
-  stage.addEventListener('pointerdown', unlockAutoplayAudio, { capture: true, passive: true });
-  window.addEventListener('keydown', unlockAutoplayAudio, { capture: true, passive: true });
-
-  $('sound').onclick = async () => {
-    const session = current;
-    if (!prefs || !session?.id) return;
-    const enable = !(prefs.audio && !video.muted);
-    prefs.audio = enable;
-    save();
-    video.muted = !enable;
-    refreshSound();
-    if (!enable) return;
-    const sound = $('sound');
-    sound.title = t('toolbar.sound');
-    const playing = video.play().then(() => null, (error) => error);
-    try {
-      if (!session.audio) {
-        sound.disabled = true;
-        session.pc.addTransceiver('audio', { direction: 'recvonly' });
-        await session.pc.setLocalDescription(await session.pc.createOffer());
-        const answer = await api('/api/sessions/' + encodeURIComponent(session.id) + '/audio', 'POST', {
-          sdp: session.pc.localDescription.sdp,
-        });
-        if (current !== session) return;
-        await session.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
-        session.audio = true;
-      }
-      const playbackError = await playing;
-      if (playbackError) throw playbackError;
-    } catch (error) {
-      if (current !== session) return;
-      video.muted = true;
-      prefs.audio = false;
-      save();
-      refreshSound();
-      sound.title = error.message;
-    } finally {
-      if (current === session) sound.disabled = false;
-    }
-  };
-  video.onplaying = () => {
-    if (hostUpdating) return;
-    current?.onFirstFrame?.();
-    clearAutoReconnect(true);
-    if (completedUpdateVersion !== null) {
-      transfer.showToast(t('update.completedToast', { version: completedUpdateVersion }), 5000);
-      completedUpdateVersion = null;
-    }
-    clearTimeout(connectOverlayTimer);
-    clearSlowConnect();
-    $('connection').hidden = true;
-    refreshSound();
-    if (!panel.open) stage.focus({ preventScroll: true });
-    if (!hasPlayedFirstFrame) {
-      hasPlayedFirstFrame = true;
-      initialHideUntil = performance.now() + 2800;
-      reveal(2800);
-    } else {
-      scheduleHide();
-    }
-  };
-  // On macOS Chrome --app= standalone windows, the native green traffic-light button enters
-  // OS fullscreen directly (avoiding double-fullscreen conflicts). On Windows, --app= windows
-  // have no native fullscreen button (only Maximize, which keeps the titlebar & taskbar), so
-  // keep the toolbar fullscreen toggle visible there.
-  const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const isMacStandalone = () =>
-    isMacClient &&
-    window.matchMedia('(display-mode: standalone), (display-mode: minimal-ui), (display-mode: window-controls-overlay)').matches;
-  const isOsFullscreen = () =>
-    !document.fullscreenElement &&
-    (window.matchMedia('(display-mode: fullscreen)').matches ||
-      (window.innerWidth >= screen.width - 2 && window.innerHeight >= screen.availHeight - 2));
-  const syncFullscreenButton = () => {
-    const active = Boolean(document.fullscreenElement);
-    const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
-    setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
-    $('full').dataset.fullscreen = String(active);
-    $('full').hidden = hideFull;
-    const prev = $('full').previousElementSibling;
-    if (prev?.classList.contains('divider')) prev.hidden = hideFull;
-  };
-  document.addEventListener('fullscreenchange', () => {
-    const active = Boolean(document.fullscreenElement);
-    syncFullscreenButton();
-    if (active) navigator.keyboard?.lock?.(['Escape']).catch(() => {});
-    else navigator.keyboard?.unlock?.();
-  });
-  window.addEventListener('resize', syncFullscreenButton);
-  syncFullscreenButton();
-  $('full').onclick = async () => {
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else if (!isMacStandalone() && !isOsFullscreen()) await $('viewer').requestFullscreen();
-    stage.focus({ preventScroll: true });
-  };
-  let hasPlayedFirstFrame = false;
-  let initialHideUntil = 0;
-  let toolbarPinned = localStorage.getItem('tailremote.pinBar') === '1';
-  function refreshPin() {
-    const btn = $('pinBarButton');
-    btn.setAttribute('aria-pressed', String(toolbarPinned));
-    btn.title = toolbarPinned ? t('toolbar.unpinTitle') : t('toolbar.pinTitle');
-    if (toolbarPinned) {
-      clearTimeout(hideTimer);
-      toolbar.classList.remove('collapsed');
-      $('revealBar').classList.remove('visible');
-    } else {
-      scheduleHide();
-    }
-  }
-  $('pinBarButton').onclick = () => {
-    toolbarPinned = !toolbarPinned;
-    localStorage.setItem('tailremote.pinBar', toolbarPinned ? '1' : '0');
-    refreshPin();
-  };
-  function reveal(delay = 2400) {
-    toolbar.classList.remove('collapsed');
-    $('revealBar').classList.remove('visible');
-    scheduleHide(delay);
-  }
-  function scheduleHide(delay = 2400) {
-    clearTimeout(hideTimer);
-    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
-    const baseMs = typeof delay === 'number' ? delay : 2400;
-    const waitMs = Math.max(baseMs, initialHideUntil - performance.now());
-    hideTimer = setTimeout(() => {
-      if (toolbarPinned || toolbar.matches(':focus-within') || panel.open) return;
-      toolbar.classList.add('collapsed');
-      $('revealBar').classList.add('visible');
-    }, waitMs);
-  }
-  refreshPin();
   $('revealBar').onclick = () => reveal();
   $('switchDirection').onclick = () => connect(true);
   $('keepDirection').onclick = () => showConnection(t('conn.kept'), true);
   $('reconnect').onclick = load;
-  $('copyForAI').onclick = async () => {
-    if (!lastAIDiag) return;
-    const ok = await copyTextToClipboard(buildAIPrompt(lastAIDiag));
-    if (!ok) return;
-    const btn = $('copyForAI');
-    btn.textContent = t('ai.copied');
-    btn.classList.add('copied');
-    clearTimeout(aiCopyResetTimer);
-    aiCopyResetTimer = setTimeout(() => {
-      aiCopyResetTimer = null;
-      btn.textContent = t('ai.copy');
-      btn.classList.remove('copied');
-    }, 2000);
-  };
   $('fallbackH264Button').onclick = () => {
     if (hostUpdating || !display || !prefs) return;
-    startupRecoveryAttempts = 0;
+    resetStartupRecovery();
     prefs.codec = 'H264';
     prefs.maxBitrate = '1';
     localStorage.setItem(prefKey(), JSON.stringify(prefs));
@@ -1267,12 +466,13 @@ function startViewer() {
   stage.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'mouse' && e.clientY < 22) reveal();
   });
+
   const zoom = touchViewer ? createZoom(stage, video) : createDesktopView(stage, video, $('desktopExtent'), () => (
     display && display.width > 0 ? display.pixelWidth / display.width : devicePixelRatio
   ));
-  const transfer = installTransfer({
+  transfer = installTransfer({
     stage,
-    getCurrent: () => current,
+    getCurrent,
     getHostName: () => host?.name || 'host',
   });
   input = installInput({
@@ -1286,7 +486,7 @@ function startViewer() {
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
-  const panels = installPanels({
+  panels = installPanels({
     panel,
     toolbar,
     stage,
@@ -1294,18 +494,18 @@ function startViewer() {
     touchViewer,
     phoneViewer,
     input,
-    getHost: () => host,
+    getHost,
     setHost: (next) => { host = next; },
-    getDisplay: () => display,
-    setDisplay: (next) => { display = next; },
-    getPrefs: () => prefs,
-    getCurrent: () => current,
+    getDisplay,
+    setDisplay,
+    getPrefs,
+    getCurrent,
     save,
     availableFps,
     codecName,
     selectDisplay,
     beginSelection,
-    getSelectionGeneration: () => selectionGeneration,
+    getSelectionGeneration,
     isSelectionCurrent,
     connect,
     load,
@@ -1319,98 +519,20 @@ function startViewer() {
   const { refreshTouchMode } = installMobileUI({
     touchViewer,
     input,
-    getHost: () => host,
-    getPrefs: () => prefs,
+    getHost,
+    getPrefs,
     save,
     closePanel: panels.closePanel,
   });
+
   window.addEventListener('popstate', load);
   window.addEventListener('pagehide', () => {
     beginSelection();
-    ++version;
-    retire(current, true);
-    current = null;
-    resetRemoteCursor();
+    retireOnPageHide();
   });
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) load();
   });
-  let foregroundWatchdog = null;
-  const readDecodedFrames = async (pc) => {
-    try {
-      const stats = await pc.getStats();
-      for (const report of stats.values()) {
-        if (report.type === 'inbound-rtp' && report.kind === 'video') {
-          return Number(report.framesDecoded || 0);
-        }
-      }
-    } catch {}
-    return null;
-  };
-  const recoverConnection = (event) => {
-    if (document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect || !display) return;
-    const state = current?.pc?.connectionState;
-    if (pendingReconnect || !current || state === 'disconnected' || state === 'failed' || state === 'closed') {
-      clearAutoReconnect(true);
-      connect();
-      return;
-    }
-    if (state === 'connected') {
-      current.armFirstFrameWatchdog?.();
-    }
-    if (state === 'connected' && video.srcObject) {
-      const session = current;
-      const playVideo = () => {
-        if (current !== session) return;
-        video.play().catch(() => {
-          if (current === session && !video.muted) {
-            video.muted = true;
-            refreshSound();
-            video.play().catch(() => {});
-          }
-        });
-      };
-      if (event?.type === 'visibilitychange') {
-        session.sendRaw('request-keyframe');
-        if (touchViewer) {
-          const activeStream = video.srcObject;
-          video.srcObject = null;
-          requestAnimationFrame(() => {
-            if (current !== session || document.visibilityState !== 'visible') return;
-            if (!video.srcObject) video.srcObject = activeStream;
-            playVideo();
-          });
-        } else if (video.paused) {
-          playVideo();
-        }
-        clearTimeout(foregroundWatchdog);
-        readDecodedFrames(session.pc).then((before) => {
-          if (before === null || current !== session) return;
-          foregroundWatchdog = setTimeout(async () => {
-            if (current !== session || document.visibilityState !== 'visible' || hostUpdating || suppressAutoReconnect) return;
-            const after = await readDecodedFrames(session.pc);
-            if (current !== session || document.visibilityState !== 'visible') return;
-            if (after !== null && after <= before) {
-              clearAutoReconnect(true);
-              connect();
-            }
-          }, 1200);
-        });
-      } else if (video.paused) {
-        playVideo();
-      }
-    }
-  };
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible') {
-      clearInterval(hudTimer);
-      hudTimer = null;
-      return;
-    }
-    if (prefs) refreshHud();
-  });
-  document.addEventListener('visibilitychange', recoverConnection);
-  window.addEventListener('online', recoverConnection);
   onLanguageChange(() => {
     if (display) {
       setLabel('displayButton', display.name);
