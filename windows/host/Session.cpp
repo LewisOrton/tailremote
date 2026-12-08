@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "HttpServer.h"
+#include <objbase.h>
 #include <timeapi.h>
 #include <algorithm>
 #include <cctype>
@@ -13,11 +14,29 @@ std::string toUpperAscii(std::string s) {
 }
 } // namespace
 
-Rtc::Rtc() {
-    hevc = supportsHardwareHEVC();
+Rtc::Rtc() = default;
+
+Rtc::~Rtc() {
+    if (probeThread_.joinable()) probeThread_.join();
 }
 
-Rtc::~Rtc() = default;
+void Rtc::startHevcProbe() {
+    if (probeStarted_.exchange(true, std::memory_order_acq_rel)) return;
+    probeThread_ = std::thread([this] {
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        ensureHevcSupported();
+        if (SUCCEEDED(hr)) CoUninitialize();
+    });
+}
+
+bool Rtc::ensureHevcSupported() {
+    if (hevc_.load(std::memory_order_acquire)) return true;
+    if (supportsHardwareHEVC()) {
+        hevc_.store(true, std::memory_order_release);
+        return true;
+    }
+    return false;
+}
 
 Session::Session(Rtc& rtc, Display display, int fps, int maxBitrate, bool showCursor)
     : rtc_(rtc), display_(std::move(display)), input_(display_.bounds),
@@ -222,9 +241,11 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         const std::string requested = toUpperAscii(codec);
         const bool autoSelect = requested.empty() || requested == "AUTO";
         const std::string prefUpper = toUpperAscii(preferredCodec);
-        const bool wantH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
-                              (autoSelect && (prefUpper == "H265" || prefUpper == "HEVC") && rtc_.hevc);
-        if (!autoSelect && (requested == "H265" || requested == "HEVC") && !rtc_.hevc) {
+        const bool asksH265 = (!autoSelect && (requested == "H265" || requested == "HEVC")) ||
+                              (autoSelect && (prefUpper == "H265" || prefUpper == "HEVC"));
+        const bool hasHevc = asksH265 ? rtc_.ensureHevcSupported() : rtc_.hevcSupported();
+        const bool wantH265 = asksH265 && hasHevc;
+        if (!autoSelect && (requested == "H265" || requested == "HEVC") && !hasHevc) {
             errOut = "Unsupported host codec: " + requested;
             return false;
         }

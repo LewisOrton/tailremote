@@ -14,6 +14,8 @@ namespace {
 constexpr wchar_t kServiceName[] = L"TailRemote";
 constexpr wchar_t kServiceDisplay[] = L"TailRemote Remote Unlock Service";
 constexpr wchar_t kServiceDesc[] = L"Allows TailRemote to stream and unlock the Windows lock screen and UAC prompts.";
+constexpr wchar_t kServiceDeps[] = L"Tcpip\0";
+static_assert(sizeof(kServiceDeps) == 7 * sizeof(wchar_t));
 constexpr wchar_t kStopEventName[] = L"Global\\TailRemote.ServiceStop";
 constexpr wchar_t kServiceDiagKey[] = L"SOFTWARE\\TailRemote\\ServiceDiag";
 
@@ -289,11 +291,11 @@ int installService() {
         svc.h = CreateServiceW(
             scm, kServiceName, kServiceDisplay, SERVICE_ALL_ACCESS,
             SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-            binPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
+            binPath.c_str(), nullptr, nullptr, kServiceDeps, nullptr, nullptr);
         if (!svc) return 2;
     } else {
         ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                             binPath.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, kServiceDisplay);
+                             binPath.c_str(), nullptr, nullptr, kServiceDeps, nullptr, nullptr, kServiceDisplay);
     }
     SERVICE_DESCRIPTIONW desc{const_cast<LPWSTR>(kServiceDesc)};
     ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);

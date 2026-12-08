@@ -9,12 +9,21 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace tv {
 struct Rtc {
     Rtc();
     ~Rtc();
-    bool hevc = false;
+    Rtc(const Rtc&) = delete;
+    Rtc& operator=(const Rtc&) = delete;
+    void startHevcProbe();
+    bool hevcSupported() const { return hevc_.load(std::memory_order_acquire); }
+    bool ensureHevcSupported();
+private:
+    std::atomic_bool hevc_{false};
+    std::atomic_bool probeStarted_{false};
+    std::thread probeThread_;
 };
 
 struct SessionDiag {

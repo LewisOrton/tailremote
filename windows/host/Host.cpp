@@ -11,6 +11,7 @@
 #include <cctype>
 #include <charconv>
 #include <limits>
+#include <objbase.h>
 #include <roapi.h>
 #include <thread>
 #include <vector>
@@ -196,6 +197,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::string lastSessionError;
     uint64_t lastSessionErrorAtMs = 0;
     uint16_t boundDirectPort = 0;
+    std::atomic_bool directBindPending{false};
     std::unique_ptr<http::Server> directServer;
     std::thread directThread;
     std::map<std::string, std::vector<std::chrono::steady_clock::time_point>> authFailures;
@@ -335,6 +337,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             if (directThread.joinable()) directThread.join();
             directServer.reset();
             boundDirectPort = 0;
+            directBindPending.store(false, std::memory_order_release);
             std::lock_guard lock(mutex);
             directCfg = next;
             directError.clear();
@@ -342,6 +345,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         if (directServer && boundDirectPort == next.port) {
             if (persist && !saveDirectConfig(next, applyErr)) return false;
+            directBindPending.store(false, std::memory_order_release);
             std::lock_guard lock(mutex);
             directCfg = next;
             directError.clear();
@@ -527,6 +531,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         }
         directServer = std::move(srv);
         boundDirectPort = next.port;
+        directBindPending.store(false, std::memory_order_release);
         directThread = std::move(nextThread);
         return true;
     };
@@ -712,8 +717,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     localHost = "127.0.0.1:" + std::to_string(port);
     if (!test && directCfg.enabled) {
         std::lock_guard dlock(directServerMutex);
-        applyDirectConfigLocked(directCfg, false);
+        if (!applyDirectConfigLocked(directCfg, false)) {
+            directBindPending.store(true, std::memory_order_release);
+        }
     }
+    rtc.startHevcProbe();
     if (test) refresh();
     std::jthread maintenance([&](std::stop_token stop){
         if (!test && !stop.stop_requested() && !quitting) refresh();
@@ -767,6 +775,26 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 SetThreadExecutionState(powerActive
                     ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED)
                     : ES_CONTINUOUS);
+            }
+            if (!test && directBindPending.load(std::memory_order_acquire) && ticks % 10 == 0) {
+                std::lock_guard dlock(directServerMutex);
+                DirectConfig retryCfg;
+                {
+                    std::lock_guard lock(mutex);
+                    retryCfg = directCfg;
+                }
+                if (!retryCfg.enabled) {
+                    directBindPending.store(false, std::memory_order_release);
+                } else if (!directServer || boundDirectPort != retryCfg.port) {
+                    applyDirectConfigLocked(retryCfg, false);
+                } else {
+                    directBindPending.store(false, std::memory_order_release);
+                }
+            }
+            if (!test && ticks == 75 && !rtc.hevcSupported()) {
+                HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                rtc.ensureHevcSupported();
+                if (SUCCEEDED(hrCom)) CoUninitialize();
             }
             if (!test && (ticks == 50 || ticks % 108000 == 0)) {
                 updaterMgr.checkAsync(resolvedLanguage(), skippedUpdateVersion());

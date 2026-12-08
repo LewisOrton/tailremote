@@ -206,7 +206,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
         auto codecs = payload.addArr("codecs");
-        if (rtc.hevc) codecs.push("H265");
+        if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
