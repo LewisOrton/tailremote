@@ -89,7 +89,9 @@ class GraphicsCapture {
 
     GraphicsCapture() = default;
 
-    bool init(HMONITOR monitor, ID3D11Device* device, HWND window, bool showCursor, bool requireBorderless, std::string* err) {
+    bool init(HMONITOR monitor, ID3D11Device* device, HWND window, bool showCursor, bool requireBorderless,
+              std::string* err, bool* unsupportedOut = nullptr) {
+        if (unsupportedOut) *unsupportedOut = false;
         cursorEnabled_ = showCursor;
         auto fail = [&](const char* op, HRESULT hr) {
             setHrError(hr, op, err);
@@ -107,7 +109,10 @@ class GraphicsCapture {
 
         ComPtr<IGraphicsCaptureItemInterop> interop;
         hr = RoGetActivationFactory(itemClass, IID_PPV_ARGS(&interop));
-        if (FAILED(hr)) return fail("WGC activation factory", hr);
+        if (FAILED(hr)) {
+            if (unsupportedOut && hr == REGDB_E_CLASSNOTREG) *unsupportedOut = true;
+            return fail("WGC activation factory", hr);
+        }
 
         ComPtr<ICaptureItem> item;
         if (window) hr = interop->CreateForWindow(window, IID_PPV_ARGS(&item));
@@ -140,7 +145,10 @@ class GraphicsCapture {
 
         ComPtr<IFramePoolStatics2> poolStatics;
         hr = RoGetActivationFactory(poolClass, IID_PPV_ARGS(&poolStatics));
-        if (FAILED(hr)) return fail("WGC pool factory", hr);
+        if (FAILED(hr)) {
+            if (unsupportedOut && hr == REGDB_E_CLASSNOTREG) *unsupportedOut = true;
+            return fail("WGC pool factory", hr);
+        }
 
         hr = poolStatics->CreateFreeThreaded(
             d3dDevice.Get(),
@@ -156,6 +164,7 @@ class GraphicsCapture {
         const bool hasCursorCtrl = SUCCEEDED(session_.As(&session2)) && session2;
         const bool hasBorderCtrl = SUCCEEDED(session_.As(&session3)) && session3;
         if (requireBorderless && (!hasCursorCtrl || !hasBorderCtrl)) {
+            if (unsupportedOut) *unsupportedOut = true;
             if (err) *err = "WGC borderless cursor control unavailable";
             cleanup();
             return false;
@@ -192,9 +201,9 @@ public:
 
     static std::unique_ptr<GraphicsCapture> create(HMONITOR monitor, ID3D11Device* device, HWND window = nullptr,
                                                    bool showCursor = false, bool requireBorderless = false,
-                                                   std::string* err = nullptr) {
+                                                   std::string* err = nullptr, bool* unsupportedOut = nullptr) {
         std::unique_ptr<GraphicsCapture> cap(new GraphicsCapture());
-        if (!cap->init(monitor, device, window, showCursor, requireBorderless, err)) return nullptr;
+        if (!cap->init(monitor, device, window, showCursor, requireBorderless, err, unsupportedOut)) return nullptr;
         return cap;
     }
 

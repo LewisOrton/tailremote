@@ -15,7 +15,7 @@ namespace tv {
 namespace {
 constexpr DWORD attached = 2; // Client opened both named objects.
 constexpr DWORD protocol = 0x31434757; // WGC1
-enum class Status : DWORD { Starting, Ready, Unsupported, Recreate };
+enum class Status : DWORD { Starting, Ready, Unsupported, Recreate, Failed };
 struct StartRequest {
     DWORD version = protocol;
     LUID adapter{};
@@ -133,7 +133,9 @@ bool findTarget(const StartRequest& request, Target& out) {
     return false;
 }
 
-bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, const std::atomic_bool& quitting) {
+bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, const std::atomic_bool& quitting,
+                  bool& unsupportedOut) {
+    unsupportedOut = false;
     Target target;
     if (!findTarget(request, target)) return false;
     ComPtr<ID3D11Device> device;
@@ -168,7 +170,8 @@ bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, 
     ScopedHandle event(CreateEventW(&security.attributes, FALSE, FALSE, (name + L".Frame").c_str()));
     if (!event) return false;
     if (GetLastError() == ERROR_ALREADY_EXISTS) return true;
-    auto capture = GraphicsCapture::create(target.monitor, device.Get(), nullptr, request.cursor != 0, true);
+    auto capture = GraphicsCapture::create(target.monitor, device.Get(), nullptr, request.cursor != 0, true,
+                                           nullptr, &unsupportedOut);
     if (!capture) return false;
     if (!send(pipe, reply)) return true;
 
@@ -227,8 +230,9 @@ void servePipe(HANDLE pipe, Security& security, const std::atomic_bool& quitting
             request.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
             request.display[CCHDEVICENAME - 1] != 0 || request.cursor > 1) return;
         if (!send(pipe, Reply{Status::Starting})) return;
-        if (!serveCapture(pipe, request, security, quitting)) {
-            send(pipe, Reply{Status::Unsupported});
+        bool unsupported = false;
+        if (!serveCapture(pipe, request, security, quitting, unsupported)) {
+            send(pipe, Reply{unsupported ? Status::Unsupported : Status::Failed});
         }
         return;
     }
@@ -327,7 +331,8 @@ WgcBridgeClient::WgcBridgeClient(std::unique_ptr<State> state) : state_(std::mov
 WgcBridgeClient::~WgcBridgeClient() = default;
 
 std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, LUID adapter,
-    const std::wstring& displayName, UINT width, UINT height, bool showCursor) {
+    const std::wstring& displayName, UINT width, UINT height, bool showCursor, BridgeConnectStatus* statusOut) {
+    if (statusOut) *statusOut = BridgeConnectStatus::Transient;
     std::wstring pName;
     if (!pipeName(pName)) return {};
     auto state = std::make_unique<State>();
@@ -358,6 +363,10 @@ std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, 
         if (status == IO::Closed || GetTickCount64() >= deadline) return {};
         Sleep(1);
     }
+    if (reply.status == Status::Unsupported) {
+        if (statusOut) *statusOut = BridgeConnectStatus::Unsupported;
+        return {};
+    }
     if (reply.status != Status::Ready) return {};
     std::wstring name;
     if (!resourceName(reply.resources, name)) return {};
@@ -372,6 +381,7 @@ std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, 
     state->event.reset(OpenEventW(SYNCHRONIZE, FALSE, (name + L".Frame").c_str()));
     if (!state->event || !send(state->pipe.get(), attached)) return {};
     state->cursor = showCursor;
+    if (statusOut) *statusOut = BridgeConnectStatus::Connected;
     return std::unique_ptr<WgcBridgeClient>(new WgcBridgeClient(std::move(state)));
 }
 

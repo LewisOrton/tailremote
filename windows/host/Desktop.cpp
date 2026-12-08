@@ -352,6 +352,7 @@ bool Desktop::init(const Display& display, std::string* err) {
             FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
             graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err);
             if (!graphics_) return false;
+            firstWgcFrameBy_ = GetTickCount64() + 2000;
         }
     }
     const UINT w = display.bounds.right - display.bounds.left, h = display.bounds.bottom - display.bounds.top;
@@ -491,8 +492,13 @@ bool Desktop::openDefaultCapture(bool showCursor) {
 }
 
 bool Desktop::openBridge(bool showCursor) {
+    if (bridgeUnsupported_) return false;
+    BridgeConnectStatus status = BridgeConnectStatus::Transient;
     wgcBridge_ = WgcBridgeClient::connect(device_.Get(), adapterLuid_, displayName_,
-        bounds_.right - bounds_.left, bounds_.bottom - bounds_.top, showCursor);
+        bounds_.right - bounds_.left, bounds_.bottom - bounds_.top, showCursor, &status);
+    if (status == BridgeConnectStatus::Unsupported) {
+        bridgeUnsupported_ = true;
+    }
     return bool(wgcBridge_);
 }
 
@@ -593,7 +599,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         firstWgcFrameBy_ = 0;
         if (!isSecureDesktopActive() && openBridge(showCursor)) return CaptureResult::Timeout;
     }
-    if (monitorCapture_ && !isSecureDesktopActive()) {
+    if (monitorCapture_ && !bridgeUnsupported_ && !isSecureDesktopActive()) {
         const ULONGLONG now = GetTickCount64();
         if (now >= nextBridgeRetryAt_) {
             nextBridgeRetryAt_ = now + 2000;
@@ -612,6 +618,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         if (!outputDevice_ || FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
             if (monitorCapture_ && !isSecureDesktopActive()) {
                 graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor);
+                if (graphics_) firstWgcFrameBy_ = GetTickCount64() + 2000;
             }
             return CaptureResult::Timeout;
         }
@@ -652,9 +659,11 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
             return CaptureResult::Timeout;
         }
         duplication_.Reset();
+        firstWgcFrameBy_ = GetTickCount64() + 2000;
         bool readErr = false;
         if (graphics_->read(timeout, convertFrame, &readErr, err)) {
             if (convertFailed) return CaptureResult::Error;
+            firstWgcFrameBy_ = 0;
             return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
         }
         return readErr ? CaptureResult::Error : CaptureResult::Timeout;

@@ -9,11 +9,13 @@
 namespace tv {
 void runWgcTrayBridgeServer(const std::atomic_bool& quitting);
 enum class BridgeResult { Frame, Timeout, Recreate, Disconnected };
+enum class BridgeConnectStatus { Connected, Transient, Unsupported };
 
 class WgcBridgeClient {
 public:
     static std::unique_ptr<WgcBridgeClient> connect(ID3D11Device* device, LUID adapter,
-        const std::wstring& displayName, UINT width, UINT height, bool showCursor);
+        const std::wstring& displayName, UINT width, UINT height, bool showCursor,
+        BridgeConnectStatus* statusOut = nullptr);
     ~WgcBridgeClient();
     BridgeResult read(unsigned timeout, bool showCursor, const std::function<bool(ID3D11Texture2D*)>& convert);
 private:

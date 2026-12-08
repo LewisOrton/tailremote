@@ -64,6 +64,7 @@ private:
     bool openBridge(bool showCursor);
     ULONGLONG firstWgcFrameBy_{};
     ULONGLONG nextBridgeRetryAt_{};
+    bool bridgeUnsupported_ = false;
     bool openDefaultCapture(bool showCursor);
     bool initNv12Shader();
     bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
