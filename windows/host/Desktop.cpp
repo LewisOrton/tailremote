@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include "GraphicsCapture.h"
 #include "WgcTrayBridge.h"
 
@@ -112,6 +113,83 @@ bool findOutputOnAdapter(IDXGIAdapter1* adapter, const wchar_t* deviceName, ComP
     }
     return false;
 }
+
+bool isOutputHdr(IUnknown* output) {
+    if (!output) return false;
+    ComPtr<IDXGIOutput6> output6;
+    if (FAILED(output->QueryInterface(IID_PPV_ARGS(&output6))) || !output6) return false;
+    DXGI_OUTPUT_DESC1 desc1{};
+    return SUCCEEDED(output6->GetDesc1(&desc1)) &&
+           desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+}
+
+float querySdrWhiteScale(const std::wstring& gdiDeviceName) {
+    if (gdiDeviceName.empty()) return 1.0f;
+    UINT32 pathCount = 0, modeCount = 0;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG status = ERROR_GEN_FAILURE;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        status = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
+        if (status != ERROR_SUCCESS || pathCount == 0) return 1.0f;
+        paths.resize(pathCount);
+        modes.resize(modeCount);
+        status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(),
+                                    &modeCount, modes.data(), nullptr);
+        if (status == ERROR_SUCCESS) break;
+        if (status != ERROR_INSUFFICIENT_BUFFER) return 1.0f;
+    }
+    if (status != ERROR_SUCCESS) return 1.0f;
+
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName{};
+        sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sourceName.header.size = sizeof(sourceName);
+        sourceName.header.adapterId = paths[i].sourceInfo.adapterId;
+        sourceName.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS ||
+            _wcsicmp(sourceName.viewGdiDeviceName, gdiDeviceName.c_str()) != 0) {
+            continue;
+        }
+        DISPLAYCONFIG_SDR_WHITE_LEVEL sdrWhite{};
+        sdrWhite.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
+        sdrWhite.header.size = sizeof(sdrWhite);
+        sdrWhite.header.adapterId = paths[i].targetInfo.adapterId;
+        sdrWhite.header.id = paths[i].targetInfo.id;
+        if (DisplayConfigGetDeviceInfo(&sdrWhite.header) == ERROR_SUCCESS) {
+            return std::max(1.0f, static_cast<float>(sdrWhite.SDRWhiteLevel) / 1000.0f);
+        }
+        return 1.0f;
+    }
+    return 1.0f;
+}
+
+bool queryLiveOutputHdr(LUID adapterLuid, const std::wstring& deviceName, IDXGIOutput1* fallbackOutput, bool currentHdr) {
+    ComPtr<IDXGIFactory1> factory;
+    if (!deviceName.empty() && SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) && factory) {
+        ComPtr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (findHardwareAdapterByLuid(factory.Get(), adapterLuid, adapter, desc)) {
+            ComPtr<IDXGIOutput1> output;
+            if (findOutputOnAdapter(adapter.Get(), deviceName.c_str(), output) && output) {
+                return isOutputHdr(output.Get());
+            }
+        }
+        // On hybrid-GPU systems the owning render adapter may not expose any DXGI
+        // outputs; search across all adapters for the matching GDI output name.
+        for (UINT i = 0;; ++i) {
+            ComPtr<IDXGIAdapter1> candidate;
+            if (factory->EnumAdapters1(i, &candidate) == DXGI_ERROR_NOT_FOUND) break;
+            if (!candidate) continue;
+            ComPtr<IDXGIOutput1> output;
+            if (findOutputOnAdapter(candidate.Get(), deviceName.c_str(), output) && output) {
+                return isOutputHdr(output.Get());
+            }
+        }
+    }
+    if (fallbackOutput) return isOutputHdr(fallbackOutput);
+    return currentHdr;
+}
 } // namespace
 
 std::vector<Display> displays(std::string* err) {
@@ -145,7 +223,9 @@ std::vector<Display> displays(std::string* err) {
                         DXGI_ADAPTER_DESC1 existingGpu{};
                         if (SUCCEEDED(existing.adapter->GetDesc1(&existingGpu)) &&
                             sameLuid(existingGpu.AdapterLuid, gpu.AdapterLuid)) {
-                            output.As(&existing.output);
+                            if (SUCCEEDED(output.As(&existing.output)) && existing.output) {
+                                existing.hdr = isOutputHdr(existing.output.Get());
+                            }
                         }
                     }
                     duplicate = true;
@@ -205,13 +285,8 @@ std::vector<Display> displays(std::string* err) {
                     WideCharToMultiByte(CP_UTF8, 0, ownerGpu.Description, len, item.gpu.data(), bytes, nullptr, nullptr);
                 }
             }
-            ComPtr<IDXGIOutput6> output6;
-            if (SUCCEEDED(output.As(&output6))) {
-                DXGI_OUTPUT_DESC1 desc1{};
-                if (SUCCEEDED(output6->GetDesc1(&desc1))) {
-                    item.hdr = (desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-                }
-            }
+            item.hdr = isOutputHdr(item.output ? static_cast<IUnknown*>(item.output.Get())
+                                               : static_cast<IUnknown*>(output.Get()));
             result.push_back(std::move(item));
         }
     }
@@ -257,9 +332,24 @@ const char* querySystemCursorShape() {
     }
     return "default";
 }
+struct ColorParams {
+    UINT mode;
+    float sdrWhiteScale;
+    float pad0;
+    float pad1;
+};
+static_assert(sizeof(ColorParams) == 16);
+
 const char kRgbToNv12Hlsl[] = R"(
 Texture2D srcTex : register(t0);
 SamplerState srcSampler : register(s0);
+
+cbuffer ColorParams : register(b0) {
+    uint mode;
+    float sdrWhiteScale;
+    float pad0;
+    float pad1;
+};
 
 struct VSOut {
     float4 pos : SV_Position;
@@ -272,32 +362,108 @@ VSOut vsMain(uint id : SV_VertexID) {
     return o;
 }
 
+float3 linearToSrgb(float3 c) {
+    c = saturate(c);
+    float3 lo = 12.92 * c;
+    float3 hi = 1.055 * pow(max(c, 0.0031308), 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
+}
+
+float3 pqToLinearNits(float3 pq) {
+    const float m1 = 2610.0 / 16384.0;
+    const float m2 = 2523.0 / 32.0;
+    const float c1 = 3424.0 / 4096.0;
+    const float c2 = 2413.0 / 128.0;
+    const float c3 = 2392.0 / 128.0;
+    float3 np = pow(saturate(pq), 1.0 / m2);
+    float3 num = max(np - c1, 0.0);
+    float3 den = max(c2 - c3 * np, 1e-6);
+    return pow(num / den, 1.0 / m1) * 10000.0;
+}
+
+float3 toSrgb(float3 rgb) {
+    if (mode == 0u) return rgb;
+    float white = max(sdrWhiteScale, 1.0);
+    if (mode == 1u) {
+        rgb = max(rgb, 0.0) / white;
+    } else {
+        float3 nits2020 = pqToLinearNits(rgb);
+        float3 nits709 = float3(
+            dot(nits2020, float3( 1.6604910, -0.5876411, -0.0728499)),
+            dot(nits2020, float3(-0.1245505,  1.1328999, -0.0083494)),
+            dot(nits2020, float3(-0.0181508, -0.1005789,  1.1187297))
+        );
+        rgb = max(nits709, 0.0) / (white * 80.0);
+    }
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    if (peak > 1.0) {
+        rgb /= peak;
+    }
+    return linearToSrgb(rgb);
+}
+
 float psY(VSOut i) : SV_Target {
-    float3 rgb = srcTex.Load(int3(int2(i.pos.xy), 0)).rgb;
+    float3 rgb = toSrgb(srcTex.Load(int3(int2(i.pos.xy), 0)).rgb);
     return saturate((16.0 + 219.0 * dot(rgb, float3(0.2126, 0.7152, 0.0722))) / 255.0);
 }
 
 float2 psUV(VSOut i) : SV_Target {
     uint texW, texH;
     srcTex.GetDimensions(texW, texH);
-    // BT.709 4:2:0 left-sited [1,2,1]/4 horizontal + [1,1]/2 vertical chroma prefilter.
-    // Two bilinear taps at (2x, 2y+1) and (2x+1, 2y+1) average cols (2x-1, 2x, 2x+1) with
-    // weights (0.25, 0.5, 0.25) across rows (2y, 2y+1), attenuating 1px ClearType color fringes.
-    float2 inv = 1.0 / float2(texW, texH);
-    float2 base = float2(2.0, 2.0) * floor(i.pos.xy);
-    float3 rgbL = srcTex.SampleLevel(srcSampler, (base + float2(0.0, 1.0)) * inv, 0).rgb;
-    float3 rgbR = srcTex.SampleLevel(srcSampler, (base + float2(1.0, 1.0)) * inv, 0).rgb;
-    float3 rgb = 0.5 * (rgbL + rgbR);
+    float3 rgb;
+    if (mode == 0u) {
+        // BT.709 4:2:0 left-sited [1,2,1]/4 horizontal + [1,1]/2 vertical chroma prefilter.
+        // Two bilinear taps at (2x, 2y+1) and (2x+1, 2y+1) average cols (2x-1, 2x, 2x+1) with
+        // weights (0.25, 0.5, 0.25) across rows (2y, 2y+1), attenuating 1px ClearType color fringes.
+        float2 inv = 1.0 / float2(texW, texH);
+        float2 base = float2(2.0, 2.0) * floor(i.pos.xy);
+        float3 rgbL = srcTex.SampleLevel(srcSampler, (base + float2(0.0, 1.0)) * inv, 0).rgb;
+        float3 rgbR = srcTex.SampleLevel(srcSampler, (base + float2(1.0, 1.0)) * inv, 0).rgb;
+        rgb = 0.5 * (rgbL + rgbR);
+    } else {
+        // Apply HDR->sRGB per texel before chroma averaging so bright HDR pixels
+        // do not bleed linearly into adjacent SDR chroma.
+        int2 p = 2 * int2(i.pos.xy);
+        int maxX = int(texW) - 1;
+        int maxY = int(texH) - 1;
+        int x0 = max(p.x - 1, 0);
+        int x1 = min(p.x, maxX);
+        int x2 = min(p.x + 1, maxX);
+        int y0 = min(p.y, maxY);
+        int y1 = min(p.y + 1, maxY);
+        float3 r0 = 0.25 * toSrgb(srcTex.Load(int3(x0, y0, 0)).rgb)
+                  + 0.50 * toSrgb(srcTex.Load(int3(x1, y0, 0)).rgb)
+                  + 0.25 * toSrgb(srcTex.Load(int3(x2, y0, 0)).rgb);
+        float3 r1 = 0.25 * toSrgb(srcTex.Load(int3(x0, y1, 0)).rgb)
+                  + 0.50 * toSrgb(srcTex.Load(int3(x1, y1, 0)).rgb)
+                  + 0.25 * toSrgb(srcTex.Load(int3(x2, y1, 0)).rgb);
+        rgb = 0.5 * (r0 + r1);
+    }
     float cb = (128.0 + 224.0 * dot(rgb, float3(-0.114572, -0.385428, 0.5))) / 255.0;
     float cr = (128.0 + 224.0 * dot(rgb, float3(0.5, -0.454153, -0.045847))) / 255.0;
     return saturate(float2(cb, cr));
 }
+
+float4 psTonemap(VSOut i) : SV_Target {
+    float3 rgb = toSrgb(srcTex.Load(int3(int2(i.pos.xy), 0)).rgb);
+    return float4(rgb, 1.0);
+}
 )";
 
 DXGI_FORMAT resolveSrvFormat(DXGI_FORMAT format) {
-    if (format == DXGI_FORMAT_B8G8R8A8_TYPELESS) return DXGI_FORMAT_B8G8R8A8_UNORM;
-    if (format == DXGI_FORMAT_R8G8B8A8_TYPELESS) return DXGI_FORMAT_R8G8B8A8_UNORM;
-    return format;
+    switch (format) {
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS: return DXGI_FORMAT_B8G8R8A8_UNORM;
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS: return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS: return DXGI_FORMAT_R16G16B16A16_FLOAT;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS: return DXGI_FORMAT_R10G10B10A2_UNORM;
+        default: return format;
+    }
+}
+
+UINT resolveColorMode(DXGI_FORMAT viewFormat, bool hdr) {
+    if (viewFormat == DXGI_FORMAT_R16G16B16A16_FLOAT) return 1u;
+    if (viewFormat == DXGI_FORMAT_R10G10B10A2_UNORM && hdr) return 2u;
+    return 0u;
 }
 
 bool compileHlsl(const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {
@@ -341,16 +507,21 @@ bool Desktop::init(const Display& display, std::string* err) {
     if (!setHrError(display.adapter->GetDesc1(&adapter), "Get capture adapter LUID", err)) return false;
     adapterLuid_ = adapter.AdapterLuid;
     monitorCapture_ = !display.window;
+    hdr_ = display.hdr;
+    if (monitorCapture_ && outputDevice_) {
+        hdr_ = isOutputHdr(outputDevice_.Get());
+    }
+    sdrWhiteScale_ = hdr_ ? querySdrWhiteScale(displayName_) : 1.0f;
+    nextHdrCheckAt_ = GetTickCount64() + 1000;
     if (monitorCapture_) switchToInputDesktop();
     if (display.window) {
-        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), display.window, false, false, err);
+        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), display.window, false, false, err, nullptr, hdr_);
         if (!graphics_) return false;
     } else if (isSecureDesktopActive()) {
-        if (outputDevice_) outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
+        duplicateOutput();
     } else if (!openDefaultCapture(false)) {
-        if (rotation != DXGI_MODE_ROTATION_IDENTITY || !outputDevice_ ||
-            FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
-            graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err);
+        if (rotation != DXGI_MODE_ROTATION_IDENTITY || FAILED(duplicateOutput())) {
+            graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err, nullptr, hdr_);
             if (!graphics_) return false;
             firstWgcFrameBy_ = GetTickCount64() + 2000;
         }
@@ -382,32 +553,89 @@ const char* Desktop::captureMode() const {
     return "none";
 }
 
+HRESULT Desktop::duplicateOutput() {
+    if (!outputDevice_) return E_FAIL;
+    ComPtr<IDXGIOutput5> output5;
+    if (SUCCEEDED(outputDevice_.As(&output5)) && output5) {
+        static constexpr DXGI_FORMAT kFormats[] = {
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+            DXGI_FORMAT_R10G10B10A2_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        };
+        return output5->DuplicateOutput1(
+            device_.Get(), 0, static_cast<UINT>(std::size(kFormats)), kFormats, &duplication_);
+    }
+    return outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
+}
+
 bool Desktop::initNv12Shader() {
+    auto resetNv12Only = [&]() {
+        yRtv_.Reset();
+        uvRtv_.Reset();
+        yPs_.Reset();
+        uvPs_.Reset();
+        linearSampler_.Reset();
+    };
+    auto resetAll = [&]() {
+        resetNv12Only();
+        fullscreenVs_.Reset();
+        tonemapPs_.Reset();
+        colorParamsCb_.Reset();
+        rasterizer_.Reset();
+    };
+
+    // Always compile the shared HDR->SDR tonemap pipeline first so both
+    // compositeCursor() and the VideoProcessor fallback can tone-map HDR frames
+    // even if NV12 RTV creation fails on a given GPU.
+    ComPtr<ID3DBlob> vsBlob, tmBlob;
+    if (!compileHlsl("vsMain", "vs_4_0", vsBlob) ||
+        !compileHlsl("psTonemap", "ps_4_0", tmBlob) ||
+        FAILED(device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &fullscreenVs_)) ||
+        FAILED(device_->CreatePixelShader(tmBlob->GetBufferPointer(), tmBlob->GetBufferSize(), nullptr, &tonemapPs_))) {
+        resetAll();
+        return false;
+    }
+
+    D3D11_BUFFER_DESC cbDesc{};
+    cbDesc.ByteWidth = sizeof(ColorParams);
+    cbDesc.Usage = D3D11_USAGE_DEFAULT;
+    cbDesc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(device_->CreateBuffer(&cbDesc, nullptr, &colorParamsCb_))) {
+        resetAll();
+        return false;
+    }
+
+    D3D11_RASTERIZER_DESC rast{};
+    rast.FillMode = D3D11_FILL_SOLID;
+    rast.CullMode = D3D11_CULL_NONE;
+    rast.DepthClipEnable = FALSE;
+    if (FAILED(device_->CreateRasterizerState(&rast, &rasterizer_))) {
+        resetAll();
+        return false;
+    }
+
     D3D11_RENDER_TARGET_VIEW_DESC yDesc{};
     yDesc.Format = DXGI_FORMAT_R8_UNORM;
     yDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-    if (FAILED(device_->CreateRenderTargetView(surface_.Get(), &yDesc, &yRtv_))) return false;
+    if (FAILED(device_->CreateRenderTargetView(surface_.Get(), &yDesc, &yRtv_))) {
+        resetNv12Only();
+        return false;
+    }
 
     D3D11_RENDER_TARGET_VIEW_DESC uvDesc{};
     uvDesc.Format = DXGI_FORMAT_R8G8_UNORM;
     uvDesc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
     if (FAILED(device_->CreateRenderTargetView(surface_.Get(), &uvDesc, &uvRtv_))) {
-        yRtv_.Reset();
+        resetNv12Only();
         return false;
     }
 
-    ComPtr<ID3DBlob> vsBlob, yBlob, uvBlob;
-    if (!compileHlsl("vsMain", "vs_4_0", vsBlob) ||
-        !compileHlsl("psY", "ps_4_0", yBlob) ||
+    ComPtr<ID3DBlob> yBlob, uvBlob;
+    if (!compileHlsl("psY", "ps_4_0", yBlob) ||
         !compileHlsl("psUV", "ps_4_0", uvBlob) ||
-        FAILED(device_->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &fullscreenVs_)) ||
         FAILED(device_->CreatePixelShader(yBlob->GetBufferPointer(), yBlob->GetBufferSize(), nullptr, &yPs_)) ||
         FAILED(device_->CreatePixelShader(uvBlob->GetBufferPointer(), uvBlob->GetBufferSize(), nullptr, &uvPs_))) {
-        yRtv_.Reset();
-        uvRtv_.Reset();
-        fullscreenVs_.Reset();
-        yPs_.Reset();
-        uvPs_.Reset();
+        resetNv12Only();
         return false;
     }
 
@@ -419,18 +647,7 @@ bool Desktop::initNv12Shader() {
     samp.ComparisonFunc = D3D11_COMPARISON_NEVER;
     samp.MaxLOD = D3D11_FLOAT32_MAX;
     if (FAILED(device_->CreateSamplerState(&samp, &linearSampler_))) {
-        yRtv_.Reset();
-        uvRtv_.Reset();
-        return false;
-    }
-
-    D3D11_RASTERIZER_DESC rast{};
-    rast.FillMode = D3D11_FILL_SOLID;
-    rast.CullMode = D3D11_CULL_NONE;
-    rast.DepthClipEnable = FALSE;
-    if (FAILED(device_->CreateRasterizerState(&rast, &rasterizer_))) {
-        yRtv_.Reset();
-        uvRtv_.Reset();
+        resetNv12Only();
         return false;
     }
     colorConvertMode_ = "hlsl_bt709";
@@ -483,7 +700,7 @@ bool Desktop::openDefaultCapture(bool showCursor) {
     // Try the user-session tray bridge first: returns in 0ms when absent (normal user mode or lock screen),
     // and avoids a 2s in-process WGC stall when running as SYSTEM in service mode.
     if (openBridge(showCursor)) return true;
-    graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, true);
+    graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, true, nullptr, nullptr, hdr_);
     if (graphics_) {
         firstWgcFrameBy_ = GetTickCount64() + 2000;
         return true;
@@ -495,16 +712,23 @@ bool Desktop::openBridge(bool showCursor) {
     if (bridgeUnsupported_) return false;
     BridgeConnectStatus status = BridgeConnectStatus::Transient;
     wgcBridge_ = WgcBridgeClient::connect(device_.Get(), adapterLuid_, displayName_,
-        bounds_.right - bounds_.left, bounds_.bottom - bounds_.top, showCursor, &status);
+        bounds_.right - bounds_.left, bounds_.bottom - bounds_.top, showCursor, hdr_, &status);
     if (status == BridgeConnectStatus::Unsupported) {
         bridgeUnsupported_ = true;
     }
     return bool(wgcBridge_);
 }
 
-ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
-    D3D11_TEXTURE2D_DESC srcDesc{};
-    texture->GetDesc(&srcDesc);
+ID3D11Texture2D* Desktop::tonemapToBgra(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc) {
+    if (composited_) {
+        D3D11_TEXTURE2D_DESC cached{};
+        composited_->GetDesc(&cached);
+        if (cached.Width != srcDesc.Width || cached.Height != srcDesc.Height) {
+            composited_.Reset();
+            compositedSurface_.Reset();
+            compositedRtv_.Reset();
+        }
+    }
     if (!composited_) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = srcDesc.Width;
@@ -517,13 +741,55 @@ ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
         if (FAILED(device_->CreateTexture2D(&desc, nullptr, &composited_)) ||
-            FAILED(composited_.As(&compositedSurface_))) {
+            FAILED(composited_.As(&compositedSurface_)) ||
+            FAILED(device_->CreateRenderTargetView(composited_.Get(), nullptr, &compositedRtv_))) {
             composited_.Reset();
             compositedSurface_.Reset();
-            return texture;
+            compositedRtv_.Reset();
+            return nullptr;
         }
     }
-    context_->CopyResource(composited_.Get(), texture);
+    if (srcDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+        context_->CopyResource(composited_.Get(), texture);
+        return composited_.Get();
+    }
+    if (!fullscreenVs_ || !tonemapPs_ || !colorParamsCb_ || !compositedRtv_) {
+        return nullptr;
+    }
+    ComPtr<ID3D11ShaderResourceView> directSrv;
+    ID3D11ShaderResourceView* srv = resolveSourceSrv(texture, srcDesc, directSrv, nullptr);
+    if (!srv) return nullptr;
+    const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
+    const ColorParams params{resolveColorMode(viewFormat, hdr_), sdrWhiteScale_, 0.0f, 0.0f};
+    context_->UpdateSubresource(colorParamsCb_.Get(), 0, nullptr, &params, 0, 0);
+
+    ID3D11Buffer* cb = colorParamsCb_.Get();
+    ID3D11RenderTargetView* rtv = compositedRtv_.Get();
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(srcDesc.Width), static_cast<float>(srcDesc.Height), 0.0f, 1.0f};
+    context_->IASetInputLayout(nullptr);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->RSSetState(rasterizer_.Get());
+    context_->RSSetViewports(1, &vp);
+    context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context_->OMSetDepthStencilState(nullptr, 0);
+    context_->OMSetRenderTargets(1, &rtv, nullptr);
+    context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &cb);
+    context_->PSSetShaderResources(0, 1, &srv);
+    context_->PSSetShader(tonemapPs_.Get(), nullptr, 0);
+    context_->Draw(3, 0);
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    ID3D11ShaderResourceView* nullSrv = nullptr;
+    context_->OMSetRenderTargets(1, &nullRtv, nullptr);
+    context_->PSSetShaderResources(0, 1, &nullSrv);
+    return composited_.Get();
+}
+
+ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    texture->GetDesc(&srcDesc);
+    if (!tonemapToBgra(texture, srcDesc)) return texture;
     CURSORINFO ci{sizeof(ci)};
     if (GetCursorInfo(&ci) && (ci.flags & CURSOR_SHOWING) && ci.hCursor) {
         ICONINFO ii{};
@@ -549,6 +815,19 @@ ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
 
 CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::string* err) {
     cursorShape_ = querySystemCursorShape();
+    if (monitorCapture_) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= nextHdrCheckAt_) {
+            nextHdrCheckAt_ = now + 1000;
+            const bool currentHdr = queryLiveOutputHdr(adapterLuid_, displayName_, outputDevice_.Get(), hdr_);
+            if (currentHdr != hdr_) {
+                return CaptureResult::Recreate;
+            }
+            if (hdr_) {
+                sdrWhiteScale_ = querySdrWhiteScale(displayName_);
+            }
+        }
+    }
     bool sizeMismatch = false;
     bool convertFailed = false;
     auto convertFrame = [this, &sizeMismatch, &convertFailed, err](ID3D11Texture2D* texture, auto size) {
@@ -615,9 +894,9 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
     if (!duplication_) {
         if (device_->GetDeviceRemovedReason() != S_OK) return CaptureResult::Recreate;
         switchToInputDesktop();
-        if (!outputDevice_ || FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
+        if (FAILED(duplicateOutput())) {
             if (monitorCapture_ && !isSecureDesktopActive()) {
-                graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor);
+                graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, false, nullptr, nullptr, hdr_);
                 if (graphics_) firstWgcFrameBy_ = GetTickCount64() + 2000;
             }
             return CaptureResult::Timeout;
@@ -645,17 +924,17 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         lastFrame_.Reset();
         if (monitorCapture_ && !isSecureDesktopActive() && openDefaultCapture(showCursor))
             return CaptureResult::Timeout;
-        if (outputDevice_ && SUCCEEDED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
+        if (SUCCEEDED(duplicateOutput()))
             return CaptureResult::Timeout;
         if (isSecureDesktopActive())
             return CaptureResult::Timeout;
     }
     if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_ACCESS_LOST) {
-        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor);
+        graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, false, nullptr, nullptr, hdr_);
         if (!graphics_) {
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) return CaptureResult::Timeout;
             duplication_.Reset();
-            if (outputDevice_) outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
+            duplicateOutput();
             return CaptureResult::Timeout;
         }
         duplication_.Reset();
@@ -688,6 +967,13 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
     if (int(frameDesc.Width) != (bounds_.right - bounds_.left) || int(frameDesc.Height) != (bounds_.bottom - bounds_.top)) {
         return CaptureResult::Recreate;
     }
+    if (lastFrame_) {
+        D3D11_TEXTURE2D_DESC cached{};
+        lastFrame_->GetDesc(&cached);
+        if (cached.Width != frameDesc.Width || cached.Height != frameDesc.Height || cached.Format != frameDesc.Format) {
+            lastFrame_.Reset();
+        }
+    }
     if (!lastFrame_) {
         D3D11_TEXTURE2D_DESC desc = frameDesc;
         desc.MiscFlags = 0;
@@ -700,13 +986,9 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
     received_ = true;
     return CaptureResult::Frame;
 }
-bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
-    D3D11_TEXTURE2D_DESC srcDesc{};
-    texture->GetDesc(&srcDesc);
-
+ID3D11ShaderResourceView* Desktop::resolveSourceSrv(ID3D11Texture2D* texture,
+    const D3D11_TEXTURE2D_DESC& srcDesc, ComPtr<ID3D11ShaderResourceView>& directSrv, std::string* err) {
     const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
-    ComPtr<ID3D11ShaderResourceView> directSrv;
-    ID3D11ShaderResourceView* srv = nullptr;
     if ((srcDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
         D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
         const D3D11_SHADER_RESOURCE_VIEW_DESC* descPtr = nullptr;
@@ -717,37 +999,49 @@ bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
             descPtr = &srvDesc;
         }
         if (SUCCEEDED(device_->CreateShaderResourceView(texture, descPtr, &directSrv))) {
-            srv = directSrv.Get();
+            return directSrv.Get();
         }
     }
-    if (!srv) {
-        bool recreate = !srvScratch_ || !srvScratchView_;
-        if (!recreate) {
-            D3D11_TEXTURE2D_DESC cached{};
-            srvScratch_->GetDesc(&cached);
-            recreate = (cached.Width != srcDesc.Width || cached.Height != srcDesc.Height || cached.Format != viewFormat);
-        }
-        if (recreate) {
-            srvScratch_.Reset();
-            srvScratchView_.Reset();
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = srcDesc.Width;
-            desc.Height = srcDesc.Height;
-            desc.MipLevels = 1;
-            desc.ArraySize = 1;
-            desc.Format = viewFormat;
-            desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-            if (!setHrError(device_->CreateTexture2D(&desc, nullptr, &srvScratch_), "Create NV12 shader scratch texture", err))
-                return false;
-            if (!setHrError(device_->CreateShaderResourceView(srvScratch_.Get(), nullptr, &srvScratchView_), "Create NV12 shader scratch SRV", err))
-                return false;
-        }
-        context_->CopyResource(srvScratch_.Get(), texture);
-        srv = srvScratchView_.Get();
+    bool recreate = !srvScratch_ || !srvScratchView_;
+    if (!recreate) {
+        D3D11_TEXTURE2D_DESC cached{};
+        srvScratch_->GetDesc(&cached);
+        recreate = (cached.Width != srcDesc.Width || cached.Height != srcDesc.Height || cached.Format != viewFormat);
     }
+    if (recreate) {
+        srvScratch_.Reset();
+        srvScratchView_.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = srcDesc.Width;
+        desc.Height = srcDesc.Height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = viewFormat;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (!setHrError(device_->CreateTexture2D(&desc, nullptr, &srvScratch_), "Create NV12 shader scratch texture", err))
+            return nullptr;
+        if (!setHrError(device_->CreateShaderResourceView(srvScratch_.Get(), nullptr, &srvScratchView_), "Create NV12 shader scratch SRV", err))
+            return nullptr;
+    }
+    context_->CopyResource(srvScratch_.Get(), texture);
+    return srvScratchView_.Get();
+}
 
+bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    texture->GetDesc(&srcDesc);
+
+    ComPtr<ID3D11ShaderResourceView> directSrv;
+    ID3D11ShaderResourceView* srv = resolveSourceSrv(texture, srcDesc, directSrv, err);
+    if (!srv) return false;
+
+    const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
+    const ColorParams params{resolveColorMode(viewFormat, hdr_), sdrWhiteScale_, 0.0f, 0.0f};
+    context_->UpdateSubresource(colorParamsCb_.Get(), 0, nullptr, &params, 0, 0);
+
+    ID3D11Buffer* cb = colorParamsCb_.Get();
     ID3D11SamplerState* sampler = linearSampler_.Get();
     context_->IASetInputLayout(nullptr);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -755,6 +1049,7 @@ bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
     context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     context_->OMSetDepthStencilState(nullptr, 0);
     context_->VSSetShader(fullscreenVs_.Get(), nullptr, 0);
+    context_->PSSetConstantBuffers(0, 1, &cb);
     context_->PSSetSamplers(0, 1, &sampler);
     context_->PSSetShaderResources(0, 1, &srv);
 
@@ -782,8 +1077,19 @@ bool Desktop::convertWithShader(ID3D11Texture2D* texture, std::string* err) {
 }
 
 bool Desktop::convert(ID3D11Texture2D* texture, std::string* err) {
-    if (yRtv_ && uvRtv_ && fullscreenVs_ && yPs_ && uvPs_) {
+    if (yRtv_ && uvRtv_ && fullscreenVs_ && yPs_ && uvPs_ && colorParamsCb_) {
         return convertWithShader(texture, err);
+    }
+    D3D11_TEXTURE2D_DESC srcDesc{};
+    texture->GetDesc(&srcDesc);
+    const DXGI_FORMAT viewFormat = resolveSrvFormat(srcDesc.Format);
+    if (resolveColorMode(viewFormat, hdr_) != 0 || srcDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        ID3D11Texture2D* mapped = tonemapToBgra(texture, srcDesc);
+        if (!mapped) {
+            if (err) *err = "Tone-map HDR desktop texture failed";
+            return false;
+        }
+        texture = mapped;
     }
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
     view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;

@@ -90,7 +90,7 @@ class GraphicsCapture {
     GraphicsCapture() = default;
 
     bool init(HMONITOR monitor, ID3D11Device* device, HWND window, bool showCursor, bool requireBorderless,
-              std::string* err, bool* unsupportedOut = nullptr) {
+              std::string* err, bool* unsupportedOut = nullptr, bool hdr = false) {
         if (unsupportedOut) *unsupportedOut = false;
         cursorEnabled_ = showCursor;
         auto fail = [&](const char* op, HRESULT hr) {
@@ -150,9 +150,12 @@ class GraphicsCapture {
             return fail("WGC pool factory", hr);
         }
 
+        const auto pixelFormat = hdr
+            ? ABI::Windows::Graphics::DirectX::DirectXPixelFormat_R16G16B16A16Float
+            : ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized;
         hr = poolStatics->CreateFreeThreaded(
             d3dDevice.Get(),
-            ABI::Windows::Graphics::DirectX::DirectXPixelFormat_B8G8R8A8UIntNormalized,
+            pixelFormat,
             2, size, &pool_);
         if (FAILED(hr) || !pool_) return fail("WGC CreateFreeThreaded", FAILED(hr) ? hr : E_FAIL);
 
@@ -201,9 +204,10 @@ public:
 
     static std::unique_ptr<GraphicsCapture> create(HMONITOR monitor, ID3D11Device* device, HWND window = nullptr,
                                                    bool showCursor = false, bool requireBorderless = false,
-                                                   std::string* err = nullptr, bool* unsupportedOut = nullptr) {
+                                                   std::string* err = nullptr, bool* unsupportedOut = nullptr,
+                                                   bool hdr = false) {
         std::unique_ptr<GraphicsCapture> cap(new GraphicsCapture());
-        if (!cap->init(monitor, device, window, showCursor, requireBorderless, err, unsupportedOut)) return nullptr;
+        if (!cap->init(monitor, device, window, showCursor, requireBorderless, err, unsupportedOut, hdr)) return nullptr;
         return cap;
     }
 

@@ -14,20 +14,21 @@
 namespace tv {
 namespace {
 constexpr DWORD attached = 2; // Client opened both named objects.
-constexpr DWORD protocol = 0x31434757; // WGC1
+constexpr DWORD protocol = 0x32434757; // WGC2
 enum class Status : DWORD { Starting, Ready, Unsupported, Recreate, Failed };
 struct StartRequest {
     DWORD version = protocol;
     LUID adapter{};
     UINT width{}, height{};
     DWORD cursor{};
+    DWORD hdr{};
     wchar_t display[CCHDEVICENAME]{};
 };
 struct Reply {
     Status status = Status::Unsupported;
     GUID resources{};
 };
-static_assert(sizeof(StartRequest) == 88 && sizeof(Reply) == 20);
+static_assert(sizeof(StartRequest) == 92 && sizeof(Reply) == 20);
 
 class ScopedHandle {
     HANDLE h_ = nullptr;
@@ -146,11 +147,12 @@ bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, 
     ComPtr<ID3D10Multithread> protection;
     if (FAILED(context.As(&protection))) return false;
     protection->SetMultithreadProtected(TRUE);
+    const bool hdr = request.hdr != 0;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = request.width;
     desc.Height = request.height;
     desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.Format = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
     ComPtr<ID3D11Texture2D> texture;
@@ -171,7 +173,7 @@ bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, 
     if (!event) return false;
     if (GetLastError() == ERROR_ALREADY_EXISTS) return true;
     auto capture = GraphicsCapture::create(target.monitor, device.Get(), nullptr, request.cursor != 0, true,
-                                           nullptr, &unsupportedOut);
+                                           nullptr, &unsupportedOut, hdr);
     if (!capture) return false;
     if (!send(pipe, reply)) return true;
 
@@ -198,7 +200,8 @@ bool serveCapture(HANDLE pipe, const StartRequest& request, Security& security, 
             D3D11_TEXTURE2D_DESC actual{};
             frame->GetDesc(&actual);
             resized = UINT(size.Width) != desc.Width || UINT(size.Height) != desc.Height ||
-                actual.Width != desc.Width || actual.Height != desc.Height;
+                actual.Width != desc.Width || actual.Height != desc.Height ||
+                actual.Format != desc.Format;
             if (resized) return;
             HRESULT acquired = mutex->AcquireSync(0, 50);
             if (acquired == WAIT_TIMEOUT) return;
@@ -228,7 +231,7 @@ void servePipe(HANDLE pipe, Security& security, const std::atomic_bool& quitting
         if (request.version != protocol || !request.width || !request.height ||
             request.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
             request.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-            request.display[CCHDEVICENAME - 1] != 0 || request.cursor > 1) return;
+            request.display[CCHDEVICENAME - 1] != 0 || request.cursor > 1 || request.hdr > 1) return;
         if (!send(pipe, Reply{Status::Starting})) return;
         bool unsupported = false;
         if (!serveCapture(pipe, request, security, quitting, unsupported)) {
@@ -331,7 +334,8 @@ WgcBridgeClient::WgcBridgeClient(std::unique_ptr<State> state) : state_(std::mov
 WgcBridgeClient::~WgcBridgeClient() = default;
 
 std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, LUID adapter,
-    const std::wstring& displayName, UINT width, UINT height, bool showCursor, BridgeConnectStatus* statusOut) {
+    const std::wstring& displayName, UINT width, UINT height, bool showCursor, bool hdr,
+    BridgeConnectStatus* statusOut) {
     if (statusOut) *statusOut = BridgeConnectStatus::Transient;
     std::wstring pName;
     if (!pipeName(pName)) return {};
@@ -346,6 +350,7 @@ std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, 
     start.width = width;
     start.height = height;
     start.cursor = showCursor;
+    start.hdr = hdr ? 1u : 0u;
     if (displayName.size() >= std::size(start.display)) return {};
     std::copy(displayName.begin(), displayName.end(), start.display);
     if (!send(state->pipe.get(), start)) return {};
@@ -376,7 +381,8 @@ std::unique_ptr<WgcBridgeClient> WgcBridgeClient::connect(ID3D11Device* device, 
         DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, IID_PPV_ARGS(&state->texture)))) return {};
     D3D11_TEXTURE2D_DESC desc{};
     state->texture->GetDesc(&desc);
-    if (desc.Width != width || desc.Height != height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return {};
+    const DXGI_FORMAT expectedFormat = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (desc.Width != width || desc.Height != height || desc.Format != expectedFormat) return {};
     if (FAILED(state->texture.As(&state->mutex))) return {};
     state->event.reset(OpenEventW(SYNCHRONIZE, FALSE, (name + L".Frame").c_str()));
     if (!state->event || !send(state->pipe.get(), attached)) return {};

@@ -66,16 +66,23 @@ private:
     ULONGLONG nextBridgeRetryAt_{};
     bool bridgeUnsupported_ = false;
     bool openDefaultCapture(bool showCursor);
+    HRESULT duplicateOutput();
     bool initNv12Shader();
     bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
+    ID3D11ShaderResourceView* resolveSourceSrv(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc,
+                                               ComPtr<ID3D11ShaderResourceView>& directSrv, std::string* err);
     bool convert(ID3D11Texture2D* texture, std::string* err);
     bool convertWithShader(ID3D11Texture2D* texture, std::string* err);
+    ID3D11Texture2D* tonemapToBgra(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc);
     ID3D11Texture2D* compositeCursor(ID3D11Texture2D* texture);
     HMONITOR monitor_{};
     RECT bounds_{};
     std::wstring displayName_;
     LUID adapterLuid_{};
     bool monitorCapture_ = false;
+    bool hdr_ = false;
+    float sdrWhiteScale_ = 1.0f;
+    ULONGLONG nextHdrCheckAt_{};
     std::unique_ptr<WgcBridgeClient> wgcBridge_;
     bool received_ = false;
     bool lastShowCursor_ = false;
@@ -93,6 +100,8 @@ private:
     ComPtr<ID3D11VertexShader> fullscreenVs_;
     ComPtr<ID3D11PixelShader> yPs_;
     ComPtr<ID3D11PixelShader> uvPs_;
+    ComPtr<ID3D11PixelShader> tonemapPs_;
+    ComPtr<ID3D11Buffer> colorParamsCb_;
     ComPtr<ID3D11SamplerState> linearSampler_;
     ComPtr<ID3D11RasterizerState> rasterizer_;
     ComPtr<ID3D11Texture2D> srvScratch_;
@@ -105,6 +114,7 @@ private:
     ComPtr<ID3D11Texture2D> lastFrame_;
     ComPtr<ID3D11Texture2D> composited_;
     ComPtr<IDXGISurface1> compositedSurface_;
+    ComPtr<ID3D11RenderTargetView> compositedRtv_;
     int width_, height_;
 };
 }
