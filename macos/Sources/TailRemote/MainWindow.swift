@@ -528,7 +528,10 @@ final class HubViewController: NSViewController {
                         peer: peer,
                         incoming: model.isControlled(by: peer.id),
                         isConnecting: model.connectingPeerIDs.contains(peer.id),
+                        isWaking: model.wakingPeerIDs.contains(peer.id),
+                        wakeFeedback: model.peerWakeFeedback[peer.id],
                         onConnect: { [weak self] targetPeer in self?.model.connect(to: targetPeer) },
+                        onWake: { [weak self] targetPeer in self?.model.wake(peer: targetPeer) },
                         onOpenTroubleshooting: { [weak self] in
                             guard let self else { return }
                             NSWorkspace.shared.open(self.troubleshootingURL())
@@ -547,6 +550,8 @@ final class HubViewController: NSViewController {
                 peer: peer,
                 incoming: model.isControlled(by: peer.id),
                 isConnecting: model.connectingPeerIDs.contains(peer.id),
+                isWaking: model.wakingPeerIDs.contains(peer.id),
+                wakeFeedback: model.peerWakeFeedback[peer.id],
                 lang: lang
             )
         }

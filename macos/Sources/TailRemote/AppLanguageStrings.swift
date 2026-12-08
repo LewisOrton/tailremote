@@ -95,6 +95,9 @@ extension AppLanguage {
     ai.directFailed
     ai.tailscaleFailed
     ai.updateFailed
+    devices.wake
+    devices.wakeSentVia
+    devices.wakeFailed
     """
 
     private static let rawTables: [(String, String)] = [
@@ -173,6 +176,9 @@ extension AppLanguage {
         Direct network couldn’t start on this port.
         Tailscale connection hit an unexpected issue.
         Couldn’t complete the update.
+        Wake
+        Wake packet sent via {host}
+        Could not wake device
         """),
         ("zh-Hans", """
         跟随系统
@@ -249,6 +255,9 @@ extension AppLanguage {
         局域网直连无法在此端口启动。
         Tailscale 连接遇到异常。
         无法完成更新。
+        唤醒
+        已通过 {host} 发送唤醒包
+        无法唤醒设备
         """),
         ("zh-Hant", """
         跟隨系統
@@ -325,6 +334,9 @@ extension AppLanguage {
         區域網路直連無法在此連接埠啟動。
         Tailscale 連線遇到異常。
         無法完成更新。
+        喚醒
+        已透過 {host} 傳送喚醒封包
+        無法喚醒裝置
         """),
         ("ja", """
         システムに従う
@@ -401,6 +413,9 @@ extension AppLanguage {
         このポートでダイレクト接続を開始できませんでした。
         Tailscale の接続で予期しないエラーが発生しました。
         アップデートを完了できませんでした。
+        スリープ解除
+        {host} 経由でウェイクパケットを送信しました
+        デバイスをスリープ解除できませんでした
         """),
         ("ko", """
         시스템 기본값
@@ -477,6 +492,9 @@ extension AppLanguage {
         이 포트에서 직접 연결을 시작할 수 없습니다.
         Tailscale 연결 중 예기치 않은 문제가 발생했습니다.
         업데이트를 완료할 수 없습니다.
+        깨우기
+        {host}을(를) 통해 깨우기 패킷을 보냈습니다
+        기기를 깨울 수 없습니다
         """),
         ("de", """
         Systemstandard
@@ -553,6 +571,9 @@ extension AppLanguage {
         Direktverbindung konnte auf diesem Port nicht gestartet werden.
         Bei der Tailscale-Verbindung ist ein Fehler aufgetreten.
         Das Update konnte nicht abgeschlossen werden.
+        Aufwecken
+        Wake-Paket über {host} gesendet
+        Gerät konnte nicht aufgeweckt werden
         """),
         ("fr", """
         Langue du système
@@ -629,6 +650,9 @@ extension AppLanguage {
         La connexion directe n’a pas pu démarrer sur ce port.
         La connexion Tailscale a rencontré une erreur inattendue.
         Impossible de terminer la mise à jour.
+        Réveiller
+        Paquet d’éveil envoyé via {host}
+        Impossible de réveiller l’appareil
         """),
         ("es", """
         Idioma del sistema
@@ -705,6 +729,9 @@ extension AppLanguage {
         No se pudo iniciar la conexión directa en este puerto.
         La conexión de Tailscale encontró un error inesperado.
         No se pudo completar la actualización.
+        Despertar
+        Paquete de activación enviado mediante {host}
+        No se pudo despertar el dispositivo
         """),
         ("pt", """
         Padrão do sistema
@@ -781,6 +808,9 @@ extension AppLanguage {
         Não foi possível iniciar a conexão direta nesta porta.
         A conexão do Tailscale encontrou um erro inesperado.
         Não foi possível concluir a atualização.
+        Acordar
+        Pacote de ativação enviado via {host}
+        Não foi possível acordar o dispositivo
         """),
     ]
 }

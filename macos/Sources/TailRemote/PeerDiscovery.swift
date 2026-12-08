@@ -9,8 +9,22 @@ struct DesktopPeer: Sendable, Equatable {
     let viewing: Bool
     let deviceType: String?
     let url: URL?
+    let lan: [LANInterface]
 
-    init(id: String, name: String, available: Bool, latencyMs: Int? = nil, networkPath: String? = nil, viewing: Bool = false, deviceType: String? = nil, url: URL? = nil) {
+    var primaryLAN: LANInterface? { lan.first }
+    var canWake: Bool { !lan.isEmpty }
+
+    init(
+        id: String,
+        name: String,
+        available: Bool,
+        latencyMs: Int? = nil,
+        networkPath: String? = nil,
+        viewing: Bool = false,
+        deviceType: String? = nil,
+        url: URL? = nil,
+        lan: [LANInterface] = []
+    ) {
         self.id = id
         self.name = name
         self.available = available
@@ -19,6 +33,7 @@ struct DesktopPeer: Sendable, Equatable {
         self.viewing = viewing
         self.deviceType = deviceType
         self.url = url
+        self.lan = lan
     }
 }
 
@@ -69,12 +84,15 @@ enum PeerDiscovery {
     static func discover(
         recent: [String: String],
         nodes prefetchedNodes: [TSAccess.Node]? = nil,
+        wolCacheURL: URL = SettingsStore.defaultURL,
         onPartial: (@Sendable ([DesktopPeer]) -> Void)? = nil
     ) async throws -> [DesktopPeer] {
         let nodes = if let prefetchedNodes { prefetchedNodes } else { try await TSAccess.peers() }
         let desktopNodes = nodes.filter { ["macOS", "windows"].contains($0.OS) }
+        let cachedWOL = WakeOnLAN.loadCachedPeers(from: wolCacheURL)
         let probed: [DesktopPeer] = await withTaskGroup(of: DesktopPeer?.self) { group in
             for node in desktopNodes {
+                let cached = cachedWOL[node.ID]
                 group.addTask {
                     if node.Online, let url = node.url {
                         let request = URLRequest(url: url.appendingPathComponent("api/device"),
@@ -88,6 +106,7 @@ enum PeerDiscovery {
                            let name = dict["name"] as? String {
                             let viewing = JSONObject.bool(dict, "viewing") ?? false
                             let deviceType = dict["deviceType"] as? String
+                            let lan = ((dict["lan"] as? [[String: Any]]) ?? []).compactMap(LANInterface.init(dictionary:))
                             var ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - started) * 1000).rounded()))
                             // On background refreshes, measure one warm 1-RTT if the first probe paid cold TCP+TLS cost.
                             if ms > 100, onPartial == nil {
@@ -99,10 +118,15 @@ enum PeerDiscovery {
                             }
                             return DesktopPeer(id: node.ID, name: name, available: true,
                                                latencyMs: ms, networkPath: node.activeNetworkPath,
-                                               viewing: viewing, deviceType: deviceType, url: url)
+                                               viewing: viewing, deviceType: deviceType, url: url,
+                                               lan: lan.isEmpty ? (cached?.lan ?? []) : lan)
                         }
                     }
-                    return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false) }
+                    if let cached {
+                        return DesktopPeer(id: node.ID, name: recent[node.ID] ?? cached.name, available: false,
+                                           deviceType: cached.deviceType, url: node.url, lan: cached.lan)
+                    }
+                    return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false, url: node.url) }
                 }
             }
             var peers: [DesktopPeer] = []
@@ -123,11 +147,14 @@ enum PeerDiscovery {
         } else {
             latestByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.ID, $0) })
         }
-        return sortedPeers(probed.map { peer in
+        let finalPeers = sortedPeers(probed.map { peer in
             guard peer.available, let node = latestByID[peer.id] else { return peer }
             return DesktopPeer(id: peer.id, name: peer.name, available: true,
                                latencyMs: peer.latencyMs, networkPath: node.activeNetworkPath ?? peer.networkPath,
-                               viewing: peer.viewing, deviceType: peer.deviceType, url: peer.url ?? node.url)
+                               viewing: peer.viewing, deviceType: peer.deviceType, url: peer.url ?? node.url,
+                               lan: peer.lan)
         })
+        WakeOnLAN.cacheOnlinePeers(finalPeers, to: wolCacheURL)
+        return finalPeers
     }
 }

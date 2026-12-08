@@ -25,6 +25,7 @@ void discardPanelTarget();
 void applyTextRenderingParams();
 void activate(int id);
 void connectPeer(size_t i);
+void wakePeerAt(size_t i);
 extern bool startupShowVddGuide, startupManualCheck, startupSilentCheck;
 extern std::string appliedLanguage;
 extern std::optional<QrCode> directQr;
@@ -42,6 +43,21 @@ extern bool discovering, stalePeers;
 extern std::vector<Peer> peers;
 extern std::unordered_map<std::wstring, ULONGLONG> connectingPeers;
 bool isPeerConnecting(const std::wstring &dns);
+struct PeerWakeFeedback {
+    std::wstring text;
+    bool isError = false;
+    ULONGLONG expiresAt = 0;
+};
+struct WakeDonePayload {
+    std::wstring key;
+    bool ok = false;
+    std::wstring text;
+};
+extern std::unordered_map<std::wstring, bool> wakingPeers;
+extern std::unordered_map<std::wstring, PeerWakeFeedback> peerWakeFeedback;
+inline std::wstring peerFeedbackKey(const Peer &p) {
+    return !p.dns.empty() ? p.dns : tv::i18n::toWide(p.id);
+}
 extern int scrollY;
 extern bool busy, settingsBusy, serviceBusy;
 extern int width, height;

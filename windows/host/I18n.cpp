@@ -129,7 +129,11 @@ constexpr Table kEn = {
     "Copy for AI",
     "Copied · Paste to AI",
     "Direct network couldn’t start on this port.",
-    "Tailscale connection hit an unexpected issue."
+    "Tailscale connection hit an unexpected issue.",
+    "Offline",
+    "Wake",
+    "Wake packet sent via {host}",
+    "Could not wake device"
 };
 
 constexpr Table kZhHans = {
@@ -233,7 +237,11 @@ constexpr Table kZhHans = {
     "复制给 AI 排错",
     "已复制 · 粘贴给 AI",
     "局域网直连无法在此端口启动。",
-    "Tailscale 连接遇到异常。"
+    "Tailscale 连接遇到异常。",
+    "离线",
+    "唤醒",
+    "已通过 {host} 发送唤醒包",
+    "无法唤醒设备"
 };
 
 constexpr Table kZhHant = {
@@ -337,7 +345,11 @@ constexpr Table kZhHant = {
     "複製給 AI 排錯",
     "已複製 · 貼給 AI",
     "區域網路直連無法在此連接埠啟動。",
-    "Tailscale 連線遇到異常。"
+    "Tailscale 連線遇到異常。",
+    "離線",
+    "喚醒",
+    "已透過 {host} 傳送喚醒封包",
+    "無法喚醒裝置"
 };
 
 constexpr Table kJa = {
@@ -441,7 +453,11 @@ constexpr Table kJa = {
     "AI にコピーして診断",
     "コピー済み · AI に貼り付け",
     "このポートでダイレクト接続を開始できませんでした。",
-    "Tailscale の接続で予期しないエラーが発生しました。"
+    "Tailscale の接続で予期しないエラーが発生しました。",
+    "オフライン",
+    "スリープ解除",
+    "{host} 経由でウェイクパケットを送信しました",
+    "デバイスをスリープ解除できませんでした"
 };
 
 constexpr Table kKo = {
@@ -545,7 +561,11 @@ constexpr Table kKo = {
     "AI에 복사하여 해결",
     "복사됨 · AI에 붙여넣기",
     "이 포트에서 직접 연결을 시작할 수 없습니다.",
-    "Tailscale 연결 중 예기치 않은 문제가 발생했습니다."
+    "Tailscale 연결 중 예기치 않은 문제가 발생했습니다.",
+    "오프라인",
+    "깨우기",
+    "{host}을(를) 통해 깨우기 패킷을 보냈습니다",
+    "기기를 깨울 수 없습니다"
 };
 
 constexpr Table kDe = {
@@ -649,7 +669,11 @@ constexpr Table kDe = {
     "Für KI kopieren",
     "Kopiert · In KI einfügen",
     "Direktverbindung konnte auf diesem Port nicht gestartet werden.",
-    "Bei der Tailscale-Verbindung ist ein Fehler aufgetreten."
+    "Bei der Tailscale-Verbindung ist ein Fehler aufgetreten.",
+    "Offline",
+    "Aufwecken",
+    "Wake-Paket über {host} gesendet",
+    "Gerät konnte nicht aufgeweckt werden"
 };
 
 constexpr Table kFr = {
@@ -753,7 +777,11 @@ constexpr Table kFr = {
     "Copier pour l’IA",
     "Copié · Coller dans l’IA",
     "La connexion directe n’a pas pu démarrer sur ce port.",
-    "La connexion Tailscale a rencontré une erreur inattendue."
+    "La connexion Tailscale a rencontré une erreur inattendue.",
+    "Hors ligne",
+    "Réveiller",
+    "Paquet d’éveil envoyé via {host}",
+    "Impossible de réveiller l’appareil"
 };
 
 constexpr Table kEs = {
@@ -857,7 +885,11 @@ constexpr Table kEs = {
     "Copiar para IA",
     "Copiado · Pegar en IA",
     "No se pudo iniciar la conexión directa en este puerto.",
-    "La conexión de Tailscale encontró un error inesperado."
+    "La conexión de Tailscale encontró un error inesperado.",
+    "Sin conexión",
+    "Despertar",
+    "Paquete de activación enviado mediante {host}",
+    "No se pudo despertar el dispositivo"
 };
 
 constexpr Table kPt = {
@@ -961,7 +993,11 @@ constexpr Table kPt = {
     "Copiar para IA",
     "Copiado · Colar na IA",
     "Não foi possível iniciar a conexão direta nesta porta.",
-    "A conexão do Tailscale encontrou um erro inesperado."
+    "A conexão do Tailscale encontrou um erro inesperado.",
+    "Offline",
+    "Acordar",
+    "Pacote de ativação enviado via {host}",
+    "Não foi possível acordar o dispositivo"
 };
 
 constexpr std::array<const Table*, kLangCount> kTables = {

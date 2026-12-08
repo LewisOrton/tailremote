@@ -352,10 +352,48 @@ void connectPeer(size_t i) {
     }
 }
 
+void wakePeerAt(size_t i) {
+    if (i >= peers.size()) return;
+    const auto &peer = peers[i];
+    if (peer.available || !peer.canWake) return;
+    const std::wstring key = peerFeedbackKey(peer);
+    if (wakingPeers.count(key)) return;
+    wakingPeers[key] = true;
+    peerWakeFeedback.erase(key);
+    invalidateControl(FirstPeer + int(i));
+
+    const std::string peerQuery = !peer.id.empty() ? peer.id : (!peer.dns.empty() ? utf8(peer.dns) : peer.mac);
+    HWND owner = window;
+    std::string lang = model.language;
+    std::thread([owner, key, peerQuery, lang] {
+        auto res = panel::wakePeer(peerQuery);
+        auto payload = std::make_unique<WakeDonePayload>();
+        payload->key = key;
+        payload->ok = res.ok;
+        if (res.ok) {
+            auto host = tv::i18n::toWide(res.via.empty() ? "This PC" : res.via);
+            payload->text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeSentViaFmt), L"{host}", host);
+        } else {
+            payload->text = res.error.empty()
+                ? tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeFailed)
+                : tv::i18n::toWide(res.error);
+        }
+        if (!PostMessageW(owner, wakeDone, 0, reinterpret_cast<LPARAM>(payload.get()))) {
+            return;
+        }
+        payload.release();
+    }).detach();
+}
+
 void activate(int id) {
     if (!id || !controls[id].visible || !controls[id].enabled) return;
     if (id >= FirstPeer) {
-        connectPeer(id - FirstPeer);
+        size_t idx = size_t(id - FirstPeer);
+        if (idx < peers.size() && !peers[idx].available) {
+            wakePeerAt(idx);
+        } else {
+            connectPeer(idx);
+        }
         return;
     }
     switch (id) {

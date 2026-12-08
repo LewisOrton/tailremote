@@ -555,6 +555,40 @@ export function installPanels({
     readings.append(relayFixRow);
     details.append(readings);
     content.append(details);
+    const wakeablePeers = getHost()?.wakeablePeers;
+    if (Array.isArray(wakeablePeers) && wakeablePeers.length > 0) {
+      const wolSection = el('div', null, 'wolSection');
+      wolSection.append(el('div', t('wol.section'), 'wolTitle'));
+      const wolList = el('div', null, 'wolList');
+      for (const peer of wakeablePeers) {
+        if (!peer?.mac) continue;
+        const row = el('div', null, 'wolRow');
+        const info = el('div', null, 'wolInfo');
+        info.append(el('span', peer.name || peer.mac, 'wolName'), el('span', t('wol.offline'), 'wolMeta'));
+        const btn = el('button', t('wol.wake'), 'wolBtn');
+        btn.type = 'button';
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const payload = { mac: peer.mac };
+            if (peer.broadcast) payload.broadcast = peer.broadcast;
+            const res = await api('/api/wake', 'POST', payload);
+            const via = res?.via || getHost()?.name || '';
+            if (showToast) showToast(t('wol.sentVia', { host: via }), 4000);
+          } catch (error) {
+            if (showToast) showToast(error?.message || t('wol.failed'), 5000);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+        row.append(info, btn);
+        wolList.append(row);
+      }
+      if (wolList.childElementCount > 0) {
+        wolSection.append(wolList);
+        content.append(wolSection);
+      }
+    }
     let previousSession, previousSender, previousReceiver, sampling;
     let lastNetworkPath = '';
     let lastRttText = '';

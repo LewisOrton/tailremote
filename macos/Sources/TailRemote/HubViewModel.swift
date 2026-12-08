@@ -46,6 +46,16 @@ final class HubViewModel {
     var connectingPeerIDs: Set<String> = [] {
         didSet { if connectingPeerIDs != oldValue { notifyChange() } }
     }
+    var wakingPeerIDs: Set<String> = [] {
+        didSet { if wakingPeerIDs != oldValue { notifyChange() } }
+    }
+    struct WakeFeedback: Equatable {
+        let message: String
+        let isError: Bool
+    }
+    var peerWakeFeedback: [String: WakeFeedback] = [:] {
+        didSet { if peerWakeFeedback != oldValue { notifyChange() } }
+    }
     var discovering = false {
         didSet { if discovering != oldValue { notifyChange() } }
     }
@@ -237,7 +247,8 @@ final class HubViewModel {
             return DesktopPeer(
                 id: p.id, name: p.name, available: p.available,
                 latencyMs: p.latencyMs, networkPath: p.networkPath,
-                viewing: recent.viewing, deviceType: p.deviceType, url: p.url
+                viewing: recent.viewing, deviceType: p.deviceType, url: p.url,
+                lan: p.lan
             )
         }
     }
@@ -355,7 +366,8 @@ final class HubViewModel {
         peers[idx] = DesktopPeer(
             id: p.id, name: p.name, available: p.available,
             latencyMs: p.latencyMs, networkPath: p.networkPath,
-            viewing: viewing, deviceType: p.deviceType, url: p.url
+            viewing: viewing, deviceType: p.deviceType, url: p.url,
+            lan: p.lan
         )
         onPeersUpdated(peers)
     }
@@ -389,6 +401,48 @@ final class HubViewModel {
         guard !connectingPeerIDs.contains(peer.id) else { return }
         Task { [weak self] in
             await self?.onOpenPeer(peer)
+        }
+    }
+
+    private var wakeFeedbackTasks: [String: Task<Void, Never>] = [:]
+
+    func wake(peer: DesktopPeer) {
+        guard !peer.available, !peer.lan.isEmpty, !wakingPeerIDs.contains(peer.id) else { return }
+        let peerID = peer.id
+        let targetLANs = peer.lan
+        let onlineSnapshot = peers
+        let localName = deviceName
+        wakingPeerIDs.insert(peerID)
+        peerWakeFeedback[peerID] = nil
+        wakeFeedbackTasks[peerID]?.cancel()
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.wakingPeerIDs.remove(peerID) }
+            do {
+                let result = try await WakeOnLAN.wakeInterfaces(
+                    targetLANs,
+                    onlinePeers: onlineSnapshot,
+                    localDeviceName: localName
+                )
+                let msg = AppLanguage.shared.t("devices.wakeSentVia", ["host": result.via])
+                self.peerWakeFeedback[peerID] = WakeFeedback(message: msg, isError: false)
+                self.wakeFeedbackTasks[peerID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled, let self else { return }
+                    self.peerWakeFeedback[peerID] = nil
+                    await self.refreshPeers(skipSync: false, background: true)
+                }
+            } catch {
+                let msg = error.localizedDescription.isEmpty
+                    ? AppLanguage.shared.t("devices.wakeFailed")
+                    : error.localizedDescription
+                self.peerWakeFeedback[peerID] = WakeFeedback(message: msg, isError: true)
+                self.wakeFeedbackTasks[peerID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled, let self else { return }
+                    self.peerWakeFeedback[peerID] = nil
+                }
+            }
         }
     }
 }

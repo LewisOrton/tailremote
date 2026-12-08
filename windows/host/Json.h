@@ -716,6 +716,19 @@ public:
         set(key, std::move(o));
         return MutJsonVal(raw);
     }
+    MutJsonVal ensureObj(const char* key) {
+        if (!val_ || val_->kind != detail::JsonKind::Object || !key) return {};
+        for (auto& kv : val_->obj) {
+            if (kv.first == key) {
+                if (kv.second && kv.second->kind == detail::JsonKind::Object) {
+                    return MutJsonVal(kv.second.get());
+                }
+                kv.second = detail::JsonNode::makeObject();
+                return MutJsonVal(kv.second.get());
+            }
+        }
+        return addObj(key);
+    }
     MutJsonVal addArr(const char* key) {
         if (!val_ || val_->kind != detail::JsonKind::Object || !key) return {};
         auto a = detail::JsonNode::makeArray();

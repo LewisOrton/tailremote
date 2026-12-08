@@ -2,6 +2,7 @@
 #include "Service.h"
 #include "DirectNetwork.h"
 #include "Tailnet.h"
+#include "WakeOnLAN.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -356,6 +357,7 @@ void printHelp() {
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
+        "  tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC\n"
         "  tailremote --help                  Show this help message\n"
         "\n"
         "Troubleshooting & agent guide: https://tailremote.com/SKILL.md\n",
@@ -831,6 +833,75 @@ int runDisplay(const std::vector<std::string>& args) {
     std::fflush(stdout);
     return 0;
 }
+
+int runWake(const std::vector<std::string>& args) {
+    std::string target;
+    std::string broadcastOverride;
+    for (size_t i = 2; i < args.size(); ++i) {
+        const auto& arg = args[i];
+        if (arg == "--broadcast") {
+            if (i + 1 >= args.size()) return fail("Missing IPv4 address after --broadcast.");
+            broadcastOverride = args[++i];
+        } else if (arg == "--help" || arg == "-h") {
+            std::fputs("Usage: tailremote wake <peer|mac> [--broadcast <ip>]\n", stdout);
+            std::fflush(stdout);
+            return 0;
+        } else if (!arg.empty() && arg[0] == '-') {
+            return fail("Unknown flag: " + arg);
+        } else if (target.empty()) {
+            target = arg;
+        } else {
+            return fail("Unexpected argument: " + arg);
+        }
+    }
+    if (target.empty()) {
+        return fail("Usage: tailremote wake <peer|mac> [--broadcast <ip>]");
+    }
+    if (!broadcastOverride.empty() && !wol::isValidBroadcastIPv4(broadcastOverride)) {
+        return fail("Invalid broadcast IPv4 address: " + broadcastOverride);
+    }
+
+    auto cached = wol::findCachedPeer(target);
+    auto targetInterfaces = wol::resolveInterfaces(target, cached ? &*cached : nullptr);
+    auto rawMac = wol::normalizeMac(target);
+    if (targetInterfaces.empty()) {
+        if (rawMac) {
+            std::string err;
+            if (!wol::sendMagicPacket(*rawMac, broadcastOverride, &err)) {
+                return fail(err.empty() ? "Could not send Wake-on-LAN packet." : err);
+            }
+            std::fprintf(stdout, "Wake packet sent via %s (%s).\n", deviceName().c_str(), rawMac->c_str());
+            std::fflush(stdout);
+            return 0;
+        }
+        return fail("No cached MAC address found for '" + target +
+                    "'. Run `tailremote status` while the peer is online first, or pass a MAC address (XX:XX:XX:XX:XX:XX).");
+    }
+
+    std::vector<TailnetPeer> onlinePeers;
+    const auto localLans = wol::activeLanInterfaces();
+    bool hasLocalMatch = false;
+    for (const auto& iface : targetInterfaces) {
+        if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
+            hasLocalMatch = true;
+            break;
+        }
+    }
+    if (!hasLocalMatch) {
+        auto ts = readTailnet();
+        if (ts.ok()) {
+            onlinePeers = availableDesktops(ts.net.peers);
+        }
+    }
+
+    auto wr = wol::wakeInterfaces(targetInterfaces, broadcastOverride, onlinePeers, deviceName());
+    if (!wr.ok) {
+        return fail(wr.error.empty() ? "Could not send Wake-on-LAN packet." : wr.error);
+    }
+    std::fprintf(stdout, "Wake packet sent via %s (%s).\n", wr.via.c_str(), wr.mac.c_str());
+    std::fflush(stdout);
+    return 0;
+}
 } // namespace
 
 std::vector<std::string> commandLineArgs() {
@@ -849,7 +920,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" ||
+           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -872,6 +943,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
+    if (cmd == "wake") return runWake(args);
     printHelp();
     return 2;
 }

@@ -209,6 +209,8 @@ enum JSONObject {
 }
 
 enum SettingsStore {
+    private static let lock = NSLock()
+
     static var defaultURL: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return support.appending(path: "TailRemote/settings.json")
@@ -224,9 +226,9 @@ enum SettingsStore {
     }
 
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {
-        var root = readDictionary(from: url)
-        root["directNetwork"] = config.dictionary
-        try writeDictionary(root, to: url)
+        try update(at: url) { root in
+            root["directNetwork"] = config.dictionary
+        }
     }
 
     static func loadLanguage(from url: URL = defaultURL) -> String {
@@ -234,9 +236,9 @@ enum SettingsStore {
     }
 
     static func saveLanguage(_ value: String, to url: URL = defaultURL) {
-        var root = readDictionary(from: url)
-        root["language"] = value
-        try? writeDictionary(root, to: url)
+        try? update(at: url) { root in
+            root["language"] = value
+        }
     }
 
     static func loadSkippedUpdateVersion(from url: URL = defaultURL) -> String? {
@@ -244,16 +246,36 @@ enum SettingsStore {
     }
 
     static func saveSkippedUpdateVersion(_ version: String?, to url: URL = defaultURL) {
-        var root = readDictionary(from: url)
-        if let version, !version.isEmpty {
-            root["skippedUpdateVersion"] = version
-        } else {
-            root.removeValue(forKey: "skippedUpdateVersion")
+        try? update(at: url) { root in
+            if let version, !version.isEmpty {
+                root["skippedUpdateVersion"] = version
+            } else {
+                root.removeValue(forKey: "skippedUpdateVersion")
+            }
         }
-        try? writeDictionary(root, to: url)
+    }
+
+    static func update(at url: URL = defaultURL, _ mutate: (inout [String: Any]) -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var root = readDictionaryUnlocked(from: url)
+        mutate(&root)
+        try writeDictionaryUnlocked(root, to: url)
     }
 
     static func readDictionary(from url: URL = defaultURL) -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return readDictionaryUnlocked(from: url)
+    }
+
+    static func writeDictionary(_ dict: [String: Any], to url: URL = defaultURL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try writeDictionaryUnlocked(dict, to: url)
+    }
+
+    private static func readDictionaryUnlocked(from url: URL) -> [String: Any] {
         guard let data = try? Data(contentsOf: url),
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return [:]
@@ -261,7 +283,7 @@ enum SettingsStore {
         return dict
     }
 
-    static func writeDictionary(_ dict: [String: Any], to url: URL = defaultURL) throws {
+    private static func writeDictionaryUnlocked(_ dict: [String: Any], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url, options: .atomic)

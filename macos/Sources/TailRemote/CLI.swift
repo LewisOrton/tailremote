@@ -5,7 +5,7 @@ import Foundation
 /// Invoked when the executable receives a known subcommand (e.g. `tailremote status`).
 enum TailRemoteCLI {
     private static let subcommands: Set<String> = [
-        "start", "stop", "url", "status", "update", "display", "direct", "help", "--help", "-h"
+        "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h"
     ]
 
     static func shouldHandle(_ args: [String]) -> Bool {
@@ -55,6 +55,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "wake":
+            code = runWake(args: rest)
         default:
             printHelp()
             code = 2
@@ -79,6 +81,7 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
         Troubleshooting & agent guide: https://tailremote.com/SKILL.md
@@ -349,6 +352,89 @@ enum TailRemoteCLI {
             }
             return 0
         }
+    }
+
+    private static func runWake(args: [String]) -> Int32 {
+        var target: String?
+        var broadcastOverride: String?
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--broadcast" {
+                guard i + 1 < args.count else {
+                    return fail("Missing IPv4 address after --broadcast.")
+                }
+                broadcastOverride = args[i + 1]
+                i += 2
+            } else if arg == "--help" || arg == "-h" {
+                print("Usage: tailremote wake <peer|mac> [--broadcast <ip>]")
+                return 0
+            } else if arg.hasPrefix("-") {
+                return fail("Unknown flag: \(arg)")
+            } else if target == nil {
+                target = arg
+                i += 1
+            } else {
+                return fail("Unexpected argument: \(arg)")
+            }
+        }
+        guard let target, !target.isEmpty else {
+            return fail("Usage: tailremote wake <peer|mac> [--broadcast <ip>]")
+        }
+        if let broadcastOverride, !WakeOnLAN.isValidBroadcastIPv4(broadcastOverride) {
+            return fail("Invalid broadcast IPv4 address: \(broadcastOverride)")
+        }
+
+        let cached = WakeOnLAN.findCachedPeer(matching: target)
+        let targetInterfaces = WakeOnLAN.resolveInterfaces(for: target, cached: cached)
+        let rawMAC = WakeOnLAN.normalizeMAC(target)
+        let localName = Host.current().localizedName ?? "this Mac"
+
+        if targetInterfaces.isEmpty {
+            if let rawMAC {
+                do {
+                    try WakeOnLAN.sendMagicPacket(mac: rawMAC, broadcast: broadcastOverride)
+                    print("Wake packet sent via \(localName) (\(rawMAC)).")
+                    return 0
+                } catch {
+                    return fail(error.localizedDescription)
+                }
+            }
+            return fail("No cached MAC address found for '\(target)'. Run `tailremote status` while the peer is online first, or pass a MAC address (XX:XX:XX:XX:XX:XX).")
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        var wakeResult: WakeResult?
+        var wakeError: String?
+        Task {
+            do {
+                let localLANs = WakeOnLAN.activeLANInterfaces()
+                let hasLocalMatch = targetInterfaces.contains {
+                    WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
+                }
+                let onlinePeers = hasLocalMatch ? [] : ((try? await PeerDiscovery.discover(recent: [:])) ?? [])
+                wakeResult = try await WakeOnLAN.wakeInterfaces(
+                    targetInterfaces,
+                    broadcastOverride: broadcastOverride,
+                    onlinePeers: onlinePeers,
+                    localDeviceName: localName,
+                    localLANs: localLANs
+                )
+            } catch {
+                wakeError = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+
+        if let wakeError {
+            return fail(wakeError)
+        }
+        if let wakeResult {
+            print("Wake packet sent via \(wakeResult.via) (\(wakeResult.mac)).")
+            return 0
+        }
+        return fail("Could not send Wake-on-LAN packet.")
     }
 
     // MARK: - Helpers

@@ -68,6 +68,7 @@ void sortPeersByName(std::vector<TailnetPeer>& list) {
         return a.size() < b.size();
     };
     std::sort(list.begin(), list.end(), [&](const TailnetPeer& a, const TailnetPeer& b) {
+        if (a.available != b.available) return a.available;
         if (lessIgnoreCase(a.name, b.name)) return true;
         if (lessIgnoreCase(b.name, a.name)) return false;
         return a.dns < b.dns;
@@ -84,7 +85,6 @@ std::vector<TailnetPeer> availableDesktops(
             desktopPeers.push_back(p);
         }
     }
-    if (desktopPeers.empty()) return {};
 
     const bool streaming = static_cast<bool>(onPartial);
     auto probePeer = [streaming](const TailnetPeer& peer) -> std::optional<TailnetPeer> {
@@ -116,9 +116,20 @@ std::vector<TailnetPeer> availableDesktops(
             out.os = peer.os;
             out.url = "https://" + peer.dns + ":7443";
             out.deviceType = response.root().str("deviceType", "laptop") == "desktop" ? "desktop" : "laptop";
+            out.available = true;
             out.viewing = viewing;
             out.latencyMs = std::max(1, static_cast<int>(std::lround(elapsedMs)));
             out.networkPath = peer.activeNetworkPath();
+            response.root()["lan"].forEachArray([&](JsonVal item) {
+                if (!item.isObject()) return;
+                auto mac = wol::normalizeMac(item.str("mac"));
+                std::string ip = item.str("ip");
+                std::string bcast = item.str("broadcast");
+                std::string sub = item.str("subnet");
+                uint32_t dummy = 0;
+                if (!mac || !wol::parseIPv4(ip, dummy) || !wol::isValidBroadcastIPv4(bcast)) return;
+                out.lan.push_back(LanInterface{"", *mac, std::move(ip), std::move(bcast), std::move(sub)});
+            });
             return out;
         }
         return std::nullopt;
@@ -179,8 +190,34 @@ std::vector<TailnetPeer> availableDesktops(
                 }
             }
         }
-        sortPeersByName(found);
+        wol::cacheOnlinePeers(found);
     }
+
+    // Merge offline desktop peers that have a cached WoL MAC so the UI can wake them.
+    auto cached = wol::loadCachedPeers();
+    if (!cached.empty()) {
+        std::unordered_map<std::string, bool> onlineKeys;
+        for (const auto& p : found) {
+            if (!p.id.empty()) onlineKeys[p.id] = true;
+            if (!p.dns.empty()) onlineKeys[p.dns] = true;
+        }
+        for (const auto& c : cached) {
+            if (c.lan.empty()) continue;
+            if ((!c.id.empty() && onlineKeys.count(c.id)) || (!c.dns.empty() && onlineKeys.count(c.dns))) {
+                continue;
+            }
+            TailnetPeer offline;
+            offline.id = c.id.empty() ? c.dns : c.id;
+            offline.name = c.name.empty() ? c.dns : c.name;
+            offline.dns = c.dns;
+            offline.url = c.dns.empty() ? std::string() : ("https://" + c.dns + ":7443");
+            offline.deviceType = c.deviceType.empty() ? "laptop" : c.deviceType;
+            offline.available = false;
+            offline.lan = c.lan;
+            found.push_back(std::move(offline));
+        }
+    }
+    sortPeersByName(found);
     return found;
 }
 bool reverseActive(const std::string& dns,bool switchDirection) {

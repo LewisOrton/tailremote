@@ -24,6 +24,7 @@ TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremot
 - Install to a standard path and add `tailremote` to `PATH` (macOS: symlink `TailRemote.app/Contents/MacOS/TailRemote`; Windows: installer supports `/VERYSILENT`, may trigger UAC, adds `tailremote` to `PATH`, and automatically creates the Windows Firewall allow rule for `TailRemote.exe`, so no separate port 7444 rule is needed).
 - Discover commands via `tailremote --help`, read its plain-text `Key: Value` output directly, and never hand-edit `settings.json`.
 - Start host, enable `direct` mode if not using Tailscale, add a HiDPI virtual display on headless macOS if `Displays` is `0`, and verify `tailremote status`.
+- **Wake-on-LAN**: Run `tailremote wake <peer|mac>` (optional `--broadcast <ip>`) to wake a sleeping peer by Tailnet name or MAC address; if this machine is on a different network, TailRemote automatically relays `POST /api/wake` over Tailscale HTTPS via an online peer on the target's LAN.
 
 ## 3. Handoff (Never Stop at "Installed")
 - **Open the desktop window** (`open -a TailRemote` on macOS; `TailRemote.exe` on Windows) so the user sees the QR code, status, and built-in `Grant` / `Open Console` buttons (prefer these over manual System Settings walkthroughs).

@@ -125,6 +125,12 @@ enum class Key {
     AiDirectFailed,
     AiTailscaleFailed,
 
+    // Wake-on-LAN
+    DeviceOffline,
+    DeviceWakeBtn,
+    DeviceWakeSentViaFmt,
+    DeviceWakeFailed,
+
     Count
 };
 

@@ -16,6 +16,9 @@ bool peerRelayInfo(const Peer &peer, std::string &regionOut) {
 }
 
 static std::wstring peerActionLabel(const Peer &peer) {
+    if (!peer.available) {
+        return peer.canWake ? T(tv::i18n::Key::DeviceWakeBtn) : T(tv::i18n::Key::DeviceOffline);
+    }
     return (!stalePeers && peer.viewing) ? T(tv::i18n::Key::DeviceShowBtn) : T(tv::i18n::Key::DeviceConnectBtn);
 }
 
@@ -339,8 +342,12 @@ static void drawControl(int id) {
                             dbr.Get(), 1.0f);
         }
         const auto &peer = peers[index];
-        const bool isViewing = !stalePeers && peer.viewing;
+        const bool isOffline = !peer.available;
+        const bool isViewing = !isOffline && !stalePeers && peer.viewing;
         const bool isCopied = !copiedPeerDns.empty() && copiedPeerDns == peer.dns;
+        const std::wstring fbKey = peerFeedbackKey(peer);
+        const auto fbIt = peerWakeFeedback.find(fbKey);
+        const bool hasWakeFeedback = isOffline && fbIt != peerWakeFeedback.end() && GetTickCount64() < fbIt->second.expiresAt;
         auto connectLabel = peerActionLabel(peer);
         float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
         float qrOuterW = pxf(86.0f);
@@ -351,12 +358,25 @@ static void drawControl(int id) {
 
         float iconSize = pxf(34.0f);
         float iconY = (float(bh) - iconSize) * 0.5f;
-        drawLaptopTile(pxf(14.0f), iconY, iconSize, iconSize, pxf(9.0f), false, peer.deviceType == "desktop");
+        drawLaptopTile(pxf(14.0f), iconY, iconSize, iconSize, pxf(9.0f), isOffline, peer.deviceType == "desktop");
         float nameW = std::max(pxf(60.0f), btnX - pxf(72.0f));
         drawText(peer.name, fmtPeer.Get(), pxf(60.0f), pxf(8.0f), nameW, pxf(22.0f), ink);
         if (isCopied) {
             drawText(T(tv::i18n::Key::BtnCopied), fmtSmall.Get(),
                      pxf(60.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(72.0f)), pxf(18.0f), good);
+        } else if (hasWakeFeedback) {
+            float dotR = pxf(3.0f);
+            COLORREF fbColor = fbIt->second.isError ? warnOrange : good;
+            auto dotBr = makeBrush(fbColor);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pxf(63.0f), pxf(38.0f)), dotR, dotR), dotBr.Get());
+            drawText(fbIt->second.text, fmtSmall.Get(),
+                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(83.0f)), pxf(18.0f), fbColor);
+        } else if (isOffline) {
+            float dotR = pxf(3.0f);
+            auto dotBr = makeBrush(muted);
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pxf(63.0f), pxf(38.0f)), dotR, dotR), dotBr.Get());
+            drawText(T(tv::i18n::Key::DeviceOffline), fmtSmall.Get(),
+                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(83.0f)), pxf(18.0f), muted);
         } else if (stalePeers) {
             float dotR = pxf(3.0f);
             auto dotBr = makeBrush(muted);
@@ -422,34 +442,42 @@ static void drawControl(int id) {
             }
         }
 
-        const bool isConnecting = isPeerConnecting(peers[index].dns);
-        COLORREF btnFg = isViewing ? ink : accentText;
-        if (isViewing) {
-            COLORREF pillBg = pressed ? (darkMode ? RGB(54, 58, 66) : RGB(230, 232, 238))
-                            : hot     ? btnHover
-                                      : (darkMode ? RGB(42, 46, 54) : RGB(244, 245, 248));
-            COLORREF pillEdge = hot ? muted : line;
-            fillRoundRect(btnX, btnY, btnW, btnH, pxf(8.0f), pillBg, pillEdge, 1.0f, 1.0f);
-        } else {
-            ensureShadows();
-            drawNineSliceShadow(compactGlowBmp.Get(), btnX, btnY, btnW, btnH, px(8), std::max(3, px(4)), pxf(1.5f));
-            COLORREF topC = isConnecting ? RGB(82, 134, 222)
-                          : pressed      ? RGB(32, 96, 212)
-                          : hot          ? RGB(48, 120, 242)
-                                         : RGB(45, 117, 240);
-            COLORREF botC = isConnecting ? RGB(96, 148, 232)
-                          : pressed      ? RGB(40, 106, 224)
-                          : hot          ? RGB(66, 138, 252)
-                                         : RGB(58, 130, 246);
-            fillGradientButton(btnX, btnY, btnW, btnH, pxf(8.0f), topC, botC, (pressed || isConnecting) ? 0.08f : 0.16f);
-        }
-        if (isConnecting) {
-            const std::wstring dots = L"\u00B7\u00B7\u00B7";
-            float dotsW = measureTextWidth(dots, fmtSemiBold.Get());
-            drawText(dots, fmtSemiBold.Get(), btnX + (btnW - dotsW) * 0.5f, btnY, dotsW + pxf(2.0f), btnH, btnFg);
-        } else {
+        const bool isConnecting = isOffline ? (wakingPeers.count(fbKey) != 0) : isPeerConnecting(peers[index].dns);
+        if (isOffline && !peer.canWake) {
+            COLORREF pillBg = darkMode ? RGB(36, 40, 48) : RGB(242, 243, 246);
+            fillRoundRect(btnX, btnY, btnW, btnH, pxf(8.0f), pillBg, line, 1.0f, 1.0f);
             float startX = btnX + (btnW - labelW) * 0.5f;
-            drawText(connectLabel, fmtSemiBold.Get(), startX, btnY, labelW + pxf(2.0f), btnH, btnFg);
+            drawText(connectLabel, fmtSemiBold.Get(), startX, btnY, labelW + pxf(2.0f), btnH, muted);
+        } else {
+            const bool secondaryBtn = isViewing || isOffline;
+            COLORREF btnFg = secondaryBtn ? ink : accentText;
+            if (secondaryBtn) {
+                COLORREF pillBg = pressed ? (darkMode ? RGB(54, 58, 66) : RGB(230, 232, 238))
+                                : hot     ? btnHover
+                                          : (darkMode ? RGB(42, 46, 54) : RGB(244, 245, 248));
+                COLORREF pillEdge = hot ? muted : line;
+                fillRoundRect(btnX, btnY, btnW, btnH, pxf(8.0f), pillBg, pillEdge, 1.0f, 1.0f);
+            } else {
+                ensureShadows();
+                drawNineSliceShadow(compactGlowBmp.Get(), btnX, btnY, btnW, btnH, px(8), std::max(3, px(4)), pxf(1.5f));
+                COLORREF topC = isConnecting ? RGB(82, 134, 222)
+                              : pressed      ? RGB(32, 96, 212)
+                              : hot          ? RGB(48, 120, 242)
+                                             : RGB(45, 117, 240);
+                COLORREF botC = isConnecting ? RGB(96, 148, 232)
+                              : pressed      ? RGB(40, 106, 224)
+                              : hot          ? RGB(66, 138, 252)
+                                             : RGB(58, 130, 246);
+                fillGradientButton(btnX, btnY, btnW, btnH, pxf(8.0f), topC, botC, (pressed || isConnecting) ? 0.08f : 0.16f);
+            }
+            if (isConnecting) {
+                const std::wstring dots = L"\u00B7\u00B7\u00B7";
+                float dotsW = measureTextWidth(dots, fmtSemiBold.Get());
+                drawText(dots, fmtSemiBold.Get(), btnX + (btnW - dotsW) * 0.5f, btnY, dotsW + pxf(2.0f), btnH, btnFg);
+            } else {
+                float startX = btnX + (btnW - labelW) * 0.5f;
+                drawText(connectLabel, fmtSemiBold.Get(), startX, btnY, labelW + pxf(2.0f), btnH, btnFg);
+            }
         }
     } else {
         bool primary = (id == Copy || id == DirCopyBtn);

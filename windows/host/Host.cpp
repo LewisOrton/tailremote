@@ -592,9 +592,16 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                    .set("name", p.name)
                    .set("dns", p.dns)
                    .set("os", p.os)
-                   .set("url", p.url.empty() ? ("https://" + p.dns + ":7443") : p.url)
+                   .set("url", p.url.empty() ? (p.dns.empty() ? std::string() : ("https://" + p.dns + ":7443")) : p.url)
                    .set("deviceType", p.deviceType.empty() ? "laptop" : p.deviceType)
+                   .set("available", p.available)
+                   .set("canWake", !p.lan.empty())
                    .set("viewing", p.viewing);
+                if (!p.lan.empty()) {
+                    row.set("mac", p.lan.front().mac)
+                       .set("broadcast", p.lan.front().broadcast)
+                       .set("subnet", p.lan.front().subnet);
+                }
                 if (p.latencyMs) row.set("latencyMs", *p.latencyMs);
                 if (!p.networkPath.empty()) row.set("networkPath", p.networkPath);
             }

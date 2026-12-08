@@ -1,5 +1,6 @@
 #pragma once
 #include "Json.h"
+#include "WakeOnLAN.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -10,10 +11,12 @@ bool tailscale(std::wstring args, std::string& out, std::string& err, TailnetErr
 struct TailnetPeer {
     std::string id, name, dns, os, curAddr, relay, url, deviceType;
     bool active = false;
+    bool available = true;
     bool viewing = false;
     std::optional<int> latencyMs;
     std::string networkPath;
     std::vector<std::string> ips;
+    std::vector<LanInterface> lan;
     std::string activeNetworkPath() const;
 };
 struct Tailnet {

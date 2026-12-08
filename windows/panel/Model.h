@@ -16,6 +16,10 @@ struct Peer {
     std::string networkPath;
     std::string deviceType = "laptop";
     bool viewing = false;
+    std::string id;
+    bool available = true;
+    bool canWake = false;
+    std::string mac;
     bool operator==(const Peer &) const = default;
 };
 struct DirectAddress {
@@ -318,18 +322,77 @@ inline std::optional<DiscoverResult> discover(bool progressive = false, size_t s
     out.complete = complete;
     peersDoc.root().forEachArray([&](tv::JsonVal p) {
         auto dns = wide(p.str("dns"));
-        if (dns.empty() ||
+        auto idStr = p.str("id");
+        if (dns.empty() && idStr.empty())
+            return;
+        if (!dns.empty() &&
             dns.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") !=
                 dns.npos)
             return;
         std::optional<int> latencyMs;
         if (auto lat = p["latencyMs"]; lat.isInt()) latencyMs = lat.i32();
         auto urlStr = p.str("url");
-        std::wstring url = urlStr.empty() ? (L"https://" + dns + L":7443") : wide(urlStr);
+        std::wstring url = urlStr.empty() ? (dns.empty() ? std::wstring() : (L"https://" + dns + L":7443")) : wide(urlStr);
         std::string dtype = p.str("deviceType", "laptop") == "desktop" ? "desktop" : "laptop";
         bool viewing = p.boolean("viewing", false);
-        out.peers.push_back({wide(p.str("name", p.str("dns"))), dns, std::move(url), latencyMs, p.str("networkPath"), std::move(dtype), viewing});
+        bool available = p.boolean("available", true);
+        bool canWake = p.boolean("canWake", false);
+        std::string mac = p.str("mac");
+        out.peers.push_back({wide(p.str("name", p.str("dns"))), dns, std::move(url), latencyMs, p.str("networkPath"),
+                             std::move(dtype), viewing, std::move(idStr), available, canWake, std::move(mac)});
     });
     return out;
+}
+struct WakeCallResult {
+    bool ok = false;
+    std::string via;
+    std::string error;
+};
+inline WakeCallResult wakePeer(const std::string &peerKey) {
+    WakeCallResult res;
+    Internet http(WinHttpOpen(L"TailRemote", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0),
+                  WinHttpCloseHandle);
+    if (!http) {
+        res.error = "Could not open HTTP session.";
+        return res;
+    }
+    WinHttpSetTimeouts(http.get(), 2000, 2000, 3000, 12000);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    if (!conn) {
+        res.error = "Could not connect to TailRemote host.";
+        return res;
+    }
+    auto bodyDoc = tv::MutJsonDoc::object();
+    bodyDoc.root().set("peer", peerKey);
+    std::string body = bodyDoc.dump();
+    Internet req(WinHttpOpenRequest(conn.get(), L"POST", L"/api/wake", nullptr,
+                                    WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0),
+                 WinHttpCloseHandle);
+    DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    const wchar_t *headers = L"Origin: http://127.0.0.1:17581\r\nContent-Type: application/json\r\n";
+    if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
+        !WinHttpSendRequest(req.get(), headers, -1, body.data(), DWORD(body.size()), DWORD(body.size()), 0) ||
+        !WinHttpReceiveResponse(req.get(), nullptr)) {
+        res.error = "TailRemote host did not respond.";
+        return res;
+    }
+    DWORD status = 0, sz = sizeof status;
+    WinHttpQueryHeaders(req.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &sz, nullptr);
+    std::string resp;
+    char buf[2048];
+    DWORD got = 0;
+    while (WinHttpReadData(req.get(), buf, sizeof buf, &got) && got) {
+        resp.append(buf, got);
+        if (resp.size() > 32768) break;
+    }
+    auto doc = tv::JsonDoc::parse(resp);
+    if (status == 200 && doc.isObject() && doc.root().boolean("ok", false)) {
+        res.ok = true;
+        res.via = doc.root().str("via");
+        return res;
+    }
+    res.error = doc.isObject() ? doc.root().str("error") : "";
+    if (res.error.empty()) res.error = "Could not send Wake-on-LAN packet.";
+    return res;
 }
 } // namespace panel

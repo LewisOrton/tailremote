@@ -406,6 +406,7 @@ final class PeerRow {
     let view = NSView()
     private var currentPeer: DesktopPeer
     private let onConnect: (DesktopPeer) -> Void
+    private let onWake: (DesktopPeer) -> Void
 
     private let badge: IconBadge
     private let nameLabel: NSTextField
@@ -418,6 +419,8 @@ final class PeerRow {
     private var copiedResetTask: Task<Void, Never>?
     private var lastIncoming = false
     private var lastIsConnecting = false
+    private var lastIsWaking = false
+    private var lastWakeFeedback: HubViewModel.WakeFeedback?
     private var lastStableWidthLang: String?
 
     private let relayBars: CustomDrawView
@@ -429,6 +432,7 @@ final class PeerRow {
     private let directSubtitleStack: NSStackView
 
     private let connectButton: ModernButton
+    private let wakeButton: ModernButton
     private let offlinePill: ThemedView
     private let offlineLabel = HubTheme.makeLabel(AppLanguage.shared.t("devices.offline"), size: 12, weight: .medium, color: .tertiaryLabelColor)
 
@@ -436,11 +440,15 @@ final class PeerRow {
         peer: DesktopPeer,
         incoming: Bool,
         isConnecting: Bool,
+        isWaking: Bool = false,
+        wakeFeedback: HubViewModel.WakeFeedback? = nil,
         onConnect: @escaping (DesktopPeer) -> Void,
+        onWake: @escaping (DesktopPeer) -> Void,
         onOpenTroubleshooting: @escaping () -> Void
     ) {
         self.currentPeer = peer
         self.onConnect = onConnect
+        self.onWake = onWake
 
         self.badge = IconBadge(
             size: 34,
@@ -474,6 +482,12 @@ final class PeerRow {
             title: AppLanguage.shared.t("devices.connect"),
             trailingSymbol: "arrow.up.right"
         )
+        self.wakeButton = ModernButton(
+            variant: .secondary,
+            compact: true,
+            minWidth: 74,
+            title: AppLanguage.shared.t("devices.wake")
+        )
         self.offlinePill = ThemedView(pill: true, style: .fill(.labelColor, alpha: 0.04))
         offlinePill.addSubview(offlineLabel)
         offlineLabel.pinEdges(to: offlinePill, horizontal: 9, vertical: 5)
@@ -489,18 +503,22 @@ final class PeerRow {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(url.absoluteString, forType: .string)
             self.copiedURL = true
-            self.update(peer: self.currentPeer, incoming: self.lastIncoming, isConnecting: self.lastIsConnecting, lang: AppLanguage.shared)
+            self.update(peer: self.currentPeer, incoming: self.lastIncoming, isConnecting: self.lastIsConnecting, isWaking: self.lastIsWaking, wakeFeedback: self.lastWakeFeedback, lang: AppLanguage.shared)
             self.copiedResetTask?.cancel()
             self.copiedResetTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard !Task.isCancelled, let self else { return }
                 self.copiedURL = false
-                self.update(peer: self.currentPeer, incoming: self.lastIncoming, isConnecting: self.lastIsConnecting, lang: AppLanguage.shared)
+                self.update(peer: self.currentPeer, incoming: self.lastIncoming, isConnecting: self.lastIsConnecting, isWaking: self.lastIsWaking, wakeFeedback: self.lastWakeFeedback, lang: AppLanguage.shared)
             }
         }
         connectButton.onClick = { [weak self] in
             guard let self else { return }
             self.onConnect(self.currentPeer)
+        }
+        wakeButton.onClick = { [weak self] in
+            guard let self else { return }
+            self.onWake(self.currentPeer)
         }
 
         let textStack = HubTheme.makeStack([
@@ -511,17 +529,26 @@ final class PeerRow {
         ], orientation: .vertical, alignment: .leading, spacing: 2)
 
         let spacer = HubTheme.makeSpacer(priority: .init(1))
-        let row = HubTheme.makeStack([badge.view, textStack, spacer, connectButton, offlinePill], orientation: .horizontal, alignment: .centerY, spacing: 12)
+        let row = HubTheme.makeStack([badge.view, textStack, spacer, connectButton, wakeButton, offlinePill], orientation: .horizontal, alignment: .centerY, spacing: 12)
         view.addSubview(row)
         row.pinEdges(to: view, horizontal: 14, vertical: 10)
 
-        update(peer: peer, incoming: incoming, isConnecting: isConnecting, lang: AppLanguage.shared)
+        update(peer: peer, incoming: incoming, isConnecting: isConnecting, isWaking: isWaking, wakeFeedback: wakeFeedback, lang: AppLanguage.shared)
     }
 
-    func update(peer: DesktopPeer, incoming: Bool, isConnecting: Bool, lang: AppLanguage) {
+    func update(
+        peer: DesktopPeer,
+        incoming: Bool,
+        isConnecting: Bool,
+        isWaking: Bool = false,
+        wakeFeedback: HubViewModel.WakeFeedback? = nil,
+        lang: AppLanguage
+    ) {
         currentPeer = peer
         lastIncoming = incoming
         lastIsConnecting = isConnecting
+        lastIsWaking = isWaking
+        lastWakeFeedback = wakeFeedback
 
         let isViewing = peer.available && peer.viewing && !incoming
         let isRelayed = peer.networkPath?.hasPrefix("relay:") == true
@@ -564,6 +591,14 @@ final class PeerRow {
             statusSubtitleStack.isHidden = false
             relaySubtitleButton.isHidden = true
             directSubtitleStack.isHidden = true
+        } else if !peer.available, let wakeFeedback {
+            let color: NSColor = wakeFeedback.isError ? .systemOrange : HubTheme.successGreen
+            statusDot.style = .fill(color)
+            statusLabel.textColor = color
+            statusLabel.stringValue = wakeFeedback.message
+            statusSubtitleStack.isHidden = false
+            relaySubtitleButton.isHidden = true
+            directSubtitleStack.isHidden = true
         } else if incoming || !peer.available {
             statusDot.style = .fill(incoming ? .systemBlue : NSColor.secondaryLabelColor.withAlphaComponent(0.45))
             statusLabel.textColor = .secondaryLabelColor
@@ -587,8 +622,10 @@ final class PeerRow {
             directSubtitleStack.isHidden = false
         }
 
+        let showWake = !peer.available && peer.canWake
         connectButton.isHidden = !peer.available
-        offlinePill.isHidden = peer.available
+        wakeButton.isHidden = !showWake
+        offlinePill.isHidden = peer.available || showWake
         if peer.available {
             if lastStableWidthLang != lang.resolvedCode {
                 lastStableWidthLang = lang.resolvedCode
@@ -603,6 +640,10 @@ final class PeerRow {
             )
             connectButton.isLoading = isConnecting
             connectButton.isEnabled = !isConnecting
+        } else if showWake {
+            wakeButton.configure(title: lang.t("devices.wake"))
+            wakeButton.isLoading = isWaking
+            wakeButton.isEnabled = !isWaking
         } else {
             offlineLabel.stringValue = lang.t("devices.offline")
         }

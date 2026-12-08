@@ -32,6 +32,8 @@ std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
 std::vector<Peer> peers;
 std::unordered_map<std::wstring, ULONGLONG> connectingPeers;
+std::unordered_map<std::wstring, bool> wakingPeers;
+std::unordered_map<std::wstring, PeerWakeFeedback> peerWakeFeedback;
 
 bool isPeerConnecting(const std::wstring &dns) {
     auto it = connectingPeers.find(dns);
@@ -462,6 +464,29 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             for (int id = FirstPeer; id < int(controls.size()); ++id)
                 invalidateControl(id);
         }
+        if (a == 14) {
+            const ULONGLONG now = GetTickCount64();
+            ULONGLONG nextExpiry = 0;
+            bool triggerRefresh = false;
+            for (auto it = peerWakeFeedback.begin(); it != peerWakeFeedback.end();) {
+                if (now >= it->second.expiresAt) {
+                    if (!it->second.isError) triggerRefresh = true;
+                    it = peerWakeFeedback.erase(it);
+                } else {
+                    if (nextExpiry == 0 || it->second.expiresAt < nextExpiry)
+                        nextExpiry = it->second.expiresAt;
+                    ++it;
+                }
+            }
+            if (nextExpiry > now)
+                SetTimer(w, 14, UINT(nextExpiry - now + 50), nullptr);
+            else
+                KillTimer(w, 14);
+            for (int id = FirstPeer; id < int(controls.size()); ++id)
+                invalidateControl(id);
+            if (triggerRefresh)
+                beginDiscovery();
+        }
         if (a == 8) {
             if (model.updateState == "verifying" || model.updateState == "installing") {
                 dialogs.updateSpinAngle = std::fmod(dialogs.updateSpinAngle + 12.0f, 360.0f);
@@ -579,6 +604,25 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             }
         } else {
             activate(int(a));
+        }
+        return 0;
+    }
+    case wakeDone: {
+        std::unique_ptr<WakeDonePayload> payload(reinterpret_cast<WakeDonePayload *>(b));
+        if (payload) {
+            wakingPeers.erase(payload->key);
+            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG duration = payload->ok ? 4000 : 5000;
+            peerWakeFeedback[payload->key] = {payload->text, !payload->ok, now + duration};
+            ULONGLONG nextExpiry = 0;
+            for (const auto &kv : peerWakeFeedback) {
+                if (kv.second.expiresAt > now && (nextExpiry == 0 || kv.second.expiresAt < nextExpiry))
+                    nextExpiry = kv.second.expiresAt;
+            }
+            if (nextExpiry > now)
+                SetTimer(w, 14, UINT(nextExpiry - now + 50), nullptr);
+            for (int id = FirstPeer; id < int(controls.size()); ++id)
+                invalidateControl(id);
         }
         return 0;
     }

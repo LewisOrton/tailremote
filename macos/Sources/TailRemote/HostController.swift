@@ -135,13 +135,17 @@ final class HostController {
             let response: Any
             switch (req.method, req.path) {
             case ("GET", "/api/device"):
-                response = [
+                var devicePayload: [String: Any] = [
                     "service": "tailremote",
                     "name": deviceName,
                     "deviceType": Self.localDeviceType,
                     "language": AppLanguage.shared.resolvedCode,
                     "viewing": media.hasViewer(address: req.clientIP),
                 ]
+                if !req.direct {
+                    devicePayload["lan"] = WakeOnLAN.activeLANInterfaces().map(\.dictionary)
+                }
+                response = devicePayload
             case ("GET", "/api/control-state"):
                 response = ["viewing": media.hasViewer(address: req.clientIP)]
             case ("POST", "/api/control-state"):
@@ -149,6 +153,7 @@ final class HostController {
                 response = ["viewing": false]
             case ("GET", "/api/status"):
                 let permissions = PlatformPermissions.status()
+                let localLANs = WakeOnLAN.activeLANInterfaces()
                 var status: [String: Any] = [
                     "name": deviceName,
                     "platform": "macos",
@@ -163,10 +168,68 @@ final class HostController {
                     "displays": displays.list(),
                     "codecs": media.supportedCodecs, "localSettings": req.local,
                     "update": AppUpdater.shared.remoteStatusPayload(),
-                    "direct": directStatusPayload(includeToken: req.local)
+                    "direct": directStatusPayload(includeToken: req.local),
+                    "lan": localLANs.map(\.dictionary)
                 ]
+                if !req.direct {
+                    let wakeable = wakeablePeersPayload(localLANs: localLANs)
+                    if !wakeable.isEmpty {
+                        status["wakeablePeers"] = wakeable
+                    }
+                }
                 if let error = media.lastSessionError { status["lastSessionError"] = error }
                 response = status
+            case ("POST", "/api/wake"):
+                guard !req.direct else {
+                    return .error("Tailnet access required.", status: 403)
+                }
+                let body = try JSONObject.decode(req.body)
+                if req.local, let peerQuery = try JSONObject.optString(body, "peer"), !peerQuery.isEmpty {
+                    let cached = WakeOnLAN.findCachedPeer(matching: peerQuery)
+                    let targetInterfaces = WakeOnLAN.resolveInterfaces(for: peerQuery, cached: cached)
+                    if !targetInterfaces.isEmpty {
+                        let localLANs = WakeOnLAN.activeLANInterfaces()
+                        let hasLocalMatch = targetInterfaces.contains {
+                            WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
+                        }
+                        let discovered = hasLocalMatch ? [] : ((try? await PeerDiscovery.discover(recent: [:], nodes: access?.peers)) ?? [])
+                        let result = try await WakeOnLAN.wakeInterfaces(
+                            targetInterfaces,
+                            onlinePeers: discovered,
+                            localDeviceName: deviceName,
+                            localLANs: localLANs
+                        )
+                        response = [
+                            "ok": true,
+                            "mac": result.mac,
+                            "via": result.via,
+                            "relayed": result.relayed
+                        ]
+                    } else if let mac = WakeOnLAN.normalizeMAC(peerQuery) {
+                        try WakeOnLAN.sendMagicPacket(mac: mac, broadcast: nil)
+                        response = [
+                            "ok": true,
+                            "mac": mac,
+                            "via": deviceName,
+                            "relayed": false
+                        ]
+                    } else {
+                        return .error("No cached MAC address found for '\(peerQuery)'.", status: 404)
+                    }
+                } else {
+                    guard let rawMAC = body["mac"] as? String,
+                          let mac = WakeOnLAN.normalizeMAC(rawMAC) else {
+                        return .error("Invalid MAC address. Expected XX:XX:XX:XX:XX:XX.", status: 400)
+                    }
+                    let broadcast = try JSONObject.optString(body, "broadcast")
+                    try WakeOnLAN.sendMagicPacket(mac: mac, broadcast: broadcast)
+                    response = [
+                        "ok": true,
+                        "mac": mac,
+                        "via": deviceName,
+                        "relayed": false
+                    ]
+                }
             case ("POST", "/api/update/check"):
                 guard req.local else { return .error("Local access required.", status: 403) }
                 let checkError = await AppUpdater.shared.checkForUpdates(manual: true, showAlerts: false)
@@ -379,5 +442,33 @@ final class HostController {
         } catch {
             return .error(error.localizedDescription, status: 500)
         }
+    }
+
+    private func wakeablePeersPayload(localLANs: [LANInterface]) -> [[String: Any]] {
+        guard !localLANs.isEmpty else { return [] }
+        let cached = WakeOnLAN.loadCachedPeers()
+        guard !cached.isEmpty else { return [] }
+        let onlineIDs = Set((access?.peers ?? []).filter(\.Online).map(\.ID))
+        return cached.values
+            .compactMap { entry -> [String: Any]? in
+                guard !onlineIDs.contains(entry.id) else { return nil }
+                guard let matched = entry.lan.first(where: {
+                    WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
+                }) else { return nil }
+                var item: [String: Any] = [
+                    "id": entry.id,
+                    "name": entry.name,
+                    "mac": matched.mac,
+                    "broadcast": matched.broadcast,
+                    "subnet": matched.subnet
+                ]
+                if let dt = entry.deviceType, !dt.isEmpty { item["deviceType"] = dt }
+                return item
+            }
+            .sorted {
+                let lhs = ($0["name"] as? String) ?? ""
+                let rhs = ($1["name"] as? String) ?? ""
+                return lhs.localizedStandardCompare(rhs) == .orderedAscending
+            }
     }
 }

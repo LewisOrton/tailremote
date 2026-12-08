@@ -2,6 +2,7 @@
 #include "DisplayModes.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
+#include "WakeOnLAN.h"
 #include "WinFs.h"
 #include <objbase.h>
 #include <wincodec.h>
@@ -173,7 +174,16 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };
-    srv.Get("/api/device", [&, ownerOf](const Req& r, Res& res){
+    auto writeLanList = [](MutJsonVal arr, const std::vector<LanInterface>& lans) {
+        for (const auto& iface : lans) {
+            auto row = arr.pushObj();
+            row.set("mac", iface.mac)
+               .set("ip", iface.ip)
+               .set("broadcast", iface.broadcast)
+               .set("subnet", iface.subnet);
+        }
+    };
+    srv.Get("/api/device", [&, ownerOf, isDirect, writeLanList](const Req& r, Res& res){
         const std::string caller = ownerOf(r);
         bool viewing = false;
         if (!caller.empty()) {
@@ -188,6 +198,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                   .set("deviceType", deviceType())
                   .set("language", resolvedLanguage())
                   .set("viewing", viewing);
+        if (!isDirect) {
+            writeLanList(doc.root().addArr("lan"), wol::activeLanInterfaces());
+        }
         reply(res, doc);
     });
     auto buildStatusDoc = [&, isDirect](const Req& r) {
@@ -269,6 +282,48 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         }
         writeUpdateStatus(payload.addObj("update"), updaterMgr.snapshot());
         writeDirectStatus(payload.addObj("direct"), directCfg, directError, hostLocal);
+        const auto localLans = wol::activeLanInterfaces();
+        writeLanList(payload.addArr("lan"), localLans);
+        if (!isDirect && !localLans.empty()) {
+            auto cached = wol::loadCachedPeers();
+            if (!cached.empty()) {
+                struct WakeableRow {
+                    std::string id, name, deviceType, mac, broadcast, subnet;
+                };
+                std::vector<WakeableRow> wakeable;
+                for (const auto& entry : cached) {
+                    bool isOnline = false;
+                    for (const auto& p : net.peers) {
+                        if (p.id == entry.id || (!entry.dns.empty() && p.dns == entry.dns)) {
+                            isOnline = true;
+                            break;
+                        }
+                    }
+                    if (isOnline) continue;
+                    for (const auto& iface : entry.lan) {
+                        if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
+                            wakeable.push_back({entry.id, entry.name, entry.deviceType, iface.mac, iface.broadcast, iface.subnet});
+                            break;
+                        }
+                    }
+                }
+                if (!wakeable.empty()) {
+                    std::sort(wakeable.begin(), wakeable.end(), [](const WakeableRow& a, const WakeableRow& b) {
+                        return a.name < b.name;
+                    });
+                    auto arr = payload.addArr("wakeablePeers");
+                    for (const auto& w : wakeable) {
+                        auto row = arr.pushObj();
+                        row.set("id", w.id)
+                           .set("name", w.name)
+                           .set("mac", w.mac)
+                           .set("broadcast", w.broadcast)
+                           .set("subnet", w.subnet);
+                        if (!w.deviceType.empty()) row.set("deviceType", w.deviceType);
+                    }
+                }
+            }
+        }
         if (hostLocal) {
             payload.set("languagePreference", langPref)
                    .set("skippedUpdateVersion", skippedUpdateVersion());
@@ -278,6 +333,71 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Get("/api/status", [buildStatusDoc](const Req& r, Res& res){
         auto doc = buildStatusDoc(r);
         reply(res, doc);
+    });
+    srv.Post("/api/wake", [&, isDirect](const Req& r, Res& res) {
+        if (isDirect) return replyError(res, "Tailnet access required.", 403);
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) {
+            return replyError(res, "Invalid JSON body.", 400);
+        }
+        auto body = bodyDoc.root();
+        const bool hostLocal = local(r);
+        const std::string peerQuery = hostLocal ? body.str("peer") : std::string();
+        if (!peerQuery.empty()) {
+            auto cached = wol::findCachedPeer(peerQuery);
+            auto targetInterfaces = wol::resolveInterfaces(peerQuery, cached ? &*cached : nullptr);
+            if (!targetInterfaces.empty()) {
+                std::vector<TailnetPeer> peersSnap;
+                {
+                    std::lock_guard lock(mutex);
+                    peersSnap = net.peers;
+                }
+                const auto localLans = wol::activeLanInterfaces();
+                bool hasLocalMatch = false;
+                for (const auto& iface : targetInterfaces) {
+                    if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
+                        hasLocalMatch = true;
+                        break;
+                    }
+                }
+                std::vector<TailnetPeer> onlinePeers;
+                if (!hasLocalMatch) {
+                    onlinePeers = availableDesktops(peersSnap);
+                }
+                auto wr = wol::wakeInterfaces(targetInterfaces, {}, onlinePeers, deviceName());
+                if (!wr.ok) return replyError(res, wr.error, wr.httpStatus);
+                auto out = MutJsonDoc::object();
+                out.root().set("ok", true).set("mac", wr.mac).set("via", wr.via).set("relayed", wr.relayed);
+                reply(res, out);
+                return;
+            }
+            auto rawMac = wol::normalizeMac(peerQuery);
+            if (!rawMac) {
+                return replyError(res, "No cached MAC address found for '" + peerQuery + "'.", 404);
+            }
+            std::string err;
+            int status = 500;
+            if (!wol::sendMagicPacket(*rawMac, {}, &err, &status)) {
+                return replyError(res, err.empty() ? "Could not send Wake-on-LAN packet." : err, status);
+            }
+            auto out = MutJsonDoc::object();
+            out.root().set("ok", true).set("mac", *rawMac).set("via", deviceName()).set("relayed", false);
+            reply(res, out);
+            return;
+        }
+        auto mac = wol::normalizeMac(body.str("mac"));
+        if (!mac) {
+            return replyError(res, "Invalid MAC address. Expected XX:XX:XX:XX:XX:XX.", 400);
+        }
+        const std::string broadcast = body.str("broadcast");
+        std::string err;
+        int status = 500;
+        if (!wol::sendMagicPacket(*mac, broadcast, &err, &status)) {
+            return replyError(res, err.empty() ? "Could not send Wake-on-LAN packet." : err, status);
+        }
+        auto out = MutJsonDoc::object();
+        out.root().set("ok", true).set("mac", *mac).set("via", deviceName()).set("relayed", false);
+        reply(res, out);
     });
     srv.Post("/api/update/check", [&, isDirect](const Req& r, Res& res) {
         if (isDirect || !local(r)) return replyError(res, "Local access required.", 403);
