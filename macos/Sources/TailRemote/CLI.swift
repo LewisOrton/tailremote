@@ -5,7 +5,7 @@ import Foundation
 /// Invoked when the executable receives a known subcommand (e.g. `tailremote status`).
 enum TailRemoteCLI {
     private static let subcommands: Set<String> = [
-        "start", "stop", "url", "status", "display", "direct", "help", "--help", "-h"
+        "start", "stop", "url", "status", "update", "display", "direct", "help", "--help", "-h"
     ]
 
     static func shouldHandle(_ args: [String]) -> Bool {
@@ -49,6 +49,8 @@ enum TailRemoteCLI {
             code = runURL()
         case "status":
             code = runStatus()
+        case "update":
+            code = runUpdate()
         case "display":
             code = runDisplay(args: rest)
         case "direct":
@@ -70,6 +72,7 @@ enum TailRemoteCLI {
           tailremote stop                    Stop the running TailRemote host
           tailremote status                  Show host status, URL, displays, and online peers
           tailremote url                     Print this device's HTTPS remote desktop URL
+          tailremote update                  Check for updates and install if available
           tailremote display add --width W --height H [--hidpi]
                                              Create a virtual display
           tailremote display remove          Remove the virtual display
@@ -162,6 +165,47 @@ enum TailRemoteCLI {
             return 1
         }
         return emitStatus(status, includePeers: true)
+    }
+
+    private static func runUpdate() -> Int32 {
+        let checkResult = localRequest(method: "POST", path: "/api/update/check", body: nil, timeout: 15)
+        switch checkResult {
+        case .notRunning:
+            return fail("TailRemote is not running. Run `tailremote start` first.")
+        case .transportError(let message):
+            return fail(message)
+        case .response(let code, let data):
+            guard code == 200, let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return fail(extractError(data) ?? "Could not check for updates.")
+            }
+            if (obj["ok"] as? Bool) == false {
+                let err = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return fail((err?.isEmpty == false ? err! : "Could not check for updates."))
+            }
+            let update = obj["update"] as? [String: Any]
+            let current = (update?["current"] as? String) ?? ""
+            let available = (update?["available"] as? String) ?? ""
+            let state = (update?["state"] as? String) ?? "idle"
+            if available.isEmpty || available == current || state == "idle" {
+                print(current.isEmpty ? "Up to date." : "Up to date (\(current)).")
+                return 0
+            }
+
+            let installResult = localRequest(method: "POST", path: "/api/update/install", body: nil, timeout: 15)
+            switch installResult {
+            case .notRunning:
+                return fail("TailRemote is not running. Run `tailremote start` first.")
+            case .transportError(let message):
+                return fail(message)
+            case .response(let installCode, let installData):
+                guard installCode == 200 else {
+                    return fail(extractError(installData) ?? "Could not start update.")
+                }
+                print("Updating \(current) -> \(available)...")
+                return 0
+            }
+        }
     }
 
     private static func discoverPeerLines() -> (lines: [String], error: String?) {
@@ -319,7 +363,9 @@ enum TailRemoteCLI {
         let directEnabled = (direct?["enabled"] as? Bool) == true
         let directURLs = direct?["urls"] as? [String] ?? []
         let directPort = direct?["port"] as? Int ?? Int(DirectNetworkConfig.defaultPort)
-        let version = (status["update"] as? [String: Any])?["currentVersion"] as? String
+        let update = status["update"] as? [String: Any]
+        let version = (update?["current"] as? String) ?? (update?["currentVersion"] as? String)
+        let availableVersion = update?["available"] as? String
 
         var actions: [String] = []
         if !screenRecording {
@@ -354,7 +400,11 @@ enum TailRemoteCLI {
         let name = status["name"] as? String ?? "Mac"
         print("Device:   \(name)")
         if let version, !version.isEmpty {
-            print("Version:  \(version)")
+            if let availableVersion, !availableVersion.isEmpty, availableVersion != version {
+                print("Version:  \(version) (\(availableVersion) available; run `tailremote update`)")
+            } else {
+                print("Version:  \(version)")
+            }
         }
         print("Status:   \(ready ? "Ready" : "Action required")")
         print("URL:      \(url ?? "(unavailable)")")

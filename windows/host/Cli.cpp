@@ -140,7 +140,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
     std::string url = status.str("url");
     std::string netErr = status.str("networkError");
-    std::string version = status["update"].str("currentVersion");
+    auto updateObj = status["update"];
+    std::string version = updateObj.str("current");
+    if (version.empty()) version = updateObj.str("currentVersion");
+    std::string availableVersion = updateObj.str("available");
     auto displays = status["displays"];
     auto directObj = status["direct"];
     const bool directEnabled = directObj.boolean("enabled", false);
@@ -192,7 +195,12 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
 
     std::fprintf(stdout, "Device:   %s\n", status.str("name", "This PC").c_str());
     if (!version.empty()) {
-        std::fprintf(stdout, "Version:  %s\n", version.c_str());
+        if (!availableVersion.empty() && availableVersion != version) {
+            std::fprintf(stdout, "Version:  %s (%s available; run `tailremote update`)\n",
+                         version.c_str(), availableVersion.c_str());
+        } else {
+            std::fprintf(stdout, "Version:  %s\n", version.c_str());
+        }
     }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
@@ -341,6 +349,7 @@ void printHelp() {
         "  tailremote stop                    Stop the running TailRemote host\n"
         "  tailremote status                  Show host status, URL, displays, and online peers\n"
         "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
+        "  tailremote update                  Check for updates and install if available\n"
         "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
         "  tailremote direct off              Disable Direct Network listener\n"
         "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
@@ -610,6 +619,62 @@ int runStatus() {
     return emitStatus(*status, true);
 }
 
+int runUpdate() {
+    auto checkRes = localApi(L"POST", L"/api/update/check", R"({"manual":true})", 15000);
+    if (checkRes.status == 0) {
+        if (isHostNotRunningError(checkRes.winHttpError)) {
+            return fail("TailRemote is not running. Run `tailremote start` first.");
+        }
+        return fail(checkRes.winHttpError == ERROR_WINHTTP_TIMEOUT
+                        ? "Timed out waiting for TailRemote host to check for updates."
+                        : ("Could not communicate with TailRemote host (WinHTTP error " +
+                           std::to_string(checkRes.winHttpError) + ")."));
+    }
+    auto checkDoc = JsonDoc::parse(checkRes.body);
+    if (checkRes.status != 200 || !checkDoc.isObject()) {
+        std::string err = checkDoc.isObject() ? checkDoc.root().str("error") : "";
+        return fail(err.empty() ? "Could not check for updates." : err);
+    }
+    auto root = checkDoc.root();
+    if (!root.boolean("ok", true)) {
+        std::string err = root.str("error");
+        return fail(err.empty() ? "Could not check for updates." : err);
+    }
+    auto updateObj = root["update"];
+    std::string current = root.str("currentVersion");
+    if (current.empty()) current = updateObj.str("current");
+    const bool updateAvailable = root.boolean("updateAvailable", false);
+    std::string latest = updateObj.str("available");
+    if (!updateAvailable || latest.empty() || latest == current) {
+        if (current.empty()) {
+            std::fputs("Up to date.\n", stdout);
+        } else {
+            std::fprintf(stdout, "Up to date (%s).\n", current.c_str());
+        }
+        std::fflush(stdout);
+        return 0;
+    }
+
+    auto installRes = localApi(L"POST", L"/api/update/install", {}, 15000);
+    if (installRes.status == 0) {
+        if (isHostNotRunningError(installRes.winHttpError)) {
+            return fail("TailRemote is not running. Run `tailremote start` first.");
+        }
+        return fail(installRes.winHttpError == ERROR_WINHTTP_TIMEOUT
+                        ? "Timed out waiting for TailRemote host to start update."
+                        : ("Could not communicate with TailRemote host (WinHTTP error " +
+                           std::to_string(installRes.winHttpError) + ")."));
+    }
+    auto installDoc = JsonDoc::parse(installRes.body);
+    if (installRes.status != 200) {
+        std::string err = installDoc.isObject() ? installDoc.root().str("error") : "";
+        return fail(err.empty() ? "Could not start update." : err);
+    }
+    std::fprintf(stdout, "Updating %s -> %s...\n", current.c_str(), latest.c_str());
+    std::fflush(stdout);
+    return 0;
+}
+
 std::optional<int> parseIntStrict(std::string_view s) {
     if (s.empty()) return std::nullopt;
     int v = 0;
@@ -784,7 +849,8 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "direct" || cmd == "display" || cmd == "help" || cmd == "--help" || cmd == "-h";
+           cmd == "update" || cmd == "direct" || cmd == "display" ||
+           cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
 int runCli(const std::vector<std::string>& args, bool attachConsole) {
@@ -803,6 +869,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "stop") return runStop();
     if (cmd == "url") return runUrl();
     if (cmd == "status") return runStatus();
+    if (cmd == "update") return runUpdate();
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     printHelp();

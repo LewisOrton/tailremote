@@ -167,6 +167,15 @@ final class HostController {
                 ]
                 if let error = media.lastSessionError { status["lastSessionError"] = error }
                 response = status
+            case ("POST", "/api/update/check"):
+                guard req.local else { return .error("Local access required.", status: 403) }
+                let checkError = await AppUpdater.shared.checkForUpdates(manual: true, showAlerts: false)
+                var payload: [String: Any] = [
+                    "ok": checkError == nil,
+                    "update": AppUpdater.shared.remoteStatusPayload(),
+                ]
+                if let checkError { payload["error"] = checkError }
+                response = payload
             case ("POST", "/api/update/install"):
                 guard AppUpdater.shared.installAvailableForRemote() else {
                     return .error("No update available.", status: 409)

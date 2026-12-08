@@ -180,10 +180,11 @@ final class AppUpdater {
         }
     }
 
-    func checkForUpdates(manual: Bool) async {
+    @discardableResult
+    func checkForUpdates(manual: Bool, showAlerts: Bool = true) async -> String? {
         switch state {
         case .downloading, .verifying, .installing:
-            return
+            return nil
         default:
             break
         }
@@ -196,42 +197,46 @@ final class AppUpdater {
             let manifest = try await fetchManifest()
             switch state {
             case .downloading, .verifying, .installing:
-                return
+                return nil
             default:
                 break
             }
             guard let release = release(from: manifest) else {
                 lastAvailableRelease = nil
                 state = .idle
-                if manual {
+                if manual && showAlerts {
                     showInfoAlert(
                         title: AppLanguage.t("update.upToDateTitle"),
                         body: AppLanguage.t("update.upToDateBody", ["version": currentVersion])
                     )
                 }
-                return
+                return nil
             }
 
             let skipped = SettingsStore.loadSkippedUpdateVersion()
             if !manual && skipped == release.version {
                 state = .idle
-                return
+                return nil
             }
 
             lastAvailableRelease = release
             state = .available(release)
+            return nil
         } catch {
             if manual {
                 state = .idle
-                showErrorAlert(
-                    title: AppLanguage.t("update.checkFailedTitle"),
-                    summary: AppLanguage.t("ai.updateFailed"),
-                    rawError: error.localizedDescription,
-                    context: "App update check"
-                )
+                if showAlerts {
+                    showErrorAlert(
+                        title: AppLanguage.t("update.checkFailedTitle"),
+                        summary: AppLanguage.t("ai.updateFailed"),
+                        rawError: error.localizedDescription,
+                        context: "App update check"
+                    )
+                }
             } else {
                 NSLog("TailRemote update check: %@", error.localizedDescription)
             }
+            return error.localizedDescription
         }
     }
 
