@@ -80,7 +80,7 @@ target_compile_options(rtc PUBLIC /utf-8)
 target_link_libraries(rtc PUBLIC media tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm)
 
-add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HostSessionRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/I18n.cpp host/Updater.cpp host/VirtualDisplay.cpp)
+add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HostSessionRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/I18n.cpp host/Updater.cpp host/UpdaterApply.cpp host/VirtualDisplay.cpp)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32 host/Main.cpp Packaging/Icon.rc panel/Panel.cpp panel/PanelLayout.cpp panel/PanelDraw.cpp panel/PanelActions.cpp panel/PanelRender.cpp panel/PanelDialogs.cpp panel/PanelPopupMenu.cpp panel/PanelUia.cpp panel/app.manifest installer/Installer.cpp installer/InstallerCore.cpp installer/LzmaBcj.c "${HEADER_ROOT}/qrcodegen.c")
