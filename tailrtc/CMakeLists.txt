@@ -64,6 +64,7 @@ set(TAILRTC_SOURCES
     src/rtp_rtcp.c
     src/bwe.c
     src/sctp.c
+    src/sctp_data.c
     src/tailrtc.c
     src/tailrtc_transport.c
     src/tailrtc_media.c
