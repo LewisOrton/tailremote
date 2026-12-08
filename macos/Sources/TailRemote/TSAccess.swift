@@ -151,7 +151,7 @@ struct TSAccess: Sendable {
                 return path
             }
         }
-        throw AccessError("Install and connect Tailscale, then open TailRemote again.")
+        throw AccessError("Connect Tailscale to continue.")
     }
 
     private static func executable() throws -> String {

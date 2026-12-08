@@ -165,7 +165,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
         peerTimer?.invalidate()
         peerTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.model.refreshPeers() }
+            Task { @MainActor in await self?.model.refreshPeers(background: true) }
         }
     }
 }

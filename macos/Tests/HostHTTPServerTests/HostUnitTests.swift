@@ -454,7 +454,8 @@ final class TSAccessTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try TSAccess.resolveExecutable(candidates: [staleWrapper])) { error in
-            XCTAssertTrue(error.localizedDescription.contains("Install and connect Tailscale"))
+            XCTAssertEqual(error.localizedDescription, "Connect Tailscale to continue.")
+            XCTAssertTrue(AITroubleshoot.isSimpleTailscalePrerequisite(error.localizedDescription))
         }
     }
 
@@ -659,5 +660,104 @@ final class TSAccessTests: XCTestCase {
             XCTAssertEqual(nonTransientSleeps, 0)
             XCTAssertEqual(error.localizedDescription, "Connect to Tailscale.")
         }
+    }
+
+    @MainActor
+    func testRefreshPeersBackgroundSkipsSyncInDirectOnlyMode() async {
+        let host = HostController()
+        host.access = nil
+        host.networkError = "Connect Tailscale to continue."
+        var syncCalls = 0
+        var observingDiscovering: [Bool] = []
+
+        let model = HubViewModel(
+            host: host,
+            onSyncTailnet: { syncCalls += 1 },
+            onOpenPeer: { _ in },
+            onPeersUpdated: { _ in },
+            readRecent: { [:] }
+        )
+        model.directEnabled = true
+        model.discoveryError = "Connect Tailscale to continue."
+        model.onChange = {
+            observingDiscovering.append(model.discovering)
+        }
+
+        await model.refreshPeers(background: true)
+
+        XCTAssertEqual(syncCalls, 0)
+        XCTAssertFalse(model.discovering)
+        XCTAssertTrue(observingDiscovering.isEmpty)
+        XCTAssertEqual(model.discoveryError, "Connect Tailscale to continue.")
+    }
+
+    @MainActor
+    func testRefreshPeersBackgroundPreservesDiscoveryErrorWithoutFlicker() async {
+        let host = HostController()
+        host.access = nil
+        host.networkError = "Connect Tailscale to continue."
+        var syncCalls = 0
+        var changeCount = 0
+        var sawDiscoveringTrue = false
+        var sawNilErrorDuringSync = false
+
+        var modelRef: HubViewModel?
+        let model = HubViewModel(
+            host: host,
+            onSyncTailnet: {
+                syncCalls += 1
+                if modelRef?.discovering == true { sawDiscoveringTrue = true }
+                if modelRef?.discoveryError == nil { sawNilErrorDuringSync = true }
+            },
+            onOpenPeer: { _ in },
+            onPeersUpdated: { _ in },
+            readRecent: { [:] }
+        )
+        modelRef = model
+        model.directEnabled = false
+        model.discoveryError = "Connect Tailscale to continue."
+        model.onChange = {
+            changeCount += 1
+            if model.discovering { sawDiscoveringTrue = true }
+        }
+
+        await model.refreshPeers(background: true)
+
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertFalse(sawDiscoveringTrue)
+        XCTAssertFalse(sawNilErrorDuringSync)
+        XCTAssertFalse(model.discovering)
+        XCTAssertEqual(model.discoveryError, "Connect Tailscale to continue.")
+        XCTAssertEqual(changeCount, 0)
+    }
+
+    @MainActor
+    func testRefreshPeersManualStillSyncsInDirectOnlyMode() async {
+        let host = HostController()
+        host.access = nil
+        host.networkError = "Connect Tailscale to continue."
+        var syncCalls = 0
+        var sawDiscoveringTrue = false
+
+        var modelRef: HubViewModel?
+        let model = HubViewModel(
+            host: host,
+            onSyncTailnet: {
+                syncCalls += 1
+                if modelRef?.discovering == true { sawDiscoveringTrue = true }
+            },
+            onOpenPeer: { _ in },
+            onPeersUpdated: { _ in },
+            readRecent: { [:] }
+        )
+        modelRef = model
+        model.directEnabled = true
+
+        await model.refreshPeers(background: false)
+
+        XCTAssertEqual(syncCalls, 1)
+        XCTAssertTrue(sawDiscoveringTrue)
+        XCTAssertFalse(model.discovering)
+        XCTAssertEqual(model.discoveryError, "Connect Tailscale to continue.")
     }
 }

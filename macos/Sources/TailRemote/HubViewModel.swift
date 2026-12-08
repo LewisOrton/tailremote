@@ -163,16 +163,27 @@ final class HubViewModel {
 
     private var viewingEpoch: UInt64 = 0
     private var peerViewingUpdates: [String: (viewing: Bool, epoch: UInt64)] = [:]
+    private var refreshInFlight = false
 
-    func refreshPeers(skipSync: Bool = false) async {
-        AppUpdater.shared.checkIfStale()
-        guard !discovering else { return }
-        let startEpoch = viewingEpoch
-        performBatch {
-            discovering = true
-            discoveryError = nil
+    func refreshPeers(skipSync: Bool = false, background: Bool = false) async {
+        if background && host.access == nil && directEnabled {
+            return
         }
-        defer { discovering = false }
+        AppUpdater.shared.checkIfStale()
+        guard !refreshInFlight else { return }
+        refreshInFlight = true
+        let silentRetry = background && discoveryError != nil && peers.isEmpty
+        let startEpoch = viewingEpoch
+        if !silentRetry {
+            performBatch {
+                discovering = true
+                discoveryError = nil
+            }
+        }
+        defer {
+            refreshInFlight = false
+            discovering = false
+        }
         if !skipSync {
             await onSyncTailnet()
         }
@@ -188,9 +199,12 @@ final class HubViewModel {
         if peers.isEmpty {
             onPartial = { [weak self] partial in
                 _ = Task { @MainActor [weak self] in
-                    guard let self, self.discovering, partial.count > self.peers.count else { return }
+                    guard let self, self.refreshInFlight, partial.count > self.peers.count else { return }
                     let merged = self.reconcileViewing(partial, since: startEpoch)
-                    self.peers = merged
+                    self.performBatch {
+                        self.discoveryError = nil
+                        self.peers = merged
+                    }
                     self.onPeersUpdated(merged)
                 }
             }
@@ -204,7 +218,10 @@ final class HubViewModel {
                 onPartial: onPartial
             )
             let merged = reconcileViewing(found, since: startEpoch)
-            peers = merged
+            performBatch {
+                discoveryError = nil
+                peers = merged
+            }
             onPeersUpdated(merged)
         } catch {
             discoveryError = error.localizedDescription
