@@ -42,14 +42,14 @@ Y_MAX_KB = 700
 CEILING_KB = 500
 Y_TICKS = (0, 200, 400, 600, 700)
 
-PLOT_LEFT = 74.0
+PLOT_LEFT = 86.0
 PLOT_RIGHT = 868.0
-PLOT_TOP = 68.0
-PLOT_BOTTOM = 232.0
+PLOT_TOP = 84.0
+PLOT_BOTTOM = 240.0
 
 # Reserve left space inside the plot for the 500 KB CEILING pill so it never
 # touches any curve, dot, or value label.
-X_FIRST = 204.0
+X_FIRST = 264.0
 X_LAST = 816.0
 
 
@@ -212,8 +212,8 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
 
     ceiling_y = y_for_kb(CEILING_KB)
     pill_x = PLOT_LEFT + 6.0
-    pill_w = 104.0
-    pill_h = 18.0
+    pill_w = 128.0
+    pill_h = 22.0
     pill_y = ceiling_y - pill_h / 2.0
     ceiling_line_x1 = pill_x + pill_w + 8.0
 
@@ -245,16 +245,16 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
         f'  <rect x="0.5" y="0.5" width="{WIDTH - 1}" height="{HEIGHT - 1}" rx="15.5" fill="none" stroke="{t["border"]}" stroke-opacity="{t["border_opacity"]}"/>',
         "",
         "  <!-- Header -->",
-        f'  <text x="28" y="31" class="sans" font-size="13.5" font-weight="650" fill="{t["title"]}">Release Binary Size History</text>',
-        f'  <text x="28" y="47" class="sans" font-size="9.8" fill="{t["subtitle"]}">Signed installers · honest 0 KB baseline · strict &lt;500 KB ceiling</text>',
+        f'  <text x="28" y="35" class="sans" font-size="18" font-weight="650" fill="{t["title"]}">Release Binary Size History</text>',
+        f'  <text x="28" y="55" class="sans" font-size="13" fill="{t["subtitle"]}">Signed installers · honest 0 KB baseline · strict &lt;500 KB ceiling</text>',
         "",
         "  <!-- Legend -->",
-        f'  <line x1="654" y1="32" x2="670" y2="32" stroke="{t["mac"]}" stroke-width="2.4" stroke-linecap="round"/>',
-        f'  <circle cx="662" cy="32" r="3" fill="{t["mac"]}"/>',
-        f'  <text x="676" y="35.5" class="sans" font-size="10.2" font-weight="600" fill="{t["title"]}">macOS .dmg</text>',
-        f'  <line x1="764" y1="32" x2="780" y2="32" stroke="{t["win"]}" stroke-width="2.4" stroke-linecap="round"/>',
-        f'  <circle cx="772" cy="32" r="3" fill="{t["win"]}"/>',
-        f'  <text x="786" y="35.5" class="sans" font-size="10.2" font-weight="600" fill="{t["title"]}">Win setup.exe</text>',
+        f'  <line x1="606" y1="32" x2="624" y2="32" stroke="{t["mac"]}" stroke-width="2.6" stroke-linecap="round"/>',
+        f'  <circle cx="615" cy="32" r="3.5" fill="{t["mac"]}"/>',
+        f'  <text x="632" y="36.5" class="sans" font-size="13" font-weight="600" fill="{t["title"]}">macOS .dmg</text>',
+        f'  <line x1="738" y1="32" x2="756" y2="32" stroke="{t["win"]}" stroke-width="2.6" stroke-linecap="round"/>',
+        f'  <circle cx="747" cy="32" r="3.5" fill="{t["win"]}"/>',
+        f'  <text x="764" y="36.5" class="sans" font-size="13" font-weight="600" fill="{t["title"]}">Win setup.exe</text>',
         "",
         "  <!-- Horizontal gridlines and Y-axis ticks -->",
     ]
@@ -267,8 +267,8 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
             f'stroke="{t["grid"]}" stroke-opacity="{opacity}" stroke-width="1"/>'
         )
         lines.append(
-            f'  <text x="{PLOT_LEFT - 10.0:.1f}" y="{y + 3.2:.1f}" text-anchor="end" '
-            f'class="mono" font-size="9.2" fill="{t["axis_label"]}">{tick} KB</text>'
+            f'  <text x="{PLOT_LEFT - 10.0:.1f}" y="{y + 4.2:.1f}" text-anchor="end" '
+            f'class="mono" font-size="12" fill="{t["axis_label"]}">{tick} KB</text>'
         )
 
     lines.extend(
@@ -276,21 +276,21 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
             "",
             "  <!-- 500 KB ceiling line & pill -->",
             f'  <line x1="{ceiling_line_x1:.1f}" y1="{ceiling_y:.1f}" x2="{PLOT_RIGHT:.1f}" y2="{ceiling_y:.1f}" '
-            f'stroke="{t["ceiling_stroke"]}" stroke-opacity="{t["ceiling_opacity"]}" stroke-width="1.3" stroke-dasharray="5 4"/>',
-            f'  <rect x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" rx="9" '
+            f'stroke="{t["ceiling_stroke"]}" stroke-opacity="{t["ceiling_opacity"]}" stroke-width="1.4" stroke-dasharray="5 4"/>',
+            f'  <rect x="{pill_x:.1f}" y="{pill_y:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" rx="11" '
             f'fill="{t["ceiling_pill_bg"]}" stroke="{t["ceiling_pill_stroke"]}" stroke-opacity="{t["ceiling_pill_stroke_opacity"]}"/>',
-            f'  <text x="{pill_x + pill_w / 2.0:.1f}" y="{ceiling_y + 3.1:.1f}" text-anchor="middle" '
-            f'class="mono" font-size="8.6" font-weight="650" letter-spacing="0.4" fill="{t["ceiling_pill_text"]}">500 KB CEILING</text>',
+            f'  <text x="{pill_x + pill_w / 2.0:.1f}" y="{ceiling_y + 3.8:.1f}" text-anchor="middle" '
+            f'class="mono" font-size="11" font-weight="650" letter-spacing="0.4" fill="{t["ceiling_pill_text"]}">500 KB CEILING</text>',
             "",
             "  <!-- Area fills -->",
             f'  <path d="{win_area}" fill="url(#winArea{s})"/>',
             f'  <path d="{mac_area}" fill="url(#macArea{s})"/>',
             "",
             "  <!-- Series curves -->",
-            f'  <path d="{win_line}" fill="none" stroke="{t["win"]}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
-            f'  <path d="{mac_line}" fill="none" stroke="{t["mac"]}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+            f'  <path d="{win_line}" fill="none" stroke="{t["win"]}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
+            f'  <path d="{mac_line}" fill="none" stroke="{t["mac"]}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
             "",
-            "  <!-- Release points, exact KB labels, and X-axis annotations -->",
+            "  <!-- Release points, exact KB labels, and X-axis versions -->",
         ]
     )
 
@@ -301,47 +301,41 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
         my = mac_pts[i][1]
         is_latest = i == last_idx
 
-        # Subtle vertical drop guide at each release
+        # Subtle vertical tick at each release
         lines.append(
-            f'  <line x1="{x:.1f}" y1="{PLOT_BOTTOM:.1f}" x2="{x:.1f}" y2="{PLOT_BOTTOM + 4.5:.1f}" '
+            f'  <line x1="{x:.1f}" y1="{PLOT_BOTTOM:.1f}" x2="{x:.1f}" y2="{PLOT_BOTTOM + 5.0:.1f}" '
             f'stroke="{t["grid"]}" stroke-opacity="{t["baseline_opacity"]}" stroke-width="1"/>'
         )
 
         # Label vertical placement: Windows above its dot, macOS below its dot.
         # Keep the Windows label clear of the 500 KB dashed line if close.
-        win_label_y = wy - 10.5
-        if abs(win_label_y - ceiling_y) < 9.5:
-            win_label_y = ceiling_y - 10.5
-        mac_label_y = my + 16.5
+        win_label_y = wy - 12.0
+        if abs(win_label_y - ceiling_y) < 12.0:
+            win_label_y = ceiling_y - 12.0
+        mac_label_y = my + 20.5
 
         # Windows point + label
         lines.append(
-            f'  <circle cx="{x:.1f}" cy="{wy:.1f}" r="4.5" fill="{t["win"]}" stroke="{t["dot_ring"]}" stroke-width="2"/>'
+            f'  <circle cx="{x:.1f}" cy="{wy:.1f}" r="5.0" fill="{t["win"]}" stroke="{t["dot_ring"]}" stroke-width="2.2"/>'
         )
         lines.append(
-            f'  <text x="{x:.1f}" y="{win_label_y:.1f}" text-anchor="middle" class="mono" font-size="9.6" font-weight="650" '
-            f'fill="{t["win_label"]}" stroke="{t["label_halo"]}" stroke-width="3" paint-order="stroke">{r.windows_kb} KB</text>'
+            f'  <text x="{x:.1f}" y="{win_label_y:.1f}" text-anchor="middle" class="mono" font-size="13.5" font-weight="700" '
+            f'fill="{t["win_label"]}" stroke="{t["label_halo"]}" stroke-width="3.5" paint-order="stroke">{r.windows_kb} KB</text>'
         )
 
         # macOS point + label
         lines.append(
-            f'  <circle cx="{x:.1f}" cy="{my:.1f}" r="4.5" fill="{t["mac"]}" stroke="{t["dot_ring"]}" stroke-width="2"/>'
+            f'  <circle cx="{x:.1f}" cy="{my:.1f}" r="5.0" fill="{t["mac"]}" stroke="{t["dot_ring"]}" stroke-width="2.2"/>'
         )
         lines.append(
-            f'  <text x="{x:.1f}" y="{mac_label_y:.1f}" text-anchor="middle" class="mono" font-size="9.6" font-weight="650" '
-            f'fill="{t["mac_label"]}" stroke="{t["label_halo"]}" stroke-width="3" paint-order="stroke">{r.macos_kb} KB</text>'
+            f'  <text x="{x:.1f}" y="{mac_label_y:.1f}" text-anchor="middle" class="mono" font-size="13.5" font-weight="700" '
+            f'fill="{t["mac_label"]}" stroke="{t["label_halo"]}" stroke-width="3.5" paint-order="stroke">{r.macos_kb} KB</text>'
         )
 
-        # X-axis release version and short milestone note
+        # X-axis release version
         ver_fill = t["version_highlight"] if is_latest else t["version_text"]
-        note_fill = t["note_highlight"] if is_latest else t["note_text"]
-        note_weight = ' font-weight="600"' if is_latest else ""
-        note_escaped = r.note.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         lines.append(
-            f'  <text x="{x:.1f}" y="250" text-anchor="middle" class="mono" font-size="10.4" font-weight="650" fill="{ver_fill}">{r.version}</text>'
-        )
-        lines.append(
-            f'  <text x="{x:.1f}" y="264.5" text-anchor="middle" class="sans" font-size="9.2"{note_weight} fill="{note_fill}">{note_escaped}</text>'
+            f'  <text x="{x:.1f}" y="264" text-anchor="middle" class="mono" font-size="13.5" font-weight="650" fill="{ver_fill}">{r.version}</text>'
         )
 
     lines.append("</svg>")
