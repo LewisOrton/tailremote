@@ -1,5 +1,7 @@
 #include "Transfer.h"
+#include "DesktopSync.h"
 #include "I18n.h"
+#include "TransferPath.h"
 #include "WinFs.h"
 #include <objbase.h>
 #include <shellapi.h>
@@ -145,11 +147,15 @@ void cleanupStaleClipboardTempFilesInDir(const std::wstring& dir) {
     const uint64_t now100ns = (static_cast<uint64_t>(nowFt.dwHighDateTime) << 32) | nowFt.dwLowDateTime;
     constexpr uint64_t kMaxAge100ns = 24ULL * 3600ULL * 10'000'000ULL;
     fs::forEachDirEntry(dir, [&](const fs::DirEntry& entry) {
-        if (entry.isReparsePoint() || !entry.isRegularFile()) return;
+        if (entry.isReparsePoint() || (!entry.isRegularFile() && !entry.isDirectory())) return;
         const uint64_t mtime100ns = (static_cast<uint64_t>(entry.lastWriteTime.dwHighDateTime) << 32) |
                                     entry.lastWriteTime.dwLowDateTime;
         if (now100ns > mtime100ns && (now100ns - mtime100ns) > kMaxAge100ns) {
-            fs::removePath(entry.path);
+            if (entry.isDirectory()) {
+                fs::removeAll(entry.path);
+            } else {
+                fs::removePath(entry.path);
+            }
         }
     });
 }
@@ -160,29 +166,6 @@ void cleanupStaleClipboardTempFiles() {
     SessionUserImpersonation impersonate(/*requireInService=*/false);
     if (!impersonate.ok) return;
     cleanupStaleClipboardTempFilesInDir(dir);
-}
-
-std::string percentDecode(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    auto hex = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (size_t i = 0; i < in.size(); ++i) {
-        if (in[i] == '%' && i + 2 < in.size()) {
-            int hi = hex(in[i + 1]), lo = hex(in[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                out.push_back(static_cast<char>((hi << 4) | lo));
-                i += 2;
-                continue;
-            }
-        }
-        out.push_back(in[i]);
-    }
-    return out;
 }
 
 std::string randomToken() {
@@ -239,7 +222,7 @@ bool knownFolder(REFKNOWNFOLDERID id, std::wstring& out, std::string* err) {
 }
 
 std::wstring sanitizeFilename(const std::string& raw) {
-    auto decoded = utf8ToWide(percentDecode(raw));
+    auto decoded = utf8ToWide(transfer_path::percentDecodeLenient(raw));
     // Extract leaf component after any '/' or '\\'
     auto pos = decoded.find_last_of(L"/\\");
     if (pos != std::wstring::npos) decoded = decoded.substr(pos + 1);
@@ -253,7 +236,37 @@ std::wstring sanitizeFilename(const std::string& raw) {
             std::chrono::system_clock::now().time_since_epoch()).count();
         return L"file-" + std::to_wstring(secs);
     }
+    if (transfer_path::isWindowsReservedDeviceName(wideToUtf8(decoded))) {
+        decoded.insert(decoded.begin(), L'_');
+    }
     return decoded;
+}
+
+bool ensureSafeSubdirectories(const std::wstring& rootDir, const std::vector<std::string>& dirSegments,
+                              std::wstring& outDir, std::string* err) {
+    std::wstring cur = rootDir;
+    for (const auto& seg : dirSegments) {
+        cur = fs::join(cur, utf8ToWide(seg));
+        DWORD attrs = GetFileAttributesW(cur.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) {
+            if (!CreateDirectoryW(cur.c_str(), nullptr)) {
+                const DWORD createErr = GetLastError();
+                if (createErr != ERROR_ALREADY_EXISTS) {
+                    if (err) *err = "Could not create destination subdirectory";
+                    return false;
+                }
+            }
+            attrs = GetFileAttributesW(cur.c_str());
+        }
+        if (attrs == INVALID_FILE_ATTRIBUTES ||
+            (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            if (err) *err = "Invalid destination directory";
+            return false;
+        }
+    }
+    outDir = std::move(cur);
+    return true;
 }
 
 bool createExclusiveFile(const std::wstring& dir, const std::wstring& filename,
@@ -602,20 +615,42 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
             if (err) *err = impersonate.error.empty() ? "Active user session unavailable for clipboard file access." : impersonate.error;
             return false;
         }
+        if (isReparsePoint(dir)) return fail("Invalid clipboard directory.");
         for (const auto& raw : filenames) {
-            auto wide = utf8ToWide(raw);
-            if (wide.empty() || wide == L"." || wide == L".." || wide.find_first_of(L"/\\:") != std::wstring::npos)
-                continue;
-            auto full = fs::join(dir, wide);
-            if (fs::isReparsePoint(full) || !fs::isRegularFile(full)) continue;
-            totalChars += full.size() + 1;
-            paths.push_back(std::move(full));
+            auto segs = transfer_path::parseSafeRelativePath(raw, /*percentDecode=*/false);
+            if (!segs) continue;
+            std::wstring cur = dir;
+            bool valid = true;
+            for (size_t i = 0; i < segs->size(); ++i) {
+                cur = fs::join(cur, utf8ToWide((*segs)[i]));
+                DWORD attrs = GetFileAttributesW(cur.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                    valid = false;
+                    break;
+                }
+                if (i + 1 < segs->size()) {
+                    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                        valid = false;
+                        break;
+                    }
+                } else {
+                    const bool isDir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    const bool isReg = (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE)) == 0;
+                    if (!isDir && !isReg) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if (!valid) continue;
+            totalChars += cur.size() + 1;
+            paths.push_back(std::move(cur));
         }
         if (paths.empty()) return fail("No valid clipboard files.");
 
         // For a single image (e.g. pasted screenshot), also prepare verified PNG + CF_DIBV5
         // while impersonating the session user so browsers, chat apps, Paint, Office paste inline.
-        if (paths.size() == 1 && isImageExtension(paths[0])) {
+        if (paths.size() == 1 && fs::isRegularFile(paths[0]) && isImageExtension(paths[0])) {
             decodedImg = prepareClipboardImage(paths[0]);
         }
     }
@@ -637,7 +672,22 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
         return fail("Clipboard memory lock failed.");
     }
 
+    const UINT dropEffectFmt = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+    ScopedHGlobal dropEffectMem;
+    if (dropEffectFmt != 0) {
+        dropEffectMem = ScopedHGlobal(GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD)));
+        if (dropEffectMem) {
+            if (auto* effect = static_cast<DWORD*>(GlobalLock(dropEffectMem.h))) {
+                *effect = DROPEFFECT_COPY;
+                GlobalUnlock(dropEffectMem.h);
+            } else {
+                dropEffectMem = ScopedHGlobal{};
+            }
+        }
+    }
+
     std::lock_guard lock(mutex_);
+    if (fixtureDirectory_.empty()) syncThreadInputDesktop();
     ClipboardOwner owner;
     if (!owner.hwnd || !openClipboardRetry(owner.hwnd)) {
         return fail("Windows clipboard is busy.");
@@ -647,7 +697,7 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
         return fail("Failed to empty clipboard.");
     }
     // Publish preferred image formats first (Windows synthesizes CF_DIB/CF_BITMAP from CF_DIBV5),
-    // then CF_HDROP for File Explorer / file-attachment consumers.
+    // then CF_HDROP + CFSTR_PREFERREDDROPEFFECT (DROPEFFECT_COPY) for File Explorer.
     if (decodedImg.png && decodedImg.pngFormat != 0) {
         if (SetClipboardData(decodedImg.pngFormat, decodedImg.png.h)) decodedImg.png.release();
     }
@@ -660,39 +710,153 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
         return fail("Failed to write clipboard files.");
     }
     dropMem.release();
+    if (dropEffectFmt != 0 && dropEffectMem) {
+        if (SetClipboardData(dropEffectFmt, dropEffectMem.h)) dropEffectMem.release();
+    }
     lastSeq_ = GetClipboardSequenceNumber();
     CloseClipboard();
     return true;
 }
 
 bool Transfer::createUploadFile(const std::string& rawFilename, const std::string& destination,
-                                UploadFile& out, std::string* err) const {
-    std::wstring dir;
-    if (!fixtureDirectory_.empty()) {
-        dir = fixtureDirectory_;
-        return createExclusiveFile(dir, sanitizeFilename(rawFilename), out, err);
+                                UploadFile& out, std::string* err,
+                                const std::string& rawRelativePath,
+                                const std::string& transferId,
+                                int* httpStatus) const {
+    return createUploadEntry(/*isDirectory=*/false, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus);
+}
+
+bool Transfer::createUploadDirectory(const std::string& rawFilename, const std::string& destination,
+                                     UploadFile& out, std::string* err,
+                                     const std::string& rawRelativePath,
+                                     const std::string& transferId,
+                                     int* httpStatus) const {
+    return createUploadEntry(/*isDirectory=*/true, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus);
+}
+
+bool Transfer::createUploadEntry(bool isDirectory, const std::string& rawFilename, const std::string& destination,
+                                 UploadFile& out, std::string* err,
+                                 const std::string& rawRelativePath,
+                                 const std::string& transferId,
+                                 int* httpStatus) const {
+    auto fail = [&](int status, const char* msg) {
+        if (httpStatus) *httpStatus = status;
+        if (err) *err = msg;
+        return false;
+    };
+    if (!transferId.empty() && !transfer_path::isValidTransferId(transferId)) {
+        return fail(400, "Invalid transfer ID.");
     }
-    if (destination == "desktop") {
-        if (!knownFolder(FOLDERID_Desktop, dir, err)) return false;
-    } else if (destination == "clipboard") {
-        if (!clipboardTempDir(dir, err)) return false;
+
+    std::vector<std::string> dirSegments;
+    std::wstring leafWide;
+    if (!rawRelativePath.empty()) {
+        auto parsed = transfer_path::parseSafeRelativePath(rawRelativePath, /*percentDecode=*/true);
+        if (!parsed) return fail(400, "Invalid relative path.");
+        if (isDirectory) {
+            dirSegments = std::move(*parsed);
+        } else {
+            leafWide = utf8ToWide(parsed->back());
+            parsed->pop_back();
+            dirSegments = std::move(*parsed);
+        }
     } else {
-        if (!knownFolder(FOLDERID_Downloads, dir, err)) return false;
+        leafWide = sanitizeFilename(rawFilename);
+        if (isDirectory) {
+            dirSegments.push_back(wideToUtf8(leafWide));
+        }
     }
+
+    const bool reserveTopDir =
+        destination != "clipboard" &&
+        !transferId.empty() &&
+        !dirSegments.empty();
+
+    if (destination == "clipboard" && !transferId.empty()) {
+        dirSegments.insert(dirSegments.begin(), transferId);
+    }
+
+    auto resolveBaseAndCreate = [&](const std::wstring& baseDir) -> bool {
+        if (reserveTopDir) {
+            std::lock_guard lock(dirReservationMutex_);
+            auto resolved = dirReservations_.resolveOrReserve(
+                destination,
+                transferId,
+                dirSegments[0],
+                [&](const std::string& candidate) -> transfer_path::DirReserveResult {
+                    std::wstring full = fs::join(baseDir, utf8ToWide(candidate));
+                    if (CreateDirectoryW(full.c_str(), nullptr)) {
+                        return transfer_path::DirReserveResult::Created;
+                    }
+                    const DWORD createErr = GetLastError();
+                    if (createErr == ERROR_ALREADY_EXISTS) {
+                        return transfer_path::DirReserveResult::Exists;
+                    }
+                    return transfer_path::DirReserveResult::Error;
+                });
+            if (!resolved) {
+                return fail(500, "Could not reserve destination directory");
+            }
+            dirSegments[0] = std::move(*resolved);
+        }
+
+        std::wstring targetDir;
+        if (!ensureSafeSubdirectories(baseDir, dirSegments, targetDir, err)) {
+            if (httpStatus) *httpStatus = 400;
+            return false;
+        }
+        if (isDirectory) {
+            out.handle = INVALID_HANDLE_VALUE;
+            out.path = std::move(targetDir);
+            out.relativePath = transfer_path::joinPosixRelativePath(dirSegments);
+            return true;
+        }
+        if (!createExclusiveFile(targetDir, leafWide, out, err)) {
+            if (httpStatus) *httpStatus = 500;
+            return false;
+        }
+        dirSegments.push_back(wideToUtf8(fs::filename(out.path)));
+        out.relativePath = transfer_path::joinPosixRelativePath(dirSegments);
+        return true;
+    };
+
+    if (!fixtureDirectory_.empty()) {
+        return resolveBaseAndCreate(fixtureDirectory_);
+    }
+
+    std::wstring baseDir;
+    if (destination == "desktop") {
+        if (!knownFolder(FOLDERID_Desktop, baseDir, err)) {
+            if (httpStatus) *httpStatus = 500;
+            return false;
+        }
+    } else if (destination == "clipboard") {
+        if (!clipboardTempDir(baseDir, err)) {
+            if (httpStatus) *httpStatus = 500;
+            return false;
+        }
+    } else {
+        if (!knownFolder(FOLDERID_Downloads, baseDir, err)) {
+            if (httpStatus) *httpStatus = 500;
+            return false;
+        }
+    }
+
     SessionUserImpersonation impersonate(/*requireInService=*/true);
     if (!impersonate.ok) {
+        if (httpStatus) *httpStatus = 500;
         if (err) *err = impersonate.error.empty() ? "Active user session unavailable for clipboard file access." : impersonate.error;
         return false;
     }
     if (destination == "clipboard") {
-        if (!fs::createDirectories(dir)) {
-            if (err) *err = "Could not create clipboard directory";
-            return false;
+        if (!fs::createDirectories(baseDir) || isReparsePoint(baseDir)) {
+            return fail(500, "Could not create clipboard directory");
         }
     }
-    if (!createExclusiveFile(dir, sanitizeFilename(rawFilename), out, err)) return false;
+
+    if (!resolveBaseAndCreate(baseDir)) return false;
     if (destination == "clipboard") {
-        cleanupStaleClipboardTempFilesInDir(dir);
+        cleanupStaleClipboardTempFilesInDir(baseDir);
     }
     return true;
 }

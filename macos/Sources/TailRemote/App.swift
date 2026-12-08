@@ -68,9 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             handler: { [host] request in
                 await host.handle(request)
             },
-            createUpload: { [host] filename, destination in
+            createUpload: { [host] filename, destination, relativePath, transferId, isDirectory in
                 try await MainActor.run {
-                    try host.transfer.createUploadFile(filename: filename, destination: destination)
+                    try host.transfer.createUploadFile(
+                        filename: filename,
+                        destination: destination,
+                        relativePath: relativePath,
+                        transferId: transferId,
+                        isDirectory: isDirectory
+                    )
                 }
             },
             downloadLookup: { [host] token in

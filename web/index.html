@@ -54,24 +54,31 @@
         <span class="hudDot" id="statsHudDot"></span>
         <span id="statsHudText" data-i18n="hud.connecting">Connecting…</span>
       </div>
-      <div id="transferToast" hidden role="status" aria-live="polite">
-        <span id="transferToastText"></span>
-        <button type="button" id="transferToastAction" hidden></button>
-        <button type="button" id="transferToastDismiss" aria-label="Dismiss" data-i18n-aria="toast.dismiss">×</button>
+      <div id="transferStack">
+        <aside id="transferQueue" hidden aria-label="File transfers" data-i18n-aria="transfer.queueAria">
+          <div class="tqHeader">
+            <span id="transferQueueTitle"></span>
+            <button type="button" id="transferQueueToggle" aria-expanded="true" aria-label="Collapse" data-i18n-aria="transfer.collapse">▾</button>
+          </div>
+          <div id="transferQueueList" class="tqList"></div>
+        </aside>
+        <div id="transferToast" hidden role="status" aria-live="polite">
+          <span id="transferToastText"></span>
+          <button type="button" id="transferToastAction" hidden></button>
+          <button type="button" id="transferToastDismiss" aria-label="Dismiss" data-i18n-aria="toast.dismiss">×</button>
+        </div>
       </div>
-      <div id="dropOverlay" hidden aria-hidden="true">
-        <div class="dropZones">
+      <div id="dropDock" hidden aria-hidden="true">
+        <div class="dropDockPills">
           <div class="dropZone" data-dest="downloads">
             <strong data-i18n="drop.downloads.title">Downloads</strong>
-            <span data-i18n="drop.downloads.desc">Save to Downloads folder</span>
+            <span class="dropDefaultTag" data-i18n="drop.default">Default</span>
           </div>
           <div class="dropZone" data-dest="desktop">
             <strong data-i18n="drop.desktop.title">Desktop</strong>
-            <span data-i18n="drop.desktop.desc">Save to Desktop</span>
           </div>
           <div class="dropZone" data-dest="clipboard">
             <strong data-i18n="drop.clipboard.title">Clipboard</strong>
-            <span data-i18n="drop.clipboard.desc">Hold locally until you paste (⌘V)</span>
           </div>
         </div>
       </div>

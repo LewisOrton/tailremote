@@ -323,13 +323,36 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
     srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
         std::string filename = r.get_header_value("X-Filename");
         if (filename.empty()) filename = "file";
+        std::string relativePath = r.get_header_value("X-Relative-Path");
+        std::string transferId = r.get_header_value("X-Transfer-Id");
+        std::string entryType = r.get_header_value("X-Entry-Type");
+        for (auto& c : entryType) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         std::string destination = r.get_header_value("X-Destination");
         for (auto& c : destination) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         if (destination != "desktop" && destination != "clipboard") destination = "downloads";
         Transfer::UploadFile upload;
         std::string uploadErr;
-        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr)) {
-            replyError(res, uploadErr.empty() ? "Could not create destination file" : uploadErr, 500);
+        int uploadStatus = 500;
+        if (entryType == "directory") {
+            reader([](const char*, size_t) { return true; });
+            if (!transfer.createUploadDirectory(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus)) {
+                replyError(res, uploadErr.empty() ? "Could not create destination directory" : uploadErr, uploadStatus);
+                return;
+            }
+            auto leaf = fs::filename(upload.path);
+            int n = WideCharToMultiByte(CP_UTF8, 0, leaf.data(), int(leaf.size()), nullptr, 0, nullptr, nullptr);
+            std::string utf8Name(n, '\0');
+            if (n > 0) WideCharToMultiByte(CP_UTF8, 0, leaf.data(), int(leaf.size()), utf8Name.data(), n, nullptr, nullptr);
+            auto doc = MutJsonDoc::object();
+            doc.root().set("name", utf8Name)
+                      .set("path", upload.relativePath.empty() ? utf8Name : upload.relativePath)
+                      .set("destination", destination)
+                      .set("size", uint64_t{0});
+            reply(res, doc);
+            return;
+        }
+        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus)) {
+            replyError(res, uploadErr.empty() ? "Could not create destination file" : uploadErr, uploadStatus);
             return;
         }
         uint64_t bytes = 0;
@@ -367,7 +390,10 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         std::string utf8Name(n, '\0');
         if (n > 0) WideCharToMultiByte(CP_UTF8, 0, leaf.data(), int(leaf.size()), utf8Name.data(), n, nullptr, nullptr);
         auto doc = MutJsonDoc::object();
-        doc.root().set("name", utf8Name).set("destination", destination).set("size", bytes);
+        doc.root().set("name", utf8Name)
+                  .set("path", upload.relativePath.empty() ? utf8Name : upload.relativePath)
+                  .set("destination", destination)
+                  .set("size", bytes);
         reply(res, doc);
     });
     srv.Get("/api/files/download", [&](const Req& r, Res& res){

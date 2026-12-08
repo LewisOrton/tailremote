@@ -40,6 +40,7 @@ final class HostHTTPServerTests: XCTestCase {
         }
         let directory = uploads!
         let download = root.appendingPathComponent("download.bin")
+        let transfer = await MainActor.run { PlatformTransfer() }
         server = HostHTTPServer(webRoot: webRoot, port: 0, handler: { request in
             try .json([
                 "method": request.method, "path": request.path, "size": request.body.count,
@@ -47,11 +48,16 @@ final class HostHTTPServerTests: XCTestCase {
                 "clientIP": request.clientIP ?? "", "host": request.hostHeader ?? "",
                 "token": request.directToken ?? ""
             ])
-        }, createUpload: { name, _ in
+        }, createUpload: { name, destination, relPath, transferId, isDirectory in
             try await HTTPFileIO.run {
-                let url = directory.appendingPathComponent(name)
-                FileManager.default.createFile(atPath: url.path, contents: nil)
-                return (url, try FileHandle(forWritingTo: url))
+                try transfer.createUploadFile(
+                    filename: name,
+                    destination: destination,
+                    relativePath: relPath,
+                    transferId: transferId,
+                    isDirectory: isDirectory,
+                    baseDirectoryOverride: directory
+                )
             }
         }, downloadLookup: { token in
             token == "known" ? (download, "文件 café.png") : nil
@@ -126,11 +132,11 @@ final class HostHTTPServerTests: XCTestCase {
             webRoot: root.appendingPathComponent("Web"),
             port: 0,
             handler: { _ in try .json(["ok": true]) },
-            createUpload: { name, _ in
+            createUpload: { name, _, _, _, _ in
                 try await HTTPFileIO.run {
                     let url = directory.appendingPathComponent(name)
                     FileManager.default.createFile(atPath: url.path, contents: nil)
-                    return (url, try FileHandle(forWritingTo: url))
+                    return (url, try FileHandle(forWritingTo: url), name)
                 }
             },
             downloadLookup: downloadLookup,
@@ -1048,5 +1054,151 @@ final class HostHTTPServerTests: XCTestCase {
             let stopSec = Double(DispatchTime.now().uptimeNanoseconds - stopStart) / 1_000_000_000.0
             XCTAssertLessThan(stopSec, 0.5, "stop() must cancel sleeping pacer tasks immediately instead of waiting ~6s")
         }
+    }
+
+    func testRelativePathAndTransferIdSanitization() {
+        XCTAssertTrue(PlatformTransfer.isValidTransferId("tr-1234_ABCD"))
+        XCTAssertTrue(PlatformTransfer.isValidTransferId(String(repeating: "x", count: 48)))
+        XCTAssertFalse(PlatformTransfer.isValidTransferId(""))
+        XCTAssertFalse(PlatformTransfer.isValidTransferId(String(repeating: "x", count: 49)))
+        XCTAssertFalse(PlatformTransfer.isValidTransferId("../escape"))
+        XCTAssertFalse(PlatformTransfer.isValidTransferId("a/b"))
+        XCTAssertFalse(PlatformTransfer.isValidTransferId("a.b"))
+
+        XCTAssertEqual(PlatformTransfer.parseSafeRelativePath("MyFolder/sub/file.txt"), ["MyFolder", "sub", "file.txt"])
+        XCTAssertEqual(
+            PlatformTransfer.parseSafeRelativePath("My%20Folder/caf%C3%A9.png"),
+            ["My Folder", "café.png"]
+        )
+        XCTAssertEqual(
+            PlatformTransfer.parseSafeRelativePath((0..<32).map { "d\($0)" }.joined(separator: "/"))?.count,
+            32
+        )
+
+        // Reject traversal, absolute paths, backslashes, colons, control chars, excessive depth
+        for bad in [
+            "", "/", ".", "..", "../secret.txt", "a/../b.txt", "a/./b.txt",
+            "%2e%2e/secret.txt", "/etc/passwd", "a//b.txt", "a/b/",
+            "a\\b.txt", "C:file.txt", "a:b.txt", "bad%00.txt", "bad%0A.txt",
+            (0..<33).map { "d\($0)" }.joined(separator: "/")
+        ] {
+            XCTAssertNil(PlatformTransfer.parseSafeRelativePath(bad), "Should reject: \(bad)")
+        }
+    }
+
+    func testRelativePathAndTransferIdUploadHeaders() throws {
+        let body = Data("nested folder payload".utf8)
+        let resp = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "file.txt",
+                "X-Relative-Path": "My%20Folder/sub/file.txt",
+                "X-Transfer-Id": "job_42-abc",
+                "X-Destination": "clipboard",
+            ],
+            body: body
+        )
+        XCTAssertEqual(resp.status, 200)
+        XCTAssertEqual(resp.json["name"] as? String, "file.txt")
+        XCTAssertEqual(resp.json["path"] as? String, "job_42-abc/My Folder/sub/file.txt")
+        XCTAssertEqual(resp.json["destination"] as? String, "clipboard")
+        XCTAssertEqual(resp.json["size"] as? Int, body.count)
+        let saved = uploads.appendingPathComponent("job_42-abc/My Folder/sub/file.txt")
+        XCTAssertEqual(try Data(contentsOf: saved), body)
+
+        // Traversal attempt must be rejected with 400
+        let badResp = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "evil.txt",
+                "X-Relative-Path": "../evil.txt",
+                "X-Destination": "downloads",
+            ],
+            body: body
+        )
+        XCTAssertEqual(badResp.status, 400)
+    }
+
+    func testDirectoryEntryUploadAndFolderCollisionReservation() throws {
+        let body1 = Data("drop 1 file".utf8)
+        let body2 = Data("drop 2 file".utf8)
+
+        // Drop 1: file + nested empty directory under Project/
+        let r1File = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "a.txt",
+                "X-Relative-Path": "Project/a.txt",
+                "X-Transfer-Id": "drop-1",
+                "X-Destination": "downloads",
+            ],
+            body: body1
+        )
+        XCTAssertEqual(r1File.status, 200)
+        XCTAssertEqual(r1File.json["path"] as? String, "Project/a.txt")
+
+        let r1Empty = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "empty",
+                "X-Entry-Type": "directory",
+                "X-Relative-Path": "Project/empty",
+                "X-Transfer-Id": "drop-1",
+                "X-Destination": "downloads",
+            ],
+            body: Data()
+        )
+        XCTAssertEqual(r1Empty.status, 200)
+        XCTAssertEqual(r1Empty.json["name"] as? String, "empty")
+        XCTAssertEqual(r1Empty.json["path"] as? String, "Project/empty")
+        XCTAssertEqual(r1Empty.json["size"] as? Int, 0)
+        var isDir: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: uploads.appendingPathComponent("Project/empty").path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+
+        // Drop 2 (independent transferId) with same folder name "Project" must reserve "Project (1)"
+        let r2File = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "a.txt",
+                "X-Relative-Path": "Project/a.txt",
+                "X-Transfer-Id": "drop-2",
+                "X-Destination": "downloads",
+            ],
+            body: body2
+        )
+        XCTAssertEqual(r2File.status, 200)
+        XCTAssertEqual(r2File.json["path"] as? String, "Project (1)/a.txt")
+
+        let r2Empty = try request(
+            "/api/files/upload",
+            method: "POST",
+            headers: [
+                "Origin": origin,
+                "X-Filename": "empty",
+                "X-Entry-Type": "directory",
+                "X-Relative-Path": "Project/empty",
+                "X-Transfer-Id": "drop-2",
+                "X-Destination": "downloads",
+            ],
+            body: Data()
+        )
+        XCTAssertEqual(r2Empty.status, 200)
+        XCTAssertEqual(r2Empty.json["path"] as? String, "Project (1)/empty")
+        isDir = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: uploads.appendingPathComponent("Project (1)/empty").path, isDirectory: &isDir))
+        XCTAssertTrue(isDir.boolValue)
+        XCTAssertEqual(try Data(contentsOf: uploads.appendingPathComponent("Project/a.txt")), body1)
+        XCTAssertEqual(try Data(contentsOf: uploads.appendingPathComponent("Project (1)/a.txt")), body2)
     }
 }

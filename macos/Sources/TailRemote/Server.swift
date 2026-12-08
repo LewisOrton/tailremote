@@ -60,7 +60,7 @@ struct HostResponse: Sendable {
 
 actor HostHTTPServer {
     typealias Handler = @Sendable (HostRequest) async throws -> HostResponse
-    typealias UploadCreator = @Sendable (String, String) async throws -> (url: URL, handle: FileHandle)
+    typealias UploadCreator = @Sendable (String, String, String?, String?, Bool) async throws -> (url: URL, handle: FileHandle?, relativePath: String)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
 
     private static let directCookieName = "tr_direct"
@@ -409,10 +409,23 @@ actor HostHTTPServer {
 
     private nonisolated func handleFileUpload(_ request: HTTPRequest) async -> HostResponse {
         let filename = request.headers["x-filename"] ?? "file"
+        let relativePath = request.headers["x-relative-path"]
+        let transferId = request.headers["x-transfer-id"]
+        let isDirectory = (request.headers["x-entry-type"] ?? "").lowercased() == "directory"
         let destination = (request.headers["x-destination"] ?? "downloads").lowercased()
         do {
-            let (targetURL, handle) = try await createUpload(filename, destination)
+            let (targetURL, handle, storedPath) = try await createUpload(filename, destination, relativePath, transferId, isDirectory)
             var bytesWritten: Int64 = 0
+            if isDirectory || handle == nil {
+                while (try await request.nextBodyChunk()) != nil {}
+                return try .json([
+                    "name": targetURL.lastPathComponent,
+                    "path": storedPath,
+                    "destination": destination,
+                    "size": 0
+                ])
+            }
+            let fileHandle = handle!
             let writeThreshold = 65536
             var pending = Data()
             do {
@@ -427,29 +440,32 @@ actor HostHTTPServer {
                         batch = pending
                         pending = Data()
                     }
-                    try await HTTPFileIO.run { try handle.write(contentsOf: batch) }
+                    try await HTTPFileIO.run { try fileHandle.write(contentsOf: batch) }
                     bytesWritten += Int64(batch.count)
                 }
                 let tail = pending
                 try await HTTPFileIO.run {
-                    if !tail.isEmpty { try handle.write(contentsOf: tail) }
-                    try handle.close()
+                    if !tail.isEmpty { try fileHandle.write(contentsOf: tail) }
+                    try fileHandle.close()
                 }
                 bytesWritten += Int64(tail.count)
             } catch {
                 try? await HTTPFileIO.run {
-                    try? handle.close()
+                    try? fileHandle.close()
                     try FileManager.default.removeItem(at: targetURL)
                 }
                 throw error
             }
             return try .json([
                 "name": targetURL.lastPathComponent,
+                "path": storedPath,
                 "destination": destination,
                 "size": bytesWritten
             ])
         } catch let error as HTTP1Connection.FramingError {
             return .error("Invalid HTTP request body.", status: error.status)
+        } catch let error as PlatformError {
+            return .error(error.localizedDescription, status: error.status)
         } catch {
             return .error(error.localizedDescription, status: 500)
         }

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import UniformTypeIdentifiers
 
 /// Manages bidirectional clipboard sync and tokenized file transfers on macOS.
@@ -11,12 +12,26 @@ final class PlatformTransfer {
         let size: Int64
     }
 
-    static let maxClipboardTextBytes = 2 * 1024 * 1024
-    private static let clipboardFileTTL: TimeInterval = 24 * 60 * 60
+    nonisolated static let maxClipboardTextBytes = 2 * 1024 * 1024
+    nonisolated static let maxRelativePathDepth = 32
+    nonisolated static let maxRelativePathBytes = 1024
+    nonisolated static let maxSegmentBytes = 255
+    nonisolated static let maxTransferIdLength = 48
+    private nonisolated static let clipboardFileTTL: TimeInterval = 24 * 60 * 60
     private var timer: Timer?
     private var lastChangeCount = NSPasteboard.general.changeCount
     private var downloads: [String: DownloadEntry] = [:]
     private var downloadOrder: [String] = []
+    private struct DirReservationEntry {
+        let resolved: String
+        var lastUsed: Date
+    }
+    private struct DirReservationState {
+        var entries: [String: DirReservationEntry] = [:]
+    }
+    private let dirReservationLock = OSAllocatedUnfairLock(initialState: DirReservationState())
+    private nonisolated static let maxDirReservations = 4096
+    private nonisolated static let dirReservationTTL: TimeInterval = 60 * 60
     var onClipboardEvent: ((String) -> Void)?
 
     func setWatching(_ active: Bool) {
@@ -64,49 +79,251 @@ final class PlatformTransfer {
         lastChangeCount = pb.changeCount
     }
 
-    func setClipboardFiles(_ filenames: [String]) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
-        var urls: [URL] = []
-        for name in filenames {
-            guard !name.isEmpty, name != ".", name != "..",
-                  !name.contains("/"), !name.contains("\\"),
-                  URL(fileURLWithPath: name).lastPathComponent == name else { continue }
-            let url = dir.appendingPathComponent(name)
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
-                urls.append(url)
+    nonisolated static func isValidTransferId(_ id: String) -> Bool {
+        guard !id.isEmpty, id.utf8.count <= maxTransferIdLength else { return false }
+        return id.utf8.allSatisfy { b in
+            (0x41...0x5A).contains(b) ||
+            (0x61...0x7A).contains(b) ||
+            (0x30...0x39).contains(b) ||
+            b == 0x5F || b == 0x2D
+        }
+    }
+
+    nonisolated static func parseSafeRelativePath(_ raw: String, percentDecode: Bool = true) -> [String]? {
+        let path: String
+        if percentDecode {
+            guard let decoded = raw.removingPercentEncoding else { return nil }
+            path = decoded
+        } else {
+            path = raw
+        }
+        guard !path.isEmpty, path.utf8.count <= maxRelativePathBytes else { return nil }
+        if path.hasPrefix("/") || path.hasSuffix("/") || path.contains("\\") { return nil }
+        for b in path.utf8 {
+            if b < 0x20 || b == 0x7F { return nil }
+        }
+        let rawSegments = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard !rawSegments.isEmpty, rawSegments.count <= maxRelativePathDepth else { return nil }
+        var segments: [String] = []
+        segments.reserveCapacity(rawSegments.count)
+        for sub in rawSegments {
+            let seg = String(sub)
+            if seg.isEmpty || seg == "." || seg == ".." || seg.utf8.count > maxSegmentBytes || seg.contains(":") {
+                return nil
+            }
+            segments.append(seg)
+        }
+        return segments
+    }
+
+    private nonisolated static func lstatMode(at path: String) -> mode_t? {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else { return nil }
+        return st.st_mode & S_IFMT
+    }
+
+    private nonisolated static func ensureSafeSubdirectories(under root: URL, segments: [String]) throws -> URL {
+        var cur = root
+        for seg in segments {
+            cur = cur.appendingPathComponent(seg, isDirectory: true)
+            if let mode = lstatMode(at: cur.path) {
+                guard mode == S_IFDIR else {
+                    throw PlatformError("Invalid destination directory.", status: 400)
+                }
+            } else {
+                do {
+                    try FileManager.default.createDirectory(at: cur, withIntermediateDirectories: false)
+                } catch {
+                    guard lstatMode(at: cur.path) == S_IFDIR else {
+                        throw PlatformError("Could not create destination subdirectory.", status: 500)
+                    }
+                }
             }
         }
-        guard !urls.isEmpty else {
+        return cur
+    }
+
+    func setClipboardFiles(_ filenames: [String]) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
+        guard Self.lstatMode(at: dir.path) == S_IFDIR else {
+            throw PlatformError("No valid clipboard files.", status: 400)
+        }
+        var items: [(url: URL, isRegularFile: Bool)] = []
+        for raw in filenames {
+            guard let segments = Self.parseSafeRelativePath(raw, percentDecode: false) else { continue }
+            var cur = dir
+            var valid = true
+            var leafIsRegularFile = false
+            for (idx, seg) in segments.enumerated() {
+                cur = cur.appendingPathComponent(seg)
+                guard let mode = Self.lstatMode(at: cur.path), mode != S_IFLNK else {
+                    valid = false
+                    break
+                }
+                if idx + 1 < segments.count {
+                    if mode != S_IFDIR {
+                        valid = false
+                        break
+                    }
+                } else {
+                    if mode == S_IFREG {
+                        leafIsRegularFile = true
+                    } else if mode != S_IFDIR {
+                        valid = false
+                        break
+                    }
+                }
+            }
+            if valid {
+                items.append((cur, leafIsRegularFile))
+            }
+        }
+        guard !items.isEmpty else {
             throw PlatformError("No valid clipboard files.", status: 400)
         }
         let pb = NSPasteboard.general
         pb.clearContents()
         // For a single PNG/JPEG screenshot, also place image representation so chat/design apps paste inline.
-        if urls.count == 1,
-           ["png", "jpg", "jpeg", "webp", "gif"].contains(urls[0].pathExtension.lowercased()),
-           let image = NSImage(contentsOf: urls[0]) {
-            pb.writeObjects([image, urls[0] as NSURL])
+        if items.count == 1, items[0].isRegularFile,
+           ["png", "jpg", "jpeg", "webp", "gif"].contains(items[0].url.pathExtension.lowercased()),
+           let image = NSImage(contentsOf: items[0].url) {
+            pb.writeObjects([image, items[0].url as NSURL])
         } else {
-            pb.writeObjects(urls.map { $0 as NSURL })
+            pb.writeObjects(items.map { $0.url as NSURL })
         }
         lastChangeCount = pb.changeCount
     }
 
-    func createUploadFile(filename rawName: String, destination: String) throws -> (url: URL, handle: FileHandle) {
-        let sanitized = Self.sanitizeFilename(rawName)
-        let dir: URL
-        switch destination {
-        case "desktop":
-            dir = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
-        case "clipboard":
-            dir = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            Self.pruneOldClipboardFiles()
-        default:
-            dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    private nonisolated func resolveOrReserveTopDir(
+        in baseDir: URL,
+        destination: String,
+        transferId: String,
+        requestedTopDir: String
+    ) throws -> String {
+        let key = "\(destination)\u{1F}\(transferId)\u{1F}\(requestedTopDir)"
+        let now = Date()
+        return try dirReservationLock.withLock { state in
+            if var existing = state.entries[key] {
+                if now.timeIntervalSince(existing.lastUsed) <= Self.dirReservationTTL {
+                    existing.lastUsed = now
+                    state.entries[key] = existing
+                    return existing.resolved
+                }
+                state.entries.removeValue(forKey: key)
+            }
+            func pruneAndStore(_ resolved: String) -> String {
+                if state.entries.count >= Self.maxDirReservations {
+                    let cutoff = now.addingTimeInterval(-Self.dirReservationTTL)
+                    state.entries = state.entries.filter { $0.value.lastUsed >= cutoff }
+                }
+                while state.entries.count >= Self.maxDirReservations {
+                    if let oldestKey = state.entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
+                        state.entries.removeValue(forKey: oldestKey)
+                    } else {
+                        break
+                    }
+                }
+                state.entries[key] = DirReservationEntry(resolved: resolved, lastUsed: now)
+                return resolved
+            }
+            func tryReserve(_ name: String) throws -> Bool {
+                let candidate = baseDir.appendingPathComponent(name, isDirectory: true)
+                if Darwin.mkdir(candidate.path, 0o755) == 0 {
+                    return true
+                }
+                if errno == EEXIST {
+                    return false
+                }
+                throw PlatformError("Could not reserve destination directory.", status: 500)
+            }
+            if try tryReserve(requestedTopDir) {
+                return pruneAndStore(requestedTopDir)
+            }
+            for i in 1...999 {
+                let candidate = "\(requestedTopDir) (\(i))"
+                if try tryReserve(candidate) {
+                    return pruneAndStore(candidate)
+                }
+            }
+            throw PlatformError("Could not reserve destination directory.", status: 500)
         }
-        return try Self.createExclusiveFile(in: dir, filename: sanitized)
+    }
+
+    nonisolated func createUploadFile(
+        filename rawName: String,
+        destination: String,
+        relativePath rawRelativePath: String? = nil,
+        transferId: String? = nil,
+        isDirectory: Bool = false,
+        baseDirectoryOverride: URL? = nil
+    ) throws -> (url: URL, handle: FileHandle?, relativePath: String) {
+        if let transferId, !transferId.isEmpty, !Self.isValidTransferId(transferId) {
+            throw PlatformError("Invalid transfer ID.", status: 400)
+        }
+
+        var dirSegments: [String]
+        let leafName: String
+        if let rawRelativePath, !rawRelativePath.isEmpty {
+            guard var parsed = Self.parseSafeRelativePath(rawRelativePath, percentDecode: true) else {
+                throw PlatformError("Invalid relative path.", status: 400)
+            }
+            if isDirectory {
+                dirSegments = parsed
+                leafName = parsed.last ?? ""
+            } else {
+                leafName = parsed.removeLast()
+                dirSegments = parsed
+            }
+        } else {
+            let sanitized = Self.sanitizeFilename(rawName)
+            if isDirectory {
+                dirSegments = [sanitized]
+                leafName = sanitized
+            } else {
+                dirSegments = []
+                leafName = sanitized
+            }
+        }
+
+        let baseDir: URL
+        if let baseDirectoryOverride {
+            baseDir = baseDirectoryOverride
+        } else {
+            switch destination {
+            case "desktop":
+                baseDir = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
+            case "clipboard":
+                baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
+                try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+                guard Self.lstatMode(at: baseDir.path) == S_IFDIR else {
+                    throw PlatformError("Invalid clipboard directory.", status: 500)
+                }
+                Self.pruneOldClipboardFiles()
+            default:
+                baseDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            }
+        }
+
+        if destination == "clipboard" {
+            if let transferId, !transferId.isEmpty {
+                dirSegments.insert(transferId, at: 0)
+            }
+        } else if let transferId, !transferId.isEmpty, !dirSegments.isEmpty {
+            dirSegments[0] = try resolveOrReserveTopDir(
+                in: baseDir,
+                destination: destination,
+                transferId: transferId,
+                requestedTopDir: dirSegments[0]
+            )
+        }
+
+        let targetDir = try Self.ensureSafeSubdirectories(under: baseDir, segments: dirSegments)
+        if isDirectory {
+            return (targetDir, nil, dirSegments.joined(separator: "/"))
+        }
+        let (url, handle) = try Self.createExclusiveFile(in: targetDir, filename: leafName)
+        let storedPath = (dirSegments + [url.lastPathComponent]).joined(separator: "/")
+        return (url, handle, storedPath)
     }
 
     func download(for token: String) -> DownloadEntry? {
@@ -177,7 +394,7 @@ final class PlatformTransfer {
         onClipboardEvent?(json)
     }
 
-    private static func pruneOldClipboardFiles() {
+    private nonisolated static func pruneOldClipboardFiles() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
         guard let items = try? FileManager.default.contentsOfDirectory(
             at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles
@@ -191,7 +408,7 @@ final class PlatformTransfer {
         }
     }
 
-    private static func sanitizeFilename(_ raw: String) -> String {
+    private nonisolated static func sanitizeFilename(_ raw: String) -> String {
         let decoded = raw.removingPercentEncoding ?? raw
         let base = URL(fileURLWithPath: decoded).lastPathComponent
             .replacingOccurrences(of: "/", with: "_")
@@ -203,7 +420,7 @@ final class PlatformTransfer {
         return base
     }
 
-    private static func createExclusiveFile(in directory: URL, filename: String) throws -> (url: URL, handle: FileHandle) {
+    private nonisolated static func createExclusiveFile(in directory: URL, filename: String) throws -> (url: URL, handle: FileHandle) {
         func tryOpen(_ candidate: URL) throws -> FileHandle? {
             let fd = Darwin.open(candidate.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
             if fd >= 0 {
