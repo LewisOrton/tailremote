@@ -21,8 +21,9 @@ if [[ "$configuration" == "release" ]]; then
     export TAILRTC_DTLS_SERVER_ONLY=1
     build_flags+=(-Xswiftc -DTAILREMOTE_RELEASE_APP -Xswiftc -Osize -Xswiftc -whole-module-optimization -Xswiftc -Xfrontend -Xswiftc -enable-single-module-llvm-emission -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata -Xswiftc -Xfrontend -Xswiftc -disable-async-frame-push-pop-metadata -Xswiftc -enforce-exclusivity=unchecked -Xcc -Oz -Xcc -flto=thin -Xcc -ffunction-sections -Xcc -fdata-sections -Xcc -fno-asynchronous-unwind-tables -Xlinker -dead_strip -Xlinker -no_exported_symbols -Xlinker -no_function_starts)
 fi
-swift build -c "$configuration" --product TailRemote "${build_flags[@]}"
-products=$(swift build -c "$configuration" --show-bin-path)
+arch=${ARCH:-$(uname -m)}
+swift build -c "$configuration" --arch "$arch" --product TailRemote "${build_flags[@]}"
+products=$(swift build -c "$configuration" --arch "$arch" --show-bin-path)
 app="$PWD/.build/TailRemote.app"
 
 rm -rf "$app/Contents/Frameworks"

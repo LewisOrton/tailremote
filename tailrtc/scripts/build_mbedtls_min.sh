@@ -21,6 +21,7 @@ INSTALL_DIR="${TAILRTC_MBEDTLS_PREFIX:-$DEPS_DIR/mbedtls-min}"
 STAMP_FILE="$INSTALL_DIR/.tailrtc-mbedtls-stamp"
 
 OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+TARGET_ARCH="${ARCH:-$(uname -m)}"
 
 sha256_file() {
     if command -v shasum >/dev/null 2>&1; then
@@ -48,7 +49,7 @@ if [[ "$(uname -s)" == "Darwin" && -d "$APPLE_ALT_DIR" ]]; then
     done
 fi
 SCRIPT_HASH="$(sha256_file "$SCRIPT_DIR/build_mbedtls_min.sh")"
-ARCH_ID="$(uname -s)-$(uname -m)-macos${OSX_DEPLOYMENT_TARGET}"
+ARCH_ID="$(uname -s)-${TARGET_ARCH}-macos${OSX_DEPLOYMENT_TARGET}"
 EXPECTED_STAMP="${MBEDTLS_VERSION}:${MBEDTLS_SHA256}:${CONFIG_HASH}:${ALT_HASH}:${SCRIPT_HASH}:${ARCH_ID}"
 
 if [[ -f "$INSTALL_DIR/lib/libmbedtls.a" && \
@@ -120,7 +121,7 @@ CMAKE_ARGS=(
 )
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET")
+    CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH")
 fi
 
 echo "Configuring minimal Mbed TLS ${MBEDTLS_VERSION}..."
@@ -149,7 +150,7 @@ CMAKE_ARGS_SRV=(
     -DMBEDTLS_FATAL_WARNINGS=OFF
 )
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    CMAKE_ARGS_SRV+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET")
+    CMAKE_ARGS_SRV+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_ARCHITECTURES="$TARGET_ARCH")
 fi
 echo "Configuring DTLS-server-only Mbed TLS ${MBEDTLS_VERSION}..."
 cmake "${CMAKE_ARGS_SRV[@]}"

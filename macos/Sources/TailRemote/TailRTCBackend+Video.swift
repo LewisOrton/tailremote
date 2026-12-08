@@ -194,6 +194,22 @@ extension TailRTCSession {
                 compressionSessionOut: &newSession
             )
         }
+        if (status != noErr || newSession == nil),
+           ProcessInfo.processInfo.environment["TAILREMOTE_ALLOW_SW_ENCODER"] == "1" {
+            newSession = nil
+            status = VTCompressionSessionCreate(
+                allocator: nil,
+                width: width,
+                height: height,
+                codecType: codecType,
+                encoderSpecification: nil,
+                imageBufferAttributes: attrs as CFDictionary,
+                compressedDataAllocator: nil,
+                outputCallback: tailrtcVTOutputCallback,
+                refcon: refcon,
+                compressionSessionOut: &newSession
+            )
+        }
         guard status == noErr, let created = newSession else {
             encBox.detach()
             encBoxRef.release()
