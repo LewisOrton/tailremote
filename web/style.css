@@ -454,6 +454,25 @@ body.view-mode {
   padding: 6px 8px;
   position: relative;
 }
+#toolbar #updateButton {
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.2);
+  border: 1px solid rgba(74, 222, 128, 0.5);
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.22);
+}
+#toolbar #updateButton:hover {
+  color: #dcfce7;
+  background: rgba(34, 197, 94, 0.32);
+  border-color: rgba(134, 239, 172, 0.72);
+}
+#toolbar #updateButton[data-state='downloading'],
+#toolbar #updateButton[data-state='verifying'],
+#toolbar #updateButton[data-state='installing'] {
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.5);
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.22);
+}
 #toolbar #updateButton .update-progress {
   display: none;
   transform: rotate(-90deg);
@@ -478,7 +497,10 @@ body.view-mode {
   animation: spin 1s linear infinite;
 }
 #toolbar #updateButton[data-state='error'] {
-  color: #f87171;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.5);
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.2);
 }
 
 /* Host update popover */
