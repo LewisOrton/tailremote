@@ -105,40 +105,58 @@ $wrapperSource = @'
 
 #include "tail_opus_celt.h"
 #include "celt.h"
+#include "entdec.h"
+#include "opus_custom.h"
 #include "opus_defines.h"
 #include <stdlib.h>
 #include <string.h>
 
+/* Encoder-only build: celt/entdec.c is omitted. Shared encode/decode helpers in
+ * bands.c, rate.c, quant_bands.c, and laplace.c still reference these symbols
+ * in unreachable decode branches before LTCG dead-code elimination. */
+void ec_dec_init(ec_dec *_this, unsigned char *_buf, opus_uint32 _storage) { (void)_this; (void)_buf; (void)_storage; }
+unsigned ec_decode(ec_dec *_this, unsigned _ft) { (void)_this; (void)_ft; return 0; }
+unsigned ec_decode_bin(ec_dec *_this, unsigned _bits) { (void)_this; (void)_bits; return 0; }
+void ec_dec_update(ec_dec *_this, unsigned _fl, unsigned _fh, unsigned _ft) { (void)_this; (void)_fl; (void)_fh; (void)_ft; }
+int ec_dec_bit_logp(ec_dec *_this, unsigned _logp) { (void)_this; (void)_logp; return 0; }
+int ec_dec_icdf(ec_dec *_this, const unsigned char *_icdf, unsigned _ftb) { (void)_this; (void)_icdf; (void)_ftb; return 0; }
+int ec_dec_icdf16(ec_dec *_this, const opus_uint16 *_icdf, unsigned _ftb) { (void)_this; (void)_icdf; (void)_ftb; return 0; }
+opus_uint32 ec_dec_uint(ec_dec *_this, opus_uint32 _ft) { (void)_this; (void)_ft; return 0; }
+opus_uint32 ec_dec_bits(ec_dec *_this, unsigned _ftb) { (void)_this; (void)_ftb; return 0; }
+
 struct TailOpusEnc {
-    CELTEncoder *celt;
+    OpusCustomMode *mode;
+    OpusCustomEncoder *celt;
     int channels;
     float pcm_buf[960 * 2];
 };
 
 TailOpusEnc *tail_opus_enc_create(int sample_rate, int channels, int bitrate_bps) {
     if (sample_rate != 48000 || channels != 2) return NULL;
-    int sz = celt_encoder_get_size(channels);
-    if (sz <= 0) return NULL;
     TailOpusEnc *enc = (TailOpusEnc *)calloc(1, sizeof(TailOpusEnc));
     if (!enc) return NULL;
-    enc->celt = (CELTEncoder *)calloc(1, (size_t)sz);
-    if (!enc->celt) {
+    int err = OPUS_OK;
+    enc->mode = opus_custom_mode_create(sample_rate, 960, &err);
+    if (!enc->mode || err != OPUS_OK) {
+        if (enc->mode) opus_custom_mode_destroy(enc->mode);
+        free(enc);
+        return NULL;
+    }
+    enc->celt = opus_custom_encoder_create(enc->mode, channels, &err);
+    if (!enc->celt || err != OPUS_OK) {
+        if (enc->celt) opus_custom_encoder_destroy(enc->celt);
+        opus_custom_mode_destroy(enc->mode);
         free(enc);
         return NULL;
     }
     enc->channels = channels;
-    if (celt_encoder_init(enc->celt, sample_rate, channels, 0) != OPUS_OK) {
-        free(enc->celt);
-        free(enc);
-        return NULL;
-    }
-    celt_encoder_ctl(enc->celt, CELT_SET_SIGNALLING(0));
-    celt_encoder_ctl(enc->celt, CELT_SET_START_BAND(0));
-    celt_encoder_ctl(enc->celt, CELT_SET_END_BAND(21));
-    celt_encoder_ctl(enc->celt, OPUS_SET_VBR(1));
-    celt_encoder_ctl(enc->celt, OPUS_SET_VBR_CONSTRAINT(1));
-    celt_encoder_ctl(enc->celt, OPUS_SET_BITRATE(bitrate_bps > 0 ? bitrate_bps : 64000));
-    celt_encoder_ctl(enc->celt, OPUS_SET_COMPLEXITY(5));
+    opus_custom_encoder_ctl(enc->celt, CELT_SET_SIGNALLING(0));
+    opus_custom_encoder_ctl(enc->celt, CELT_SET_START_BAND(0));
+    opus_custom_encoder_ctl(enc->celt, CELT_SET_END_BAND(21));
+    opus_custom_encoder_ctl(enc->celt, OPUS_SET_VBR(1));
+    opus_custom_encoder_ctl(enc->celt, OPUS_SET_VBR_CONSTRAINT(1));
+    opus_custom_encoder_ctl(enc->celt, OPUS_SET_BITRATE(bitrate_bps > 0 ? bitrate_bps : 64000));
+    opus_custom_encoder_ctl(enc->celt, OPUS_SET_COMPLEXITY(5));
     return enc;
 }
 
@@ -149,7 +167,7 @@ int tail_opus_enc_encode_i16(TailOpusEnc *enc, const int16_t *pcm, int frame_siz
     for (int i = 0; i < n; ++i) {
         enc->pcm_buf[i] = (float)pcm[i] * (1.0f / 32768.0f);
     }
-    int ret = celt_encode_with_ec(enc->celt, enc->pcm_buf, frame_size, out + 1, max_bytes - 1, NULL);
+    int ret = opus_custom_encode_float(enc->celt, enc->pcm_buf, frame_size, out + 1, max_bytes - 1);
     if (ret < 0) return ret;
     /* RFC 6716 TOC: config 31 (CELT-only, FB 48 kHz, 20 ms), stereo=1, code=0 */
     out[0] = 0xFC;
@@ -158,7 +176,8 @@ int tail_opus_enc_encode_i16(TailOpusEnc *enc, const int16_t *pcm, int frame_siz
 
 void tail_opus_enc_destroy(TailOpusEnc *enc) {
     if (!enc) return;
-    free(enc->celt);
+    if (enc->celt) opus_custom_encoder_destroy(enc->celt);
+    if (enc->mode) opus_custom_mode_destroy(enc->mode);
     free(enc);
 }
 '@
@@ -177,7 +196,6 @@ add_library(opus STATIC
     "`${OPUS_SRC}/celt/celt_lpc.c"
     "`${OPUS_SRC}/celt/cwrs.c"
     "`${OPUS_SRC}/celt/entcode.c"
-    "`${OPUS_SRC}/celt/entdec.c"
     "`${OPUS_SRC}/celt/entenc.c"
     "`${OPUS_SRC}/celt/kiss_fft.c"
     "`${OPUS_SRC}/celt/laplace.c"
@@ -199,6 +217,9 @@ target_include_directories(opus PRIVATE
 
 target_compile_definitions(opus PRIVATE
     OPUS_BUILD=1
+    CUSTOM_MODES=1
+    CUSTOM_MODES_ONLY=1
+    SMALL_FOOTPRINT=1
     USE_ALLOCA=1
     HAVE_LRINT=1
     HAVE_LRINTF=1
@@ -207,7 +228,7 @@ target_compile_definitions(opus PRIVATE
 )
 
 if(MSVC)
-    target_compile_options(opus PRIVATE /O1 /Gy /Gw /GL /DNDEBUG /wd4244 /wd4305 /wd4018 /wd4267)
+    target_compile_options(opus PRIVATE /O1 /Ob1 /Gy /Gw /GL /DNDEBUG /wd4244 /wd4305 /wd4018 /wd4267)
     set_target_properties(opus PROPERTIES STATIC_LIBRARY_OPTIONS "/LTCG")
 endif()
 "@

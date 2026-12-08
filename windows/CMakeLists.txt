@@ -22,9 +22,14 @@ if(MSVC)
   foreach(_flag_var CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_DEBUG CMAKE_CXX_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_MINSIZEREL)
     string(REGEX REPLACE "(^| )[/-]EH[ascr-]+" "" ${_flag_var} "${${_flag_var}}")
   endforeach()
+  foreach(_flag_var CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE)
+    string(REGEX REPLACE "(^| )[/-]Ob[0-9]" "" ${_flag_var} "${${_flag_var}}")
+  endforeach()
+  set(_tv_is_cold_target "$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,host>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>")
   add_compile_options(
     $<$<CONFIG:Release>:/O1>
-    $<$<CONFIG:Release>:/Ob1>
+    $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_cold_target}>>:/Ob1>
+    $<$<AND:$<CONFIG:Release>,${_tv_is_cold_target}>:/Ob0>
     $<$<CONFIG:Release>:/Gy>
     $<$<CONFIG:Release>:/Gw>
     $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>>:/GL>
