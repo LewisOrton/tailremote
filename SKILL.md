@@ -5,7 +5,7 @@ description: Autonomously install, configure networking, start, inspect, and tro
 
 # TailRemote Agent Skill
 
-TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (~0.5 MB), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+) and Windows (x64, 10/11). Official releases are code-signed (Apple Developer ID / Windows Authenticode EV) and ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).
+TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`, `https://tailremote.com`), lightweight (~0.5 MB), zero-relay P2P remote desktop host for macOS (Apple Silicon, 13.0+) and Windows (x64, 10/11). Built by Lewis Orton (`https://lewiso.com/about`); official releases are code-signed by Red Dawn Digital LLC (Apple Developer ID / Windows Authenticode EV) and ship with `.sha256` / `SHA256SUMS.txt` checksums. Only controlled machines install it; viewers (phones, tablets, computers) open the URL or QR code in a browser on the same network (optional desktop install adds Tailnet peer discovery and frameless windows).
 
 ## Principles
 - **Reply in the user's language.** Fail fast on unsupported OS/arch (Linux in development: `https://github.com/LewisOrton/tailremote`).
