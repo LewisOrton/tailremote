@@ -396,38 +396,38 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     clearTimeout(pinchTimer);
   }
 
-  if (!touchViewer) {
-    // Safari reports the scale since the start; macOS expects each step.
-    let scale = 1;
-    stage.addEventListener('gesturestart', (event) => {
-      const point = pointAt(event.clientX, event.clientY);
-      if (!point) return;
-      event.preventDefault();
-      scale = 1;
-      changePinch(point, 0);
-    });
-    stage.addEventListener('gesturechange', (event) => {
-      if (!pinch) return;
-      event.preventDefault();
-      changePinch(pointAt(event.clientX, event.clientY, true) || pinch, event.scale / scale - 1);
-      scale = event.scale;
-    });
-    stage.addEventListener('gestureend', (event) => {
-      if (!pinch) return;
-      event.preventDefault();
-      endPinch();
-    });
-  }
+  // Safari reports the scale since the start; macOS expects each step.
+  let scale = 1;
+  stage.addEventListener('gesturestart', (event) => {
+    event.preventDefault();
+    if (isTouchGestureActive()) return;
+    const point = pointAt(event.clientX, event.clientY);
+    if (!point) return;
+    scale = 1;
+    changePinch(point, 0);
+  });
+  stage.addEventListener('gesturechange', (event) => {
+    event.preventDefault();
+    if (isTouchGestureActive() || !pinch) return;
+    changePinch(pointAt(event.clientX, event.clientY, true) || pinch, event.scale / scale - 1);
+    scale = event.scale;
+  });
+  stage.addEventListener('gestureend', (event) => {
+    event.preventDefault();
+    if (!pinch) return;
+    endPinch();
+  });
 
   stage.addEventListener(
     'wheel',
     (event) => {
       if (event.defaultPrevented) return;
+      if (event.ctrlKey) event.preventDefault();
       const p = pointAt(event.clientX, event.clientY);
       if (!p) return;
       event.preventDefault();
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
-      if (!touchViewer && event.ctrlKey) {
+      if (event.ctrlKey) {
         changePinch(p, Math.expm1((-event.deltaY * unit) / 100));
         clearTimeout(pinchTimer);
         pinchTimer = setTimeout(endPinch, 120);
@@ -495,6 +495,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     clearHudAvoidance,
     moveTrackpad,
     cancelGesture,
+    isTouchGestureActive,
     openSoftKeyboard,
     closeSoftKeyboard,
     isSoftKeyboardOpen,

@@ -56,10 +56,21 @@ export function installTouchInput({
   }
 
   let clickPulseTimer = null;
+  let hardwarePointer = false;
+  function onHardwarePointer(event) {
+    if (event.pointerType === 'mouse' && !hardwarePointer) {
+      hardwarePointer = true;
+      renderCursor();
+    }
+  }
+  if (touchViewer) {
+    window.addEventListener('pointermove', onHardwarePointer, { passive: true });
+    window.addEventListener('pointerdown', onHardwarePointer, { passive: true });
+  }
   function renderCursor() {
     if (!touchCursor) return;
     const { frame, viewport } = zoom;
-    const visible = Boolean(touchViewer && mode() !== 'direct' && frame && viewport);
+    const visible = Boolean(touchViewer && !hardwarePointer && mode() !== 'direct' && frame && viewport);
     touchCursor.hidden = !visible;
     if (!visible) {
       mouseDock?.classList.remove('cursor-under');
@@ -183,6 +194,10 @@ export function installTouchInput({
     'touchstart',
     (event) => {
       if (!touchViewer || !zoom.frame) return;
+      if (hardwarePointer) {
+        hardwarePointer = false;
+        renderCursor();
+      }
       event.preventDefault();
       endDrag();
       const touches = event.targetTouches;
@@ -366,6 +381,7 @@ export function installTouchInput({
       clearTimeout(holdTimer);
       gesture = null;
     },
+    isTouchGestureActive: () => Boolean(gesture),
     openSoftKeyboard() {
       resetField();
       softKeyboard.focus({ preventScroll: true });
