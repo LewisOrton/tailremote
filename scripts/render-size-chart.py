@@ -33,7 +33,7 @@ RELEASES: list[ReleasePoint] = [
     ReleasePoint("v1.0.0", "TailRTC", 485_081, 606_176),
     ReleasePoint("v1.0.1", "Binary input", 489_010, 610_792),
     ReleasePoint("v1.0.2", "AI troubleshoot", 502_869, 620_008),
-    ReleasePoint("v1.1.0", "OS crypto · <500 KB", 460_808, 496_640),
+    ReleasePoint("v1.1.0", "OS crypto · <500 KB", 462_691, 496_096),
 ]
 
 WIDTH = 900
