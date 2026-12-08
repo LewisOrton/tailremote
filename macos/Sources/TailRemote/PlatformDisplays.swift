@@ -126,11 +126,27 @@ final class PlatformDisplays {
         }
         // The layout transaction lets WindowServer publish the new display modes.
         try extend()
-        let mode = try await publishedMode(for: spec, on: id)
+        var mode = try await publishedMode(for: spec, on: id)
+        // WindowServer can restore a saved mirror relationship when the mode appears,
+        // which causes CGDisplaySetDisplayMode to fail until un-mirrored.
+        if CGDisplayIsInMirrorSet(id) != 0 { try extend() }
         if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != mode.ioDisplayModeID {
-            let result = CGDisplaySetDisplayMode(id, mode, nil)
-            guard result == .success else {
-                throw PlatformError("macOS could not activate virtual display mode \(mode.ioDisplayModeID) (\(result.rawValue)).")
+            var lastResult: CGError = .success
+            for attempt in 0..<5 {
+                if attempt > 0 {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    if CGDisplayIsInMirrorSet(id) != 0 { try extend() }
+                    mode = try await publishedMode(for: spec, on: id)
+                    if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID == mode.ioDisplayModeID {
+                        lastResult = .success
+                        break
+                    }
+                }
+                lastResult = CGDisplaySetDisplayMode(id, mode, nil)
+                if lastResult == .success { break }
+            }
+            guard lastResult == .success else {
+                throw PlatformError("macOS could not activate virtual display mode \(mode.ioDisplayModeID) (\(lastResult.rawValue)).")
             }
         }
         // WindowServer can restore a saved mirror relationship when the mode appears.
