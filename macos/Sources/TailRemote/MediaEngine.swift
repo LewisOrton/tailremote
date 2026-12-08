@@ -93,7 +93,7 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -140,6 +140,7 @@ final class MediaEngine {
                 maxBitrateMbps: maxBitrateMbps,
                 codec: codec,
                 preferredCodec: preferredCodec,
+                hevcLevel: hevcLevel,
                 audio: audio,
                 hostIPs: hostIPs,
                 direct: direct,

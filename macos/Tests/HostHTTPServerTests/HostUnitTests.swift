@@ -761,3 +761,35 @@ final class TSAccessTests: XCTestCase {
         XCTAssertEqual(model.discoveryError, "Connect Tailscale to continue.")
     }
 }
+
+// MARK: - HEVCLimitsTests
+
+final class HEVCLimitsTests: XCTestCase {
+    func testVerifiedClientLevelOverridesConservativeSDPLevel93() {
+        let fmtp = "level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST"
+        let clamped = TailRTCSession.resolveHEVCLimits(fmtp: fmtp)
+        XCTAssertEqual(clamped.maxBlocksPerFrame, CaptureLimits.hevcLevels[93]!.maxBlocksPerFrame)
+        let clampedSize = MediaCapture.fittedPixelSize(width: 2940, height: 1912, fps: 60, limits: clamped)
+        XCTAssertEqual(clampedSize.0, 922)
+        XCTAssertEqual(clampedSize.1, 598)
+
+        let upgraded = TailRTCSession.resolveHEVCLimits(fmtp: fmtp, verifiedClientLevel: 153)
+        XCTAssertEqual(upgraded.maxBlocksPerFrame, CaptureLimits.hevcLevels[153]!.maxBlocksPerFrame)
+        XCTAssertEqual(upgraded.maxBlocksPerSecond, CaptureLimits.hevcLevels[153]!.maxBlocksPerSecond)
+        let fullSize = MediaCapture.fittedPixelSize(width: 2940, height: 1912, fps: 60, limits: upgraded)
+        XCTAssertEqual(fullSize.0, 2940)
+        XCTAssertEqual(fullSize.1, 1912)
+    }
+
+    func testResolveHEVCLimitsPrefersHigherOfSDPAndClientLevelAndIgnoresInvalid() {
+        let higherSDP = TailRTCSession.resolveHEVCLimits(fmtp: "level-id=180;profile-id=1", verifiedClientLevel: 153)
+        XCTAssertEqual(higherSDP.maxBlocksPerFrame, CaptureLimits.hevcLevels[180]!.maxBlocksPerFrame)
+
+        let invalidClient = TailRTCSession.resolveHEVCLimits(fmtp: "level-id=93;profile-id=1", verifiedClientLevel: 999)
+        XCTAssertEqual(invalidClient.maxBlocksPerFrame, CaptureLimits.hevcLevels[93]!.maxBlocksPerFrame)
+
+        let missingSDP = TailRTCSession.resolveHEVCLimits(fmtp: "", verifiedClientLevel: 123)
+        XCTAssertEqual(missingSDP.maxBlocksPerFrame, CaptureLimits.hevcLevels[123]!.maxBlocksPerFrame)
+        XCTAssertEqual(missingSDP.maxBlocksPerSecond, CaptureLimits.hevcLevels[123]!.maxBlocksPerSecond)
+    }
+}

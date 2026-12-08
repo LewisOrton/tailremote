@@ -12,6 +12,7 @@ struct MediaTransportOfferOptions {
     let maxBitrateMbps: Int?
     let codec: String?
     let preferredCodec: String?
+    let hevcLevel: Int?
     let audio: Bool
     let hostIPs: [String]
     let direct: Bool
@@ -24,6 +25,7 @@ struct MediaTransportOfferOptions {
         maxBitrateMbps: Int? = nil,
         codec: String? = nil,
         preferredCodec: String? = nil,
+        hevcLevel: Int? = nil,
         audio: Bool = false,
         hostIPs: [String],
         direct: Bool = false,
@@ -35,6 +37,7 @@ struct MediaTransportOfferOptions {
         self.maxBitrateMbps = maxBitrateMbps
         self.codec = codec
         self.preferredCodec = preferredCodec
+        self.hevcLevel = hevcLevel
         self.audio = audio
         self.hostIPs = hostIPs
         self.direct = direct

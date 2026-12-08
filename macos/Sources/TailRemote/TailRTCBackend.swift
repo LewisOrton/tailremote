@@ -366,7 +366,7 @@ final class TailRTCSession: MediaTransportSession {
                     String(cString: cstr)
                 }
             }
-            limits = Self.resolveHEVCLimits(fmtp: fmtpStr)
+            limits = Self.resolveHEVCLimits(fmtp: fmtpStr, verifiedClientLevel: options.hevcLevel)
         } else {
             let profileID = withUnsafePointer(to: &stats.negotiated_profile_level_id) { ptr -> String in
                 ptr.withMemoryRebound(to: CChar.self, capacity: 16) { cstr in

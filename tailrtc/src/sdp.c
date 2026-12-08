@@ -40,6 +40,8 @@ typedef struct sdp_pt_entry_s {
     int rtx_apt; /* -1 if unset */
     int packetization_mode;
     int h265_profile_id;
+    int h265_level_id;
+    int h265_max_recv_level_id;
     char profile_level_id[16];
     char raw_fmtp[128];
     int fb_nack;
@@ -83,7 +85,33 @@ static int score_h265_entry(const sdp_pt_entry_t *e)
     } else if (e->h265_profile_id == 0) {
         score += 200;
     }
+    /* Prefer higher HEVC level (max-recv-level-id overrides level-id per RFC 7798 §7.2.2) */
+    int level = e->h265_max_recv_level_id > 0 ? e->h265_max_recv_level_id : e->h265_level_id;
+    if (level > 0) {
+        score += level;
+    }
     return score;
+}
+
+static int parse_positive_u8(const char *s, size_t len)
+{
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        len--;
+    }
+    if (len == 0) {
+        return 0;
+    }
+    unsigned int val = 0;
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return 0;
+        }
+        val = val * 10u + (unsigned int)(s[i] - '0');
+        if (val > 255u) {
+            return 0;
+        }
+    }
+    return (int)val;
 }
 
 static void parse_fmtp_params(const char *params, sdp_pt_entry_t *entry)
@@ -118,6 +146,16 @@ static void parse_fmtp_params(const char *params, sdp_pt_entry_t *entry)
             }
         } else if (tok_len > 11 && strncasecmp(p, "profile-id=", 11) == 0) {
             entry->h265_profile_id = atoi(p + 11);
+        } else if (tok_len > 9 && strncasecmp(p, "level-id=", 9) == 0) {
+            int lvl = parse_positive_u8(p + 9, tok_len - 9);
+            if (lvl > 0) {
+                entry->h265_level_id = lvl;
+            }
+        } else if (tok_len > 18 && strncasecmp(p, "max-recv-level-id=", 18) == 0) {
+            int lvl = parse_positive_u8(p + 18, tok_len - 18);
+            if (lvl > 0) {
+                entry->h265_max_recv_level_id = lvl;
+            }
         }
         if (!semi) {
             break;

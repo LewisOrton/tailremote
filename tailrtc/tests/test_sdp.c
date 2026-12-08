@@ -277,6 +277,35 @@ int main(void)
     CHECK(offer.video_codec == TAILRTC_CODEC_H264);
     CHECK(offer.video_pt == 104);
 
+    /* Multiple H.265 payload types: prefer highest HEVC level (level-id / max-recv-level-id) */
+    const char *multi_hevc_offer =
+        "v=0\r\n"
+        "o=- 4 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "a=group:BUNDLE 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 108 110 111 112\r\n"
+        "c=IN IP4 0.0.0.0\r\n"
+        "a=mid:0\r\n"
+        "a=ice-ufrag:hevcuf2\r\n"
+        "a=ice-pwd:hevcpassword123456789012\r\n"
+        "a=fingerprint:sha-256 01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF\r\n"
+        "a=setup:actpass\r\n"
+        "a=recvonly\r\n"
+        "a=rtcp-mux\r\n"
+        "a=rtpmap:108 H265/90000\r\n"
+        "a=fmtp:108 level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST\r\n"
+        "a=rtpmap:110 H265/90000\r\n"
+        "a=fmtp:110 level-id=153;profile-id=1;tier-flag=0;tx-mode=SRST\r\n"
+        "a=rtpmap:111 H265/90000\r\n"
+        "a=fmtp:111 level-id=99999999999999999999;max-recv-level-id=186abc;profile-id=1;tier-flag=0;tx-mode=SRST\r\n"
+        "a=rtpmap:112 H265/90000\r\n"
+        "a=fmtp:112 level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST\r\n";
+
+    CHECK(tailrtc_sdp_parse_offer_ex(multi_hevc_offer, "H265", &offer) == 0);
+    CHECK(offer.video_codec == TAILRTC_CODEC_H265);
+    CHECK(offer.video_pt == 110);
+
     /* Wildcard a=rtcp-fb:* (RFC 4585 §4.2) + HEVC sprop-max-don-diff sanitization (RFC 7798 §4.4) */
     const char *wildcard_donl_offer =
         "v=0\r\n"

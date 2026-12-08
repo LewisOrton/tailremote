@@ -215,6 +215,8 @@ final class HostController {
                     let showCursor = try JSONObject.optBool(o, "showCursor") == true
                     let codec = try JSONObject.optString(o, "codec")
                     let preferredCodec = try JSONObject.optString(o, "preferredCodec")
+                    let hevcLevel = try JSONObject.optInt(o, "hevcLevel")
+                        .flatMap { CaptureLimits.hevcLevels.keys.contains($0) ? $0 : nil }
                     let trace = try JSONObject.optBool(o, "trace") == true
                     let switchDirection = try JSONObject.optBool(o, "switchDirection") == true
                     let result: (sessionID: String, sdp: String)
@@ -227,7 +229,7 @@ final class HostController {
                         }
                         result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
                             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, audio: audio,
+                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel, audio: audio,
                             hostIPs: [hostIP], viewer: nil, direct: true,
                             switchDirection: false, trace: trace)
                     } else {
@@ -239,7 +241,7 @@ final class HostController {
                         }
                         result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
                             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, audio: audio,
+                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel, audio: audio,
                             hostIPs: link.hostIPs, viewer: link.viewer, direct: false,
                             switchDirection: switchDirection, trace: trace)
                     }

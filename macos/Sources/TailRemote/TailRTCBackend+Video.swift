@@ -36,7 +36,7 @@ private func tailrtcVTOutputCallback(
 }
 
 extension TailRTCSession {
-    static func resolveHEVCLimits(fmtp: String) -> CaptureLimits {
+    static func resolveHEVCLimits(fmtp: String, verifiedClientLevel: Int? = nil) -> CaptureLimits {
         var levelId: Int?
         var maxRecvLevelId: Int?
         for part in fmtp.split(separator: ";") {
@@ -49,8 +49,10 @@ extension TailRTCSession {
             default: break
             }
         }
-        if let level = maxRecvLevelId ?? levelId {
-            let key = CaptureLimits.hevcLevels.keys.filter { $0 <= level }.max() ?? CaptureLimits.hevcLevels.keys.min()!
+        let sdpLevel = maxRecvLevelId ?? levelId
+        let verified = verifiedClientLevel.flatMap { CaptureLimits.hevcLevels.keys.contains($0) ? $0 : nil }
+        if let effectiveLevel = [sdpLevel, verified].compactMap({ $0 }).max() {
+            let key = CaptureLimits.hevcLevels.keys.filter { $0 <= effectiveLevel }.max() ?? CaptureLimits.hevcLevels.keys.min()!
             return CaptureLimits.hevcLevels[key]!
         }
         return CaptureLimits.hevcLevels[153]!

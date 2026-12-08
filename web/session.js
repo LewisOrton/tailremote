@@ -433,7 +433,7 @@ export function initSession({
         transceiver.setCodecPreferences([...localCodecs].sort((a, b) => priority(a) - priority(b)));
       }
       if (prefs.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
-      await setViewerOffer(pc, streamGeometry, prefs.fps, prefs.codec);
+      const offerMeta = await setViewerOffer(pc, streamGeometry, prefs.fps, prefs.codec);
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
       const request = {
@@ -446,6 +446,7 @@ export function initSession({
       if (prefs.maxBitrate !== 'auto') request.maxBitrateMbps = Number(prefs.maxBitrate);
       if (prefs.codec !== 'auto') request.codec = prefs.codec;
       if (autoHEVC) request.preferredCodec = 'H265';
+      if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
       const answer = await api('/api/offer', 'POST', request);
       session.id = answer.sessionID;
