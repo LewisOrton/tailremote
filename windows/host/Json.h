@@ -97,28 +97,6 @@ struct JsonNode {
         n->kind = JsonKind::Object;
         return n;
     }
-
-    std::unique_ptr<JsonNode> clone() const {
-        auto n = std::make_unique<JsonNode>();
-        n->kind = kind;
-        switch (kind) {
-            case JsonKind::Null: break;
-            case JsonKind::Bool: n->b = b; break;
-            case JsonKind::Int: n->i = i; break;
-            case JsonKind::Uint: n->u = u; break;
-            case JsonKind::Double: n->d = d; break;
-            case JsonKind::String: n->s = s; break;
-            case JsonKind::Array:
-                n->arr.reserve(arr.size());
-                for (const auto& item : arr) n->arr.push_back(item ? item->clone() : makeNull());
-                break;
-            case JsonKind::Object:
-                n->obj.reserve(obj.size());
-                for (const auto& kv : obj) n->obj.emplace_back(kv.first, kv.second ? kv.second->clone() : makeNull());
-                break;
-        }
-        return n;
-    }
 };
 
 class JsonParser {
@@ -439,58 +417,23 @@ inline void appendHex4(std::string& out, uint32_t v) {
     out.append(buf, 6);
 }
 
-inline void writeString(std::string_view s, std::string& out, bool escapeUnicode) {
+inline void writeString(std::string_view s, std::string& out) {
     out.push_back('"');
-    for (size_t i = 0; i < s.size();) {
+    for (size_t i = 0; i < s.size(); ++i) {
         unsigned char c = static_cast<unsigned char>(s[i]);
         switch (c) {
-            case '"': out.append("\\\""); ++i; break;
-            case '\\': out.append("\\\\"); ++i; break;
-            case '\b': out.append("\\b"); ++i; break;
-            case '\f': out.append("\\f"); ++i; break;
-            case '\n': out.append("\\n"); ++i; break;
-            case '\r': out.append("\\r"); ++i; break;
-            case '\t': out.append("\\t"); ++i; break;
+            case '"': out.append("\\\""); break;
+            case '\\': out.append("\\\\"); break;
+            case '\b': out.append("\\b"); break;
+            case '\f': out.append("\\f"); break;
+            case '\n': out.append("\\n"); break;
+            case '\r': out.append("\\r"); break;
+            case '\t': out.append("\\t"); break;
             default:
                 if (c < 0x20u) {
                     appendHex4(out, c);
-                    ++i;
-                } else if (c < 0x80u || !escapeUnicode) {
-                    out.push_back(static_cast<char>(c));
-                    ++i;
                 } else {
-                    uint32_t cp = 0xFFFDu;
-                    size_t len = 1;
-                    if ((c & 0xE0u) == 0xC0u && i + 1 < s.size()) {
-                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
-                        if ((b1 & 0xC0u) == 0x80u) {
-                            uint32_t v = ((c & 0x1Fu) << 6) | (b1 & 0x3Fu);
-                            if (v >= 0x80u) { cp = v; len = 2; }
-                        }
-                    } else if ((c & 0xF0u) == 0xE0u && i + 2 < s.size()) {
-                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
-                        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
-                        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
-                            uint32_t v = ((c & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
-                            if (v >= 0x800u && !(v >= 0xD800u && v <= 0xDFFFu)) { cp = v; len = 3; }
-                        }
-                    } else if ((c & 0xF8u) == 0xF0u && i + 3 < s.size()) {
-                        unsigned char b1 = static_cast<unsigned char>(s[i + 1]);
-                        unsigned char b2 = static_cast<unsigned char>(s[i + 2]);
-                        unsigned char b3 = static_cast<unsigned char>(s[i + 3]);
-                        if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
-                            uint32_t v = ((c & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
-                            if (v >= 0x10000u && v <= 0x10FFFFu) { cp = v; len = 4; }
-                        }
-                    }
-                    if (cp <= 0xFFFFu) {
-                        appendHex4(out, cp);
-                    } else {
-                        cp -= 0x10000u;
-                        appendHex4(out, 0xD800u + (cp >> 10));
-                        appendHex4(out, 0xDC00u + (cp & 0x3FFu));
-                    }
-                    i += len;
+                    out.push_back(static_cast<char>(c));
                 }
                 break;
         }
@@ -498,7 +441,7 @@ inline void writeString(std::string_view s, std::string& out, bool escapeUnicode
     out.push_back('"');
 }
 
-inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool escapeUnicode, int indent) {
+inline void writeValue(const JsonNode& n, std::string& out, bool pretty, int indent) {
     char buf[64];
     switch (n.kind) {
         case JsonKind::Null:
@@ -529,7 +472,7 @@ inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool es
             }
             break;
         case JsonKind::String:
-            writeString(n.s, out, escapeUnicode);
+            writeString(n.s, out);
             break;
         case JsonKind::Array:
             if (n.arr.empty()) {
@@ -543,7 +486,7 @@ inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool es
                     out.push_back('\n');
                     out.append(static_cast<size_t>(indent + 2), ' ');
                 }
-                if (n.arr[i]) writeValue(*n.arr[i], out, pretty, escapeUnicode, indent + 2);
+                if (n.arr[i]) writeValue(*n.arr[i], out, pretty, indent + 2);
                 else out.append("null");
             }
             if (pretty) {
@@ -564,9 +507,9 @@ inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool es
                     out.push_back('\n');
                     out.append(static_cast<size_t>(indent + 2), ' ');
                 }
-                writeString(n.obj[i].first, out, escapeUnicode);
+                writeString(n.obj[i].first, out);
                 out.append(pretty ? ": " : ":");
-                if (n.obj[i].second) writeValue(*n.obj[i].second, out, pretty, escapeUnicode, indent + 2);
+                if (n.obj[i].second) writeValue(*n.obj[i].second, out, pretty, indent + 2);
                 else out.append("null");
             }
             if (pretty) {
@@ -578,10 +521,10 @@ inline void writeValue(const JsonNode& n, std::string& out, bool pretty, bool es
     }
 }
 
-inline std::string dumpJson(const JsonNode& n, bool pretty, bool escapeUnicode) {
+inline std::string dumpJson(const JsonNode& n, bool pretty) {
     std::string out;
     out.reserve(128);
-    writeValue(n, out, pretty, escapeUnicode, 0);
+    writeValue(n, out, pretty, 0);
     return out;
 }
 
@@ -712,13 +655,9 @@ public:
     JsonVal operator[](const char* key) const { return root().get(key); }
     JsonVal operator[](std::string_view key) const { return root().get(key); }
 
-    std::string dump(bool pretty = false, bool escapeUnicode = false) const {
+    std::string dump(bool pretty = false) const {
         if (!doc_) return "{}";
-        return detail::dumpJson(*doc_, pretty, escapeUnicode);
-    }
-
-    std::unique_ptr<detail::JsonNode> mutCopyRaw() const {
-        return doc_ ? doc_->clone() : nullptr;
+        return detail::dumpJson(*doc_, pretty);
     }
 
 private:
@@ -835,9 +774,9 @@ public:
 
     MutJsonVal root() const { return MutJsonVal(doc_.get()); }
 
-    std::string dump(bool pretty = false, bool escapeUnicode = false) const {
+    std::string dump(bool pretty = false) const {
         if (!doc_) return "{}";
-        return detail::dumpJson(*doc_, pretty, escapeUnicode);
+        return detail::dumpJson(*doc_, pretty);
     }
 
 private:

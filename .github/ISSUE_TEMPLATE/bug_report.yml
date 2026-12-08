@@ -39,5 +39,5 @@ body:
     id: status
     attributes:
       label: "Diagnostic output (optional)"
-      description: "Paste the output of `tailremote status --json` (redact your hostname or IP if needed)."
-      render: json
+      description: "Paste the output of `tailremote status` (redact your hostname or IP if needed)."
+      render: text

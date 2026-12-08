@@ -71,7 +71,7 @@ Oder auf dem traditionellen Weg:
 | **Hardware-HEVC bis 120fps** | **Ja** | Nein (Office-FPS) | Teilweise | **Ja** | **Ja** |
 | **Virtuelles Display + Match Screen** | **Ja** (nativ / 1-Klick-VDD) | Begrenzt / bezahlt | Manuell | Bezahlt (Warp) | Manuell |
 | **Remote-Entsperrung (Sperrbildschirm / UAC)** | **Ja** (nativer Dienst) | **Ja** | **Ja** | Eingeschränkt | **Ja** |
-| **Skriptbare `--json` CLI + `SKILL.md`** | **Ja** | Nein | Nein | Nein | Nein |
+| **Agent-taugliche CLI + `SKILL.md`** | **Ja** | Nein | Nein | Nein | Nein |
 | **Ad-hoc-Support für Laien** | Nein (Tailscale oder LAN/VPN nötig) | **Ja** | **Ja** | Konto nötig | Nein (LAN / VPN) |
 | **Linux-Host** | Geplant | **Ja** | **Ja** | Nur Client | **Ja** |
 | **HDR / 4:4:4 / Gamepad-Streaming** | Nein (4:2:0-SDR-Desktop-Fokus) | Nein | Nein | **Ja** (4:4:4 bezahlt) | **Ja** |
@@ -105,12 +105,11 @@ Oder auf dem traditionellen Weg:
 
 ## CLI & AI-Agents
 
-macOS und Windows liefern eine `tailremote`-CLI mit strukturierter `--json`-Ausgabe mit (Details in [SKILL.md](../../SKILL.md)):
+macOS und Windows liefern eine `tailremote`-CLI mit klarer Klartext-Ausgabe für Menschen und KI-Agenten mit (Details in [SKILL.md](../../SKILL.md)):
 
 ```sh
-tailremote start --json                                    # Host lautlos starten & URL ausgeben
-tailremote status --json                                   # Displays, Berechtigungen & aktive Sitzungen
-tailremote devices --json                                  # Online-TailRemote-Peers im Tailnet auflisten
+tailremote start                                           # Host lautlos starten & URL ausgeben
+tailremote status                                          # URL, Displays, Berechtigungen, Sitzungen & Peers
 tailremote display add --width 1920 --height 1080 --hidpi  # 2x HiDPI virtuelles Display anlegen (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Anleitungen für Apple-Notarisierung (`macos/release.sh`), Benchmarks und E2E-Te
 
 Als Nächstes kommt der **Linux-Host** (Wayland PipeWire + X11, Headless-Virtual-Display, `uinput`).
 
-TailRemote ist ein **opinionated Open-Source-Projekt** (kein Open-Contribution-Projekt). Um die nativen Hosts minimal und die Architektur plattformübergreifend strikt konsistent zu halten, werden externe Pull Requests automatisch geschlossen. Am besten hilfst du mit einem [Issue](https://github.com/LewisOrton/tailremote/issues) für Fehlerberichte (gern mit `tailremote status --json`), Randfälle oder Workflow-Ideen.
+TailRemote ist ein **opinionated Open-Source-Projekt** (kein Open-Contribution-Projekt). Um die nativen Hosts minimal und die Architektur plattformübergreifend strikt konsistent zu halten, werden externe Pull Requests automatisch geschlossen. Am besten hilfst du mit einem [Issue](https://github.com/LewisOrton/tailremote/issues) für Fehlerberichte (gern mit `tailremote status`), Randfälle oder Workflow-Ideen.
 
 <br />
 

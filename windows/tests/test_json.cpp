@@ -103,14 +103,14 @@ static void testTailscaleStatusRoundTrip() {
     CHECK(peerCount == 2);
 
     // Round-trip compact and pretty
-    auto compact = doc.dump(false, false);
-    auto pretty = doc.dump(true, false);
+    auto compact = doc.dump(false);
+    auto pretty = doc.dump(true);
     auto reparsed1 = JsonDoc::parse(compact);
     auto reparsed2 = JsonDoc::parse(pretty);
     CHECK(static_cast<bool>(reparsed1));
     CHECK(static_cast<bool>(reparsed2));
-    CHECK(reparsed1.dump(false, false) == compact);
-    CHECK(reparsed2.dump(true, false) == pretty);
+    CHECK(reparsed1.dump(false) == compact);
+    CHECK(reparsed2.dump(true) == pretty);
 }
 
 static void testLatestJsonUnicodeAndEscapes() {
@@ -129,15 +129,8 @@ static void testLatestJsonUnicodeAndEscapes() {
     CHECK(doc["notes"].str().find("\"quoted\"") != std::string::npos);
     CHECK(doc["notes"].str().find("C:\\Program Files\\TailRemote/bin\t\b\f\r") != std::string::npos);
 
-    // ASCII-only escapeUnicode=true parity (for Chinese Windows GBK consoles)
-    std::string ascii = doc.dump(false, true);
-    for (unsigned char c : ascii) {
-        CHECK(c < 0x80u);
-    }
-    CHECK(ascii.find("\\ud83d\\ude80\\u4e2d\\u6587") != std::string::npos);
-
-    // Re-parse ASCII-escaped JSON and verify exact UTF-8 equality
-    auto reparsed = JsonDoc::parse(ascii);
+    // Re-parse dumped UTF-8 JSON and verify exact UTF-8 equality
+    auto reparsed = JsonDoc::parse(doc.dump(false));
     CHECK(static_cast<bool>(reparsed));
     CHECK(reparsed["notes"].str() == doc["notes"].str());
     CHECK(reparsed["surrogate"].str() == doc["surrogate"].str());
@@ -147,20 +140,11 @@ static void testLatestJsonUnicodeAndEscapes() {
     CHECK(static_cast<bool>(nulDoc));
     std::string expected = std::string("a", 1) + std::string("\0", 1) + "b\x01" + "c\x1f" + "d";
     CHECK(nulDoc["s"].str() == expected);
-    auto nulDumped = nulDoc.dump(false, false);
+    auto nulDumped = nulDoc.dump(false);
     CHECK(nulDumped == R"({"s":"a\u0000b\u0001c\u001fd"})");
     auto nulReparsed = JsonDoc::parse(nulDumped);
     CHECK(static_cast<bool>(nulReparsed));
     CHECK(nulReparsed["s"].str() == expected);
-
-    // Invalid UTF-8 bytes in MutJsonDoc with escapeUnicode=true should still produce valid ASCII JSON
-    auto badUtf8 = MutJsonDoc::object();
-    badUtf8.root().set("bad", std::string("\xFF\xFE\xC0\xAF", 4));
-    std::string badOut = badUtf8.dump(false, true);
-    for (unsigned char c : badOut) {
-        CHECK(c < 0x80u);
-    }
-    CHECK(static_cast<bool>(JsonDoc::parse(badOut)));
 }
 
 static void testPrettyPrinting() {
@@ -187,11 +171,11 @@ static void testPrettyPrinting() {
         "    }\n"
         "  ]\n"
         "}";
-    CHECK(doc.dump(true, false) == expectedPretty);
+    CHECK(doc.dump(true) == expectedPretty);
 
     const std::string expectedCompact =
         R"({"a":1,"emptyObj":{},"emptyArr":[],"items":["x",true,{"k":"v"}]})";
-    CHECK(doc.dump(false, false) == expectedCompact);
+    CHECK(doc.dump(false) == expectedCompact);
 }
 
 static void testNumbers() {
@@ -230,7 +214,7 @@ static void testNumbers() {
     CHECK(doc["underflow"].num() == 0.0);
 
     // Check uint64_t exact round-trip in dump
-    auto dumped = doc.dump(false, false);
+    auto dumped = doc.dump(false);
     CHECK(dumped.find("18446744073709551615") != std::string::npos);
     CHECK(dumped.find("-9223372036854775808") != std::string::npos);
 
@@ -249,7 +233,7 @@ static void testNumbers() {
         .set("ninf", -std::numeric_limits<double>::infinity())
         .set("u16", static_cast<uint16_t>(65535))
         .set("u64", std::numeric_limits<uint64_t>::max());
-    CHECK(m.dump(false, false) ==
+    CHECK(m.dump(false) ==
           R"({"nan":null,"inf":null,"ninf":null,"u16":65535,"u64":18446744073709551615})");
 }
 
@@ -346,15 +330,14 @@ static void testDuplicateKeys() {
     CHECK(doc["a"].i32() == 3);
     CHECK(doc["b"].i32() == 5);
     CHECK(doc["c"].i32() == 4);
-    CHECK(doc.dump(false, false) == R"({"a":3,"b":5,"c":4})");
+    CHECK(doc.dump(false) == R"({"a":3,"b":5,"c":4})");
 }
 
 static void testMutCopyRawAndMutations() {
     auto statusDoc = JsonDoc::parse(R"({"name":"PC","networkError":"old","displays":[{"id":1}]})");
     CHECK(static_cast<bool>(statusDoc));
 
-    // Exact pattern used in windows/host/Cli.cpp
-    MutJsonDoc enriched(statusDoc.mutCopyRaw());
+    auto enriched = MutJsonDoc::parseObjectOrEmpty(R"({"name":"PC","networkError":"old","displays":[{"id":1}]})");
     auto root = enriched.root();
     root.erase("networkError");
     root.set("running", true).set("ready", true);
@@ -370,7 +353,7 @@ static void testMutCopyRawAndMutations() {
     }
     first.set("stillValid", true);
 
-    auto out = enriched.dump(false, false);
+    auto out = enriched.dump(false);
     auto reparsed = JsonDoc::parse(out);
     CHECK(static_cast<bool>(reparsed));
     CHECK(reparsed["name"].str() == "PC-Renamed");
@@ -379,16 +362,9 @@ static void testMutCopyRawAndMutations() {
     CHECK(reparsed["first"]["stillValid"].boolean() == true);
     CHECK(reparsed["actionRequired"].size() == 2);
 
-    // Original statusDoc must be unaffected
-    CHECK(statusDoc["name"].str() == "PC");
-    CHECK(statusDoc["networkError"].str() == "old");
-
-    // Empty doc mutCopyRaw and dump
+    // Empty doc dump
     JsonDoc emptyDoc;
     CHECK(emptyDoc.dump() == "{}");
-    MutJsonDoc fromEmpty(emptyDoc.mutCopyRaw());
-    CHECK(!static_cast<bool>(fromEmpty.root()));
-    CHECK(fromEmpty.dump() == "{}");
 
     // MutJsonDoc::parseObjectOrEmpty
     auto m1 = MutJsonDoc::parseObjectOrEmpty(R"({"k":1})");

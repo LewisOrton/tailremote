@@ -2,10 +2,10 @@ import AppKit
 import Foundation
 
 /// Agent- and script-friendly CLI entrypoint embedded inside the TailRemote binary.
-/// Invoked when the executable receives a known subcommand (e.g. `tailremote status --json`).
+/// Invoked when the executable receives a known subcommand (e.g. `tailremote status`).
 enum TailRemoteCLI {
     private static let subcommands: Set<String> = [
-        "start", "stop", "open", "url", "status", "devices", "display", "direct", "help", "--help", "-h"
+        "start", "stop", "url", "status", "display", "direct", "help", "--help", "-h"
     ]
 
     static func shouldHandle(_ args: [String]) -> Bool {
@@ -17,10 +17,24 @@ enum TailRemoteCLI {
         return subcommands.contains(first)
     }
 
+    static func activateExistingIfRunning() {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let existing = NSRunningApplication
+            .runningApplications(withBundleIdentifier: "com.reddawn.tailremote")
+            .contains { $0.processIdentifier != myPID }
+        guard existing else { return }
+        let appURL = resolveAppBundleURL()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-a", appURL.path]
+        try? proc.run()
+        proc.waitUntilExit()
+        exit(proc.terminationStatus)
+    }
+
     static func run(_ args: [String]) -> Never {
         let cmd = args[1]
         let rest = Array(args.dropFirst(2))
-        let asJSON = rest.contains("--json")
 
         let code: Int32
         switch cmd {
@@ -28,21 +42,17 @@ enum TailRemoteCLI {
             printHelp()
             code = 0
         case "start":
-            code = runStart(args: rest, asJSON: asJSON)
+            code = runStart(args: rest)
         case "stop":
-            code = runStop(asJSON: asJSON)
-        case "open":
-            code = runOpen(asJSON: asJSON)
+            code = runStop()
         case "url":
             code = runURL()
         case "status":
-            code = runStatus(asJSON: asJSON)
-        case "devices":
-            code = runDevices(asJSON: asJSON)
+            code = runStatus()
         case "display":
-            code = runDisplay(args: rest, asJSON: asJSON)
+            code = runDisplay(args: rest)
         case "direct":
-            code = runDirect(args: rest, asJSON: asJSON)
+            code = runDirect(args: rest)
         default:
             printHelp()
             code = 2
@@ -52,22 +62,21 @@ enum TailRemoteCLI {
 
     private static func printHelp() {
         print("""
-        TailRemote — Remote desktop over Tailscale
+        TailRemote - Remote desktop over Tailscale
 
         Usage:
-          tailremote start [--headless] [--json]   Launch host in background and wait until ready
-          tailremote open [--json]                 Open the TailRemote desktop window
-          tailremote stop [--json]                 Stop the running TailRemote host
-          tailremote url                           Print this device's HTTPS remote desktop URL
-          tailremote status [--json]               Show host status, URL, permissions, and displays
-          tailremote devices [--json]              List online TailRemote desktops on your Tailnet
-          tailremote display add --width W --height H [--hidpi] [--json]
-                                                   Create a virtual display
-          tailremote display remove [--json]       Remove the virtual display
-          tailremote direct on [--port N] [--json] Enable Direct Network (LAN / VPN) listener
-          tailremote direct off [--json]           Disable Direct Network listener
-          tailremote direct rotate-token [--json]  Generate a new Direct Network access token
-          tailremote --help                        Show this help message
+          tailremote                         Open the TailRemote desktop window
+          tailremote start [--headless]      Launch host in background and wait until ready
+          tailremote stop                    Stop the running TailRemote host
+          tailremote status                  Show host status, URL, displays, and online peers
+          tailremote url                     Print this device's HTTPS remote desktop URL
+          tailremote display add --width W --height H [--hidpi]
+                                             Create a virtual display
+          tailremote display remove          Remove the virtual display
+          tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
+          tailremote direct off              Disable Direct Network listener
+          tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote --help                  Show this help message
 
         Troubleshooting & agent guide: https://tailremote.com/SKILL.md
         """)
@@ -75,22 +84,21 @@ enum TailRemoteCLI {
 
     // MARK: - Commands
 
-    private static func runStart(args: [String], asJSON: Bool) -> Int32 {
+    private static func runStart(args: [String]) -> Int32 {
         if let status = fetchStatus(), status["url"] as? String != nil {
-            return emitStatus(status, asJSON: asJSON)
+            return emitStatus(status, includePeers: false)
         }
 
         let appURL = resolveAppBundleURL()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        // Always launch headless from CLI unless explicitly omitted? CLI start defaults to headless
-        // so agents and scripts never steal window focus.
+        // CLI start defaults to headless so agents and scripts never steal window focus.
         proc.arguments = ["-g", "-a", appURL.path, "--args", "--headless"]
         do {
             try proc.run()
             proc.waitUntilExit()
         } catch {
-            return fail("Could not launch TailRemote: \(error.localizedDescription)", asJSON: asJSON)
+            return fail("Could not launch TailRemote: \(error.localizedDescription)")
         }
 
         // Wait up to 15 seconds for HTTP server + Tailscale Serve URL to become ready.
@@ -99,146 +107,99 @@ enum TailRemoteCLI {
             if let status = fetchStatus() {
                 lastStatus = status
                 if let url = status["url"] as? String, !url.isEmpty {
-                    return emitStatus(status, asJSON: asJSON)
+                    return emitStatus(status, includePeers: false)
                 }
                 if let err = status["networkError"] as? String, !err.isEmpty {
-                    return emitStatus(status, asJSON: asJSON)
+                    return emitStatus(status, includePeers: false)
                 }
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
         if let lastStatus {
-            return emitStatus(lastStatus, asJSON: asJSON)
+            return emitStatus(lastStatus, includePeers: false)
         }
-        return fail("Timed out waiting for TailRemote host on 127.0.0.1:17581.", asJSON: asJSON)
+        return fail("Timed out waiting for TailRemote host on 127.0.0.1:17581.")
     }
 
-    private static func runOpen(asJSON: Bool) -> Int32 {
-        let appURL = resolveAppBundleURL()
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        proc.arguments = ["-a", appURL.path]
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-        } catch {
-            return fail("Could not open TailRemote window: \(error.localizedDescription)", asJSON: asJSON)
-        }
-        guard proc.terminationStatus == 0 else {
-            return fail("Could not open TailRemote window.", asJSON: asJSON)
-        }
-        if asJSON {
-            printJSON(["opened": true])
-        } else {
-            print("Opened TailRemote window.")
-        }
-        return 0
-    }
-
-    private static func runStop(asJSON: Bool) -> Int32 {
+    private static func runStop() -> Int32 {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.reddawn.tailremote")
         let myPID = ProcessInfo.processInfo.processIdentifier
         var stopped = 0
         for app in running where app.processIdentifier != myPID {
             if app.terminate() { stopped += 1 }
         }
-        if asJSON {
-            printJSON(["stopped": stopped > 0, "count": stopped])
-        } else {
-            print(stopped > 0 ? "Stopped TailRemote." : "TailRemote is not running.")
-        }
+        print(stopped > 0 ? "Stopped TailRemote." : "TailRemote is not running.")
         return 0
     }
 
     private static func runURL() -> Int32 {
         guard let status = fetchStatus() else {
-            fputs("TailRemote is not running. Run `tailremote start` first.\n", stderr)
-            return 1
+            return fail("TailRemote is not running. Run `tailremote start` first.")
         }
         guard let url = status["url"] as? String, !url.isEmpty else {
             let reason = (status["networkError"] as? String) ?? "Tailscale HTTPS URL is not ready yet."
-            fputs("\(reason)\n", stderr)
-            return 1
+            return fail(reason)
         }
         print(url)
         return 0
     }
 
-    private static func runStatus(asJSON: Bool) -> Int32 {
+    private static func runStatus() -> Int32 {
         guard let status = fetchStatus() else {
-            if asJSON {
-                printJSON([
-                    "running": false,
-                    "ready": false,
-                    "actionRequired": ["Run `tailremote start` to launch the host."]
-                ])
-                return 1
+            fputs("Status:   Not running\n", stderr)
+            let peers = discoverPeerLines()
+            if let error = peers.error, !error.isEmpty {
+                fputs("Peers:    unavailable (\(error))\n", stderr)
+            } else if peers.lines.isEmpty {
+                fputs("Peers:    none\n", stderr)
+            } else {
+                fputs("Peers:\n", stderr)
+                for line in peers.lines {
+                    fputs("  - \(line)\n", stderr)
+                }
             }
-            fputs("TailRemote is not running. Run `tailremote start` to launch it.\n", stderr)
+            fputs("\nAction required:\n  - TailRemote is not running. Run `tailremote start`.\n", stderr)
             return 1
         }
-        return emitStatus(status, asJSON: asJSON)
+        return emitStatus(status, includePeers: true)
     }
 
-    private static func runDevices(asJSON: Bool) -> Int32 {
+    private static func discoverPeerLines() -> (lines: [String], error: String?) {
         let sem = DispatchSemaphore(value: 0)
-        var discovered: [[String: Any]] = []
-        var failure: String?
-
+        var lines: [String] = []
+        var discoveryError: String?
         Task {
             do {
                 let nodes = try await TSAccess.peers()
                 let peers = try await PeerDiscovery.discover(recent: [:])
                 let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.ID, $0) })
-                discovered = peers.map { peer in
+                lines = peers.compactMap { peer -> String? in
                     let node = byID[peer.id]
-                    var row: [String: Any] = [
-                        "id": peer.id,
-                        "name": peer.name,
-                        "online": peer.available,
-                        "os": node?.OS ?? ""
-                    ]
-                    if let url = node?.url?.absoluteString {
-                        row["url"] = url
+                    let url = node?.url?.absoluteString ?? ""
+                    var meta: [String] = []
+                    if let os = node?.OS, !os.isEmpty { meta.append(os) }
+                    meta.append(peer.available ? "online" : "offline")
+                    if peer.available {
+                        let path = peer.networkPath ?? ""
+                        let ms = peer.latencyMs.map { "\($0)ms" } ?? ""
+                        let route = [path, ms].filter { !$0.isEmpty }.joined(separator: " ")
+                        if !route.isEmpty { meta.append(route) }
                     }
-                    if let ms = peer.latencyMs {
-                        row["latencyMs"] = ms
-                    }
-                    if let path = peer.networkPath {
-                        row["networkPath"] = path
-                    }
-                    return row
+                    let summary = "\(peer.name) (\(meta.joined(separator: ", ")))"
+                    return url.isEmpty ? summary : "\(summary): \(url)"
                 }
             } catch {
-                failure = error.localizedDescription
+                discoveryError = error.localizedDescription
             }
             sem.signal()
         }
         sem.wait()
-
-        if let failure {
-            return fail(failure, asJSON: asJSON)
-        }
-        if asJSON {
-            printJSON(["devices": discovered])
-            return 0
-        }
-        if discovered.isEmpty {
-            print("No other TailRemote devices online.")
-            return 0
-        }
-        for device in discovered {
-            let name = device["name"] as? String ?? "Unknown"
-            let online = (device["online"] as? Bool) == true ? "online" : "offline"
-            let url = device["url"] as? String ?? ""
-            print("\(name)\t\(online)\t\(url)")
-        }
-        return 0
+        return (lines, discoveryError)
     }
 
-    private static func runDisplay(args: [String], asJSON: Bool) -> Int32 {
+    private static func runDisplay(args: [String]) -> Int32 {
         guard let action = args.first else {
-            return fail("Usage: tailremote display add --width W --height H [--hidpi] | remove", asJSON: asJSON)
+            return fail("Usage: tailremote display add --width W --height H [--hidpi] | remove")
         }
         switch action {
         case "add":
@@ -249,19 +210,15 @@ enum TailRemoteCLI {
             let result = localRequest(method: "POST", path: "/api/displays", body: body)
             guard case .response(let code, let data) = result, code == 200, let data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                if case .transportError(let msg) = result { return fail(msg, asJSON: asJSON) }
-                if case .response(_, let data) = result, let err = extractError(data) { return fail(err, asJSON: asJSON) }
-                return fail("Could not create virtual display.", asJSON: asJSON)
+                if case .transportError(let msg) = result { return fail(msg) }
+                if case .response(_, let data) = result, let err = extractError(data) { return fail(err) }
+                return fail("Could not create virtual display.")
             }
-            if asJSON {
-                printJSON(obj)
-            } else {
-                let w = obj["width"] as? Int ?? width
-                let h = obj["height"] as? Int ?? height
-                let pw = obj["pixelWidth"] as? Int ?? w
-                let ph = obj["pixelHeight"] as? Int ?? h
-                print("Created virtual display: \(w)×\(h) (\(pw)×\(ph) px)")
-            }
+            let w = obj["width"] as? Int ?? width
+            let h = obj["height"] as? Int ?? height
+            let pw = obj["pixelWidth"] as? Int ?? w
+            let ph = obj["pixelHeight"] as? Int ?? h
+            print("Display:  \(w)x\(h) (\(pw)x\(ph) px)")
             return 0
 
         case "remove":
@@ -269,29 +226,25 @@ enum TailRemoteCLI {
                   let displays = status["displays"] as? [[String: Any]],
                   let virtual = displays.first(where: { ($0["isVirtual"] as? Bool) == true }),
                   let id = virtual["id"] as? String else {
-                return fail("No virtual display is active.", asJSON: asJSON)
+                return fail("No virtual display is active.")
             }
             let result = localRequest(method: "DELETE", path: "/api/displays/\(id)", body: nil)
             guard case .response(let code, _) = result, code == 200 else {
-                if case .transportError(let msg) = result { return fail(msg, asJSON: asJSON) }
-                if case .response(_, let data) = result, let err = extractError(data) { return fail(err, asJSON: asJSON) }
-                return fail("Could not remove virtual display.", asJSON: asJSON)
+                if case .transportError(let msg) = result { return fail(msg) }
+                if case .response(_, let data) = result, let err = extractError(data) { return fail(err) }
+                return fail("Could not remove virtual display.")
             }
-            if asJSON {
-                printJSON(["removed": true, "id": id])
-            } else {
-                print("Removed virtual display.")
-            }
+            print("Display:  removed")
             return 0
 
         default:
-            return fail("Unknown display subcommand: \(action)", asJSON: asJSON)
+            return fail("Unknown display subcommand: \(action)")
         }
     }
 
-    private static func runDirect(args: [String], asJSON: Bool) -> Int32 {
+    private static func runDirect(args: [String]) -> Int32 {
         guard let action = args.first else {
-            return fail("Usage: tailremote direct on [--port N] | off | rotate-token [--json]", asJSON: asJSON)
+            return fail("Usage: tailremote direct on [--port N] | off | rotate-token")
         }
         var payload: [String: Any] = [:]
         switch action {
@@ -305,7 +258,7 @@ enum TailRemoteCLI {
         case "rotate-token":
             payload["rotateToken"] = true
         default:
-            return fail("Unknown direct subcommand: \(action)", asJSON: asJSON)
+            return fail("Unknown direct subcommand: \(action)")
         }
 
         let result = localRequest(method: "POST", path: "/api/direct", body: payload, timeout: 10)
@@ -316,7 +269,7 @@ enum TailRemoteCLI {
             if let enabled = payload["enabled"] as? Bool { cfg.enabled = enabled }
             if let port = payload["port"] as? Int {
                 guard (1024...65535).contains(port), port != Int(TSAccess.localPort), port != TSAccess.remotePort else {
-                    return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", asJSON: asJSON)
+                    return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).")
                 }
                 cfg.port = UInt16(port)
             }
@@ -326,39 +279,29 @@ enum TailRemoteCLI {
             do {
                 try SettingsStore.saveDirectNetwork(cfg)
             } catch {
-                return fail(error.localizedDescription, asJSON: asJSON)
+                return fail(error.localizedDescription)
             }
             let ifaces = DirectNetwork.interfaces()
             let urls = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: cfg.port, token: cfg.token) }
-            if asJSON {
-                printJSON([
-                    "enabled": cfg.enabled,
-                    "port": Int(cfg.port),
-                    "token": cfg.token,
-                    "urls": urls,
-                    "hostRunning": false
-                ])
-            } else {
-                print("Direct Network \(cfg.enabled ? "enabled" : "disabled") (port \(cfg.port); starts on next `tailremote start`).")
-                if cfg.enabled, let first = urls.first { print("URL: \(first)") }
+            print("Direct:   \(cfg.enabled ? "enabled" : "disabled") (port \(cfg.port); starts on next `tailremote start`)")
+            if cfg.enabled, !urls.isEmpty {
+                print("URLs:")
+                for u in urls { print("  - \(u)") }
             }
             return 0
         case .transportError(let message):
-            return fail(message, asJSON: asJSON)
+            return fail(message)
         case .response(let code, let data):
             guard code == 200, let data,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return fail(extractError(data) ?? "Could not update Direct Network settings.", asJSON: asJSON)
+                return fail(extractError(data) ?? "Could not update Direct Network settings.")
             }
-            if asJSON {
-                printJSON(obj)
-            } else {
-                let enabled = (obj["enabled"] as? Bool) == true
-                let port = obj["port"] as? Int ?? Int(DirectNetworkConfig.defaultPort)
-                print("Direct Network: \(enabled ? "enabled" : "disabled") (port \(port))")
-                if enabled, let urls = obj["urls"] as? [String] {
-                    for u in urls { print("  \(u)") }
-                }
+            let enabled = (obj["enabled"] as? Bool) == true
+            let port = obj["port"] as? Int ?? Int(DirectNetworkConfig.defaultPort)
+            print("Direct:   \(enabled ? "enabled" : "disabled") (port \(port))")
+            if enabled, let urls = obj["urls"] as? [String], !urls.isEmpty {
+                print("URLs:")
+                for u in urls { print("  - \(u)") }
             }
             return 0
         }
@@ -366,7 +309,7 @@ enum TailRemoteCLI {
 
     // MARK: - Helpers
 
-    private static func emitStatus(_ status: [String: Any], asJSON: Bool) -> Int32 {
+    private static func emitStatus(_ status: [String: Any], includePeers: Bool) -> Int32 {
         let screenRecording = (status["screenRecording"] as? Bool) == true
         let accessibility = (status["accessibility"] as? Bool) == true
         let url = status["url"] as? String
@@ -376,13 +319,14 @@ enum TailRemoteCLI {
         let directEnabled = (direct?["enabled"] as? Bool) == true
         let directURLs = direct?["urls"] as? [String] ?? []
         let directPort = direct?["port"] as? Int ?? Int(DirectNetworkConfig.defaultPort)
+        let version = (status["update"] as? [String: Any])?["currentVersion"] as? String
 
         var actions: [String] = []
         if !screenRecording {
-            actions.append("Enable Screen Recording for TailRemote in System Settings → Privacy & Security → Screen Recording.")
+            actions.append("Enable Screen Recording for TailRemote in System Settings -> Privacy & Security -> Screen Recording.")
         }
         if !accessibility {
-            actions.append("Enable Accessibility for TailRemote in System Settings → Privacy & Security → Accessibility.")
+            actions.append("Enable Accessibility for TailRemote in System Settings -> Privacy & Security -> Accessibility.")
         }
         let tailscaleReady = url?.isEmpty == false && networkError == nil
         let directReady = directEnabled && direct?["listening"] as? Bool == true && !directURLs.isEmpty && direct?["error"] == nil
@@ -406,39 +350,37 @@ enum TailRemoteCLI {
                 hints.append("Active session is relayed via \(derp). Run `tailscale netcheck` and check proxy bypass (Tailscale app, 100.64.0.0/10, fd7a:115c:a1e0::/48), IPv6, or router UPnP/NAT-PMP.")
             }
         }
-        if asJSON {
-            var enriched = status
-            if let networkError, !networkError.isEmpty {
-                enriched["tailscaleError"] = networkError
-            }
-            if directReady { enriched.removeValue(forKey: "networkError") }
-            enriched["running"] = true
-            enriched["ready"] = ready
-            enriched["actionRequired"] = actions
-            if !hints.isEmpty {
-                enriched["hints"] = hints
-            }
-            if !actions.isEmpty || !hints.isEmpty {
-                enriched["helpUrl"] = "https://tailremote.com/SKILL.md"
-            }
-            printJSON(enriched)
-            return 0
-        }
 
         let name = status["name"] as? String ?? "Mac"
         print("Device:   \(name)")
+        if let version, !version.isEmpty {
+            print("Version:  \(version)")
+        }
         print("Status:   \(ready ? "Ready" : "Action required")")
         print("URL:      \(url ?? "(unavailable)")")
         if directEnabled {
             print("Direct:   enabled (port \(directPort))")
             for u in directURLs {
-                print("          \(u)")
+                print("  - \(u)")
             }
         } else {
             print("Direct:   disabled")
         }
         print("Displays: \(displays.count)")
         print("Sessions: \(status["connections"] as? Int ?? 0)")
+        if includePeers {
+            let peers = discoverPeerLines()
+            if let error = peers.error, !error.isEmpty {
+                print("Peers:    unavailable (\(error))")
+            } else if peers.lines.isEmpty {
+                print("Peers:    none")
+            } else {
+                print("Peers:")
+                for line in peers.lines {
+                    print("  - \(line)")
+                }
+            }
+        }
         if !actions.isEmpty {
             print("\nAction required:")
             for item in actions {
@@ -450,6 +392,9 @@ enum TailRemoteCLI {
             for item in hints {
                 print("  - \(item)")
             }
+        }
+        if !actions.isEmpty || !hints.isEmpty {
+            print("\nHelp:     https://tailremote.com/SKILL.md")
         }
         return 0
     }
@@ -525,19 +470,8 @@ enum TailRemoteCLI {
         return err
     }
 
-    private static func fail(_ message: String, asJSON: Bool) -> Int32 {
-        if asJSON {
-            printJSON(["error": message])
-        } else {
-            fputs("Error: \(message)\n", stderr)
-        }
+    private static func fail(_ message: String) -> Int32 {
+        fputs("Error: \(message)\n", stderr)
         return 1
-    }
-
-    private static func printJSON(_ obj: Any) {
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
-           let text = String(data: data, encoding: .utf8) {
-            print(text)
-        }
     }
 }

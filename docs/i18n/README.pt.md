@@ -71,7 +71,7 @@ Ou, se preferir o modo tradicional:
 | **HEVC por hardware até 120fps** | **Sim** | Não (FPS de escritório) | Parcial | **Sim** | **Sim** |
 | **Tela virtual + ajuste de resolução** | **Sim** (nativo / VDD 1 clique) | Limitado / pago | Manual | Pago (Warp) | Manual |
 | **Desbloqueio remoto (bloqueio / UAC)** | **Sim** (serviço nativo) | **Sim** | **Sim** | Limitado | **Sim** |
-| **CLI `--json` + `SKILL.md`** | **Sim** | Não | Não | Não | Não |
+| **CLI para agentes + `SKILL.md`** | **Sim** | Não | Não | Não | Não |
 | **Suporte ad-hoc para usuários leigos** | Não (requer Tailscale ou LAN/VPN) | **Sim** | **Sim** | Requer conta | Não (LAN / VPN) |
 | **Host Linux** | Planejado | **Sim** | **Sim** | Apenas cliente | **Sim** |
 | **HDR / 4:4:4 / controle de jogos** | Não (foco desktop 4:2:0 SDR) | Não | Não | **Sim** (4:4:4 pago) | **Sim** |
@@ -105,12 +105,11 @@ Ou, se preferir o modo tradicional:
 
 ## CLI e agentes de IA
 
-Tanto o macOS quanto o Windows incluem a CLI `tailremote` com saída estruturada `--json` (veja [SKILL.md](../../SKILL.md)):
+Tanto o macOS quanto o Windows incluem a CLI `tailremote` com saída em texto simples para pessoas e agentes de IA (veja [SKILL.md](../../SKILL.md)):
 
 ```sh
-tailremote start --json                                    # Inicia o host em silêncio e imprime a URL
-tailremote status --json                                   # Telas, permissões e sessões ativas
-tailremote devices --json                                  # Lista pares TailRemote online
+tailremote start                                           # Inicia o host em silêncio e imprime a URL
+tailremote status                                          # URL, telas, permissões, sessões e pares online
 tailremote display add --width 1920 --height 1080 --hidpi  # Cria tela virtual 2x HiDPI (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Veja **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)** para notarização Apple (`mac
 
 Próximo passo: **host Linux** (Wayland PipeWire + X11, tela virtual headless, `uinput`).
 
-TailRemote é um projeto **open-source opinativo** (não aberto a contribuições externas). Para manter os hosts nativos mínimos e preservar consistência arquitetural estrita entre plataformas, Pull Requests externos são fechados automaticamente. A melhor forma de ajudar é abrindo uma [Issue](https://github.com/LewisOrton/tailremote/issues) com relatos de bugs (incluindo `tailremote status --json` quando aplicável), casos extremos ou ideias de fluxo de trabalho.
+TailRemote é um projeto **open-source opinativo** (não aberto a contribuições externas). Para manter os hosts nativos mínimos e preservar consistência arquitetural estrita entre plataformas, Pull Requests externos são fechados automaticamente. A melhor forma de ajudar é abrindo uma [Issue](https://github.com/LewisOrton/tailremote/issues) com relatos de bugs (incluindo `tailremote status` quando aplicável), casos extremos ou ideias de fluxo de trabalho.
 
 <br />
 

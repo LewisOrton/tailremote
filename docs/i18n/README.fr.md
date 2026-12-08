@@ -71,7 +71,7 @@ Ou, si vous préférez la méthode traditionnelle :
 | **HEVC matériel jusqu'à 120fps** | **Oui** | Non (FPS bureautique) | Partiel | **Oui** | **Oui** |
 | **Écran virtuel + adaptation résolution** | **Oui** (natif / VDD 1 clic) | Limité / payant | Manuel | Payant (Warp) | Manuel |
 | **Déverrouillage distant (verrou / UAC)** | **Oui** (service natif) | **Oui** | **Oui** | Limité | **Oui** |
-| **CLI `--json` scriptable + `SKILL.md`** | **Oui** | Non | Non | Non | Non |
+| **CLI prête pour agents + `SKILL.md`** | **Oui** | Non | Non | Non | Non |
 | **Assistance ponctuelle grand public** | Non (Tailscale ou LAN/VPN requis) | **Oui** | **Oui** | Compte requis | Non (LAN / VPN) |
 | **Hôte Linux** | Prévu | **Oui** | **Oui** | Client seul | **Oui** |
 | **HDR / 4:4:4 / manettes de jeu** | Non (bureau SDR 4:2:0) | Non | Non | **Oui** (4:4:4 payant) | **Oui** |
@@ -105,12 +105,11 @@ Ou, si vous préférez la méthode traditionnelle :
 
 ## CLI et agents IA
 
-macOS et Windows embarquent une CLI `tailremote` avec sortie structurée `--json` (voir [SKILL.md](../../SKILL.md)) :
+macOS et Windows embarquent une CLI `tailremote` en texte clair pour humains et agents IA (voir [SKILL.md](../../SKILL.md)) :
 
 ```sh
-tailremote start --json                                    # Démarrer l'hôte en silence et afficher l'URL
-tailremote status --json                                   # Écrans, permissions et sessions actives
-tailremote devices --json                                  # Lister les pairs TailRemote en ligne
+tailremote start                                           # Démarrer l'hôte en silence et afficher l'URL
+tailremote status                                          # URL, écrans, permissions, sessions et pairs en ligne
 tailremote display add --width 1920 --height 1080 --hidpi  # Créer un écran virtuel 2x HiDPI (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Consultez **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)** pour la notarisation Appl
 
 La suite : l'**hôte Linux** (Wayland PipeWire + X11, écran virtuel headless, `uinput`).
 
-TailRemote est un projet **open-source assumé** (non ouvert aux contributions externes). Pour préserver la légèreté des hôtes natifs et la cohérence architecturale entre plateformes, les Pull Requests externes sont fermées automatiquement. La meilleure façon d'aider est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec vos rapports de bugs (en joignant `tailremote status --json` si pertinent), cas limites ou idées de workflow.
+TailRemote est un projet **open-source assumé** (non ouvert aux contributions externes). Pour préserver la légèreté des hôtes natifs et la cohérence architecturale entre plateformes, les Pull Requests externes sont fermées automatiquement. La meilleure façon d'aider est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec vos rapports de bugs (en joignant `tailremote status` si pertinent), cas limites ou idées de workflow.
 
 <br />
 

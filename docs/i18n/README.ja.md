@@ -71,7 +71,7 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 | **最大 120fps ハードウェア HEVC** | **対応** | 非対応（オフィス向け） | 一部対応 | **対応** | **対応** |
 | **仮想ディスプレイ + 解像度一致** | **対応**（ネイティブ / 1クリック VDD） | 制限あり / 有料 | 手動設定 | 有料（Warp） | 手動設定 |
 | **ロック画面 / UAC リモート解除** | **対応**（ネイティブサービス） | **対応** | **対応** | 制限あり | **対応** |
-| **スクリプト対応 `--json` CLI + `SKILL.md`** | **対応** | 非対応 | 非対応 | 非対応 | 非対応 |
+| **Agent 対応 CLI + `SKILL.md`** | **対応** | 非対応 | 非対応 | 非対応 | 非対応 |
 | **非技術者向けアドホック支援** | 非対応（Tailscale または LAN/VPN 必須） | **対応** | **対応** | アカウント必須 | 非対応（LAN / VPN） |
 | **Linux ホスト** | 予定 | **対応** | **対応** | クライアントのみ | **対応** |
 | **HDR / 4:4:4 / ゲームパッド** | 非対応（4:2:0 SDR デスクトップ向け） | 非対応 | 非対応 | **対応**（4:4:4 有料） | **対応** |
@@ -105,12 +105,11 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 
 ## CLI と AI Agent 自動化
 
-macOS・Windows ともに構造化 `--json` 出力対応の `tailremote` CLI を同梱しています（詳細は [SKILL.md](../../SKILL.md)）：
+macOS・Windows ともに人間にも AI エージェントにも読みやすいプレーンテキスト出力の `tailremote` CLI を同梱しています（詳細は [SKILL.md](../../SKILL.md)）：
 
 ```sh
-tailremote start --json                                    # ホストをサイレント起動して URL を表示
-tailremote status --json                                   # ディスプレイ・権限・アクティブセッションを取得
-tailremote devices --json                                  # オンラインの TailRemote ピアを一覧表示
+tailremote start                                           # ホストをサイレント起動して URL を表示
+tailremote status                                          # URL・ディスプレイ・権限・セッション・ピア一覧を表示
 tailremote display add --width 1920 --height 1080 --hidpi  # 2x HiDPI 仮想ディスプレイを作成 (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Apple 公証（`macos/release.sh`）、ベンチマーク、E2E テスト手順�
 
 次は **Linux ホスト**（Wayland PipeWire + X11、ヘッドレス仮想ディスプレイ、`uinput`）を予定しています。
 
-TailRemote は **opinionated なオープンソース（オープンコントリビューションではない）プロジェクト**です。ネイティブホストを極小に保ち、プラットフォーム間のアーキテクチャ一貫性を守るため、外部 Pull Request は自動でクローズされます。バグ報告（必要に応じ `tailremote status --json` を添付）、エッジケース、ワークフロー提案は [Issue](https://github.com/LewisOrton/tailremote/issues) からお寄せください。
+TailRemote は **opinionated なオープンソース（オープンコントリビューションではない）プロジェクト**です。ネイティブホストを極小に保ち、プラットフォーム間のアーキテクチャ一貫性を守るため、外部 Pull Request は自動でクローズされます。バグ報告（必要に応じ `tailremote status` を添付）、エッジケース、ワークフロー提案は [Issue](https://github.com/LewisOrton/tailremote/issues) からお寄せください。
 
 <br />
 

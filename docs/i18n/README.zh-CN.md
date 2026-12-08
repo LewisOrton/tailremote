@@ -71,7 +71,7 @@
 | **最高 120fps 硬件 HEVC** | **支持** | 不支持（偏办公帧率） | 部分支持 | **支持** | **支持** |
 | **虚拟显示器 + 匹配分辨率** | **支持**（原生 / 一键 VDD） | 受限 / 付费 | 需手动配置 | 付费（Warp） | 需手动配置 |
 | **远程解锁（锁屏 / UAC）** | **支持**（原生守护服务） | **支持** | **支持** | 受限 | **支持** |
-| **可脚本化 `--json` CLI + `SKILL.md`** | **支持** | 不支持 | 不支持 | 不支持 | 不支持 |
+| **Agent 友好 CLI + `SKILL.md`** | **支持** | 不支持 | 不支持 | 不支持 | 不支持 |
 | **零门槛协助非技术用户** | 不支持（需 Tailscale 或局域网/VPN） | **支持** | **支持** | 需账号 | 不支持（局域网 / VPN） |
 | **Linux 宿主端** | 计划中 | **支持** | **支持** | 仅客户端 | **支持** |
 | **HDR / 4:4:4 / 手柄串流** | 不支持（专注 4:2:0 SDR 桌面） | 不支持 | 不支持 | **支持**（4:4:4 付费） | **支持** |
@@ -105,12 +105,11 @@
 
 ## CLI 与 AI Agent 自动化
 
-macOS 和 Windows 均内置支持结构化 `--json` 输出的 `tailremote` CLI（完整 Agent 指引见 [SKILL.md](../../SKILL.md)）：
+macOS 和 Windows 均内置纯文本输出的 `tailremote` CLI，方便人与 AI Agent 直接读取（完整 Agent 指引见 [SKILL.md](../../SKILL.md)）：
 
 ```sh
-tailremote start --json                                    # 静默启动宿主端并输出访问链接
-tailremote status --json                                   # 查询显示器、权限与活跃会话
-tailremote devices --json                                  # 列出在线的 TailRemote 同网节点
+tailremote start                                           # 静默启动宿主端并输出访问链接
+tailremote status                                          # 查询链接、显示器、权限、会话与在线节点
 tailremote display add --width 1920 --height 1080 --hidpi  # 创建 2x HiDPI 虚拟显示器 (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Apple 公证（`macos/release.sh`）、基准测试与端到端测试指南见 *
 
 下一步将推出 **Linux 宿主端**（Wayland PipeWire + X11、无头虚拟显示器、`uinput`）。
 
-TailRemote 是一个**有主见的开源（非开放贡献）项目**。为了保持各平台原生宿主端的极致精简与架构高度一致，外部 Pull Request 会自动关闭。最好的参与方式是提交 [Issue](https://github.com/LewisOrton/tailremote/issues) 反馈 Bug（如适用请附上 `tailremote status --json`）、边界场景或工作流建议。
+TailRemote 是一个**有主见的开源（非开放贡献）项目**。为了保持各平台原生宿主端的极致精简与架构高度一致，外部 Pull Request 会自动关闭。最好的参与方式是提交 [Issue](https://github.com/LewisOrton/tailremote/issues) 反馈 Bug（如适用请附上 `tailremote status`）、边界场景或工作流建议。
 
 <br />
 

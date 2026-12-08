@@ -12,6 +12,9 @@ enum TailRemoteApp {
         if TailRemoteCLI.shouldHandle(CommandLine.arguments) {
             TailRemoteCLI.run(CommandLine.arguments)
         }
+        if CommandLine.arguments.count == 1 {
+            TailRemoteCLI.activateExistingIfRunning()
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

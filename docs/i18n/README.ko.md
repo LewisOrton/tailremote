@@ -71,7 +71,7 @@ https://tailremote.com/SKILL.md 를 읽고 이 컴퓨터에 TailRemote를 설치
 | **최대 120fps 하드웨어 HEVC** | **지원** | 미지원 (오피스 FPS) | 일부 지원 | **지원** | **지원** |
 | **가상 디스플레이 + 화면 맞춤** | **지원** (네이티브 / 원클릭 VDD) | 제한적 / 유료 | 수동 설정 | 유료 (Warp) | 수동 설정 |
 | **원격 잠금 해제 (잠금화면 / UAC)** | **지원** (네이티브 서비스) | **지원** | **지원** | 제한적 | **지원** |
-| **스크립트용 `--json` CLI + `SKILL.md`** | **지원** | 미지원 | 미지원 | 미지원 | 미지원 |
+| **에이전트용 CLI + `SKILL.md`** | **지원** | 미지원 | 미지원 | 미지원 | 미지원 |
 | **비전문가 대상 즉석 원격 지원** | 미지원 (Tailscale 또는 LAN/VPN 필요) | **지원** | **지원** | 계정 필요 | 미지원 (LAN / VPN) |
 | **Linux 호스트** | 예정 | **지원** | **지원** | 클라이언트만 | **지원** |
 | **HDR / 4:4:4 / 게임패드 스트리밍** | 미지원 (4:2:0 SDR 데스크톱 중심) | 미지원 | 미지원 | **지원** (4:4:4 유료) | **지원** |
@@ -105,12 +105,11 @@ https://tailremote.com/SKILL.md 를 읽고 이 컴퓨터에 TailRemote를 설치
 
 ## CLI 및 AI Agent 자동화
 
-macOS와 Windows 모두 구조화된 `--json` 출력을 지원하는 `tailremote` CLI를 제공합니다(자세한 내용은 [SKILL.md](../../SKILL.md)):
+macOS와 Windows 모두 사람과 AI 에이전트가 바로 읽을 수 있는 일반 텍스트 출력의 `tailremote` CLI를 제공합니다(자세한 내용은 [SKILL.md](../../SKILL.md)):
 
 ```sh
-tailremote start --json                                    # 호스트를 조용히 시작하고 URL 출력
-tailremote status --json                                   # 디스플레이, 권한, 활성 세션 조회
-tailremote devices --json                                  # 온라인 TailRemote 피어 목록 조회
+tailremote start                                           # 호스트를 조용히 시작하고 URL 출력
+tailremote status                                          # URL, 디스플레이, 권한, 세션 및 온라인 피어 조회
 tailremote display add --width 1920 --height 1080 --hidpi  # 2x HiDPI 가상 디스플레이 생성 (macOS)
 tailremote stop
 ```
@@ -139,7 +138,7 @@ Apple 공증(`macos/release.sh`), 벤치마크, E2E 테스트 방법은 **[docs/
 
 다음 목표는 **Linux 호스트**(Wayland PipeWire + X11, 헤드리스 가상 디스플레이, `uinput`)입니다.
 
-TailRemote는 **명확한 방향성을 가진 오픈소스(오픈 컨트리뷰션이 아닌) 프로젝트**입니다. 네이티브 호스트를 최소 크기로 유지하고 플랫폼 간 아키텍처 일관성을 지키기 위해 외부 Pull Request는 자동으로 닫힙니다. 버그 리포트(필요 시 `tailremote status --json` 포함), 엣지 케이스, 워크플로 아이디어는 [Issue](https://github.com/LewisOrton/tailremote/issues)로 남겨 주세요.
+TailRemote는 **명확한 방향성을 가진 오픈소스(오픈 컨트리뷰션이 아닌) 프로젝트**입니다. 네이티브 호스트를 최소 크기로 유지하고 플랫폼 간 아키텍처 일관성을 지키기 위해 외부 Pull Request는 자동으로 닫힙니다. 버그 리포트(필요 시 `tailremote status` 포함), 엣지 케이스, 워크플로 아이디어는 [Issue](https://github.com/LewisOrton/tailremote/issues)로 남겨 주세요.
 
 <br />
 

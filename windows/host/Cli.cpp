@@ -48,26 +48,9 @@ void attachParentConsoleIfNeeded() {
     }
 }
 
-void printJson(const MutJsonDoc& doc) {
-    auto s = doc.dump(true, true);
-    std::fprintf(stdout, "%s\n", s.c_str());
-    std::fflush(stdout);
-}
-void printJson(const JsonDoc& doc) {
-    auto s = doc.dump(true, true);
-    std::fprintf(stdout, "%s\n", s.c_str());
-    std::fflush(stdout);
-}
-
-int fail(const std::string& msg, bool asJson) {
-    if (asJson) {
-        auto doc = MutJsonDoc::object();
-        doc.root().set("error", msg);
-        printJson(doc);
-    } else {
-        std::fprintf(stderr, "Error: %s\n", msg.c_str());
-        std::fflush(stderr);
-    }
+int fail(const std::string& msg) {
+    std::fprintf(stderr, "Error: %s\n", msg.c_str());
+    std::fflush(stderr);
     return 1;
 }
 
@@ -122,10 +105,41 @@ std::optional<JsonDoc> fetchStatus() {
     return parsed;
 }
 
-int emitStatus(const JsonDoc& statusDoc, bool asJson) {
+struct PeerDiscovery {
+    std::vector<std::string> lines;
+    std::string error;
+};
+
+PeerDiscovery discoverPeerLines() {
+    PeerDiscovery out;
+    auto res = readTailnet();
+    if (!res.ok()) {
+        out.error = res.error.empty() ? "Could not query Tailscale." : res.error;
+        return out;
+    }
+    auto found = availableDesktops(res.net.peers);
+    for (const auto& peer : found) {
+        if (peer.dns.empty()) continue;
+        std::string name = peer.name.empty() ? peer.dns : peer.name;
+        std::string meta;
+        if (!peer.os.empty()) meta += peer.os + ", ";
+        meta += "online";
+        std::string route = peer.networkPath;
+        if (peer.latencyMs) {
+            if (!route.empty()) route += " ";
+            route += std::to_string(*peer.latencyMs) + "ms";
+        }
+        if (!route.empty()) meta += ", " + route;
+        out.lines.push_back(name + " (" + meta + "): https://" + peer.dns + ":7443");
+    }
+    return out;
+}
+
+int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
     std::string url = status.str("url");
     std::string netErr = status.str("networkError");
+    std::string version = status["update"].str("currentVersion");
     auto displays = status["displays"];
     auto directObj = status["direct"];
     const bool directEnabled = directObj.boolean("enabled", false);
@@ -175,41 +189,36 @@ int emitStatus(const JsonDoc& statusDoc, bool asJson) {
         }
     }
 
-    if (asJson) {
-        MutJsonDoc enriched(statusDoc.mutCopyRaw());
-        auto root = enriched.root();
-        if (!netErr.empty()) {
-            root.set("tailscaleError", netErr);
-        }
-        if (directReady) {
-            root.erase("networkError");
-        }
-        root.set("running", true).set("ready", ready);
-        auto arr = root.addArr("actionRequired");
-        for (const auto& a : actions) arr.push(a);
-        if (!hints.empty()) {
-            auto h = root.addArr("hints");
-            for (const auto& item : hints) h.push(item);
-        }
-        if (!actions.empty() || !hints.empty()) {
-            root.set("helpUrl", "https://tailremote.com/SKILL.md");
-        }
-        printJson(enriched);
-        return 0;
-    }
-
     std::fprintf(stdout, "Device:   %s\n", status.str("name", "This PC").c_str());
+    if (!version.empty()) {
+        std::fprintf(stdout, "Version:  %s\n", version.c_str());
+    }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
         auto d = status["direct"];
         std::fprintf(stdout, "Direct:   enabled (port %d)\n", d.i32("port", int(DirectConfig::kDefaultPort)));
         d["urls"].forEachArray([](JsonVal u) {
-            if (u.isString()) std::fprintf(stdout, "          %s\n", u.str().c_str());
+            if (u.isString()) std::fprintf(stdout, "  - %s\n", u.str().c_str());
         });
+    } else {
+        std::fputs("Direct:   disabled\n", stdout);
     }
     std::fprintf(stdout, "Displays: %zu\n", displays.size());
     std::fprintf(stdout, "Sessions: %d\n", status.i32("connections", 0));
+    if (includePeers) {
+        auto peers = discoverPeerLines();
+        if (!peers.error.empty()) {
+            std::fprintf(stdout, "Peers:    unavailable (%s)\n", peers.error.c_str());
+        } else if (peers.lines.empty()) {
+            std::fputs("Peers:    none\n", stdout);
+        } else {
+            std::fputs("Peers:\n", stdout);
+            for (const auto& line : peers.lines) {
+                std::fprintf(stdout, "  - %s\n", line.c_str());
+            }
+        }
+    }
     if (!actions.empty()) {
         std::fputs("\nAction required:\n", stdout);
         for (const auto& item : actions) {
@@ -222,6 +231,9 @@ int emitStatus(const JsonDoc& statusDoc, bool asJson) {
             std::fprintf(stdout, "  - %s\n", item.c_str());
         }
     }
+    if (!actions.empty() || !hints.empty()) {
+        std::fputs("\nHelp:     https://tailremote.com/SKILL.md\n", stdout);
+    }
     std::fflush(stdout);
     return 0;
 }
@@ -231,19 +243,18 @@ void printHelp() {
         "TailRemote - Remote desktop over Tailscale\n"
         "\n"
         "Usage:\n"
-        "  tailremote start [--headless] [--json]   Launch host in background and wait until ready\n"
-        "  tailremote stop [--json]                 Stop the running TailRemote host\n"
-        "  tailremote open [--json]                 Open the TailRemote desktop window\n"
-        "  tailremote url                           Print this device's HTTPS remote desktop URL\n"
-        "  tailremote status [--json]               Show host status, URL, and displays\n"
-        "  tailremote devices [--json]              List online TailRemote desktops on your Tailnet\n"
-        "  tailremote direct on [--port N] [--json] Enable Direct Network (LAN / VPN) listener\n"
-        "  tailremote direct off [--json]           Disable Direct Network listener\n"
-        "  tailremote direct rotate-token [--json]  Generate a new Direct Network passcode\n"
-        "  tailremote display add [--width W] [--height H] [--hidpi] [--json]\n"
-        "                                           Create or resize the virtual display\n"
-        "  tailremote display remove [--json]       Remove the virtual display\n"
-        "  tailremote --help                        Show this help message\n"
+        "  tailremote                         Open the TailRemote desktop window\n"
+        "  tailremote start [--headless]      Launch host in background and wait until ready\n"
+        "  tailremote stop                    Stop the running TailRemote host\n"
+        "  tailremote status                  Show host status, URL, displays, and online peers\n"
+        "  tailremote url                     Print this device's HTTPS remote desktop URL\n"
+        "  tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener\n"
+        "  tailremote direct off              Disable Direct Network listener\n"
+        "  tailremote direct rotate-token     Generate a new Direct Network passcode\n"
+        "  tailremote display add [--width W] [--height H] [--hidpi]\n"
+        "                                     Create or resize the virtual display\n"
+        "  tailremote display remove          Remove the virtual display\n"
+        "  tailremote --help                  Show this help message\n"
         "\n"
         "Troubleshooting & agent guide: https://tailremote.com/SKILL.md\n",
         stdout);
@@ -275,25 +286,6 @@ bool launchAppDetached(const wchar_t* arg) {
 
 bool launchTrayDetached() {
     return launchAppDetached(L"--tray");
-}
-
-int runOpen(bool asJson) {
-    auto exe = fs::join(executableDirectory(), L"TailRemote.exe");
-    if (!fs::exists(exe)) {
-        return fail("Could not locate TailRemote.exe", asJson);
-    }
-    if (!launchAppDetached(L"--open-panel")) {
-        return fail("Could not open TailRemote window.", asJson);
-    }
-    if (asJson) {
-        auto doc = MutJsonDoc::object();
-        doc.root().set("opened", true);
-        printJson(doc);
-    } else {
-        std::fputs("Opened TailRemote window.\n", stdout);
-        std::fflush(stdout);
-    }
-    return 0;
 }
 
 void ensureTrayRunning() {
@@ -364,23 +356,23 @@ bool startWindowsServiceIfStopped(std::string& errOut) {
     return started;
 }
 
-int runStart(bool asJson) {
+int runStart() {
     if (auto status = fetchStatus(); status && !status->root().str("url").empty()) {
         ensureTrayRunning();
-        return emitStatus(*status, asJson);
+        return emitStatus(*status, false);
     }
 
     auto exe = fs::join(executableDirectory(), L"TailRemote.exe");
     if (!fs::exists(exe)) {
-        return fail("Could not locate TailRemote.exe", asJson);
+        return fail("Could not locate TailRemote.exe");
     }
     if (serviceInstalled()) {
         std::string svcErr;
         startWindowsServiceIfStopped(svcErr);
-        if (!svcErr.empty()) return fail(svcErr, asJson);
+        if (!svcErr.empty()) return fail(svcErr);
     }
     if (!launchTrayDetached()) {
-        return fail("Could not launch TailRemote.exe", asJson);
+        return fail("Could not launch TailRemote.exe");
     }
 
     std::optional<JsonDoc> lastStatus;
@@ -388,12 +380,12 @@ int runStart(bool asJson) {
         if (auto status = fetchStatus()) {
             const bool done = !status->root().str("url").empty() || !status->root().str("networkError").empty();
             lastStatus = std::move(status);
-            if (done) return emitStatus(*lastStatus, asJson);
+            if (done) return emitStatus(*lastStatus, false);
         }
         Sleep(250);
     }
-    if (lastStatus) return emitStatus(*lastStatus, asJson);
-    return fail("Timed out waiting for TailRemote host on 127.0.0.1:17581.", asJson);
+    if (lastStatus) return emitStatus(*lastStatus, false);
+    return fail("Timed out waiting for TailRemote host on 127.0.0.1:17581.");
 }
 
 bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
@@ -461,14 +453,14 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
     return stopped;
 }
 
-int runStop(bool asJson) {
+int runStop() {
     int stopped = 0;
     bool serviceAttempted = false;
     std::string serviceErr;
     if (stopWindowsServiceIfRunning(serviceAttempted, serviceErr)) {
         stopped = 1;
     } else if (serviceAttempted && !serviceErr.empty()) {
-        return fail(serviceErr, asJson);
+        return fail(serviceErr);
     }
     if (HWND wnd = FindWindowW(L"TailRemoteHost", nullptr)) {
         DWORD pid = 0;
@@ -483,85 +475,46 @@ int runStop(bool asJson) {
         }
         stopped = 1;
     }
-    if (asJson) {
-        auto doc = MutJsonDoc::object();
-        doc.root().set("stopped", stopped > 0).set("count", stopped);
-        printJson(doc);
-    } else {
-        std::fputs(stopped > 0 ? "Stopped TailRemote.\n" : "TailRemote is not running.\n", stdout);
-        std::fflush(stdout);
-    }
+    std::fputs(stopped > 0 ? "Stopped TailRemote.\n" : "TailRemote is not running.\n", stdout);
+    std::fflush(stdout);
     return 0;
 }
 
 int runUrl() {
     auto status = fetchStatus();
     if (!status) {
-        std::fputs("TailRemote is not running. Run `tailremote start` first.\n", stderr);
-        return 1;
+        return fail("TailRemote is not running. Run `tailremote start` first.");
     }
     auto url = status->root().str("url");
     if (url.empty()) {
         auto reason = status->root().str("networkError");
-        std::fprintf(stderr, "%s\n", reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason.c_str());
-        return 1;
+        return fail(reason.empty() ? "Tailscale HTTPS URL is not ready yet." : reason);
     }
     std::fprintf(stdout, "%s\n", url.c_str());
     std::fflush(stdout);
     return 0;
 }
 
-int runStatus(bool asJson) {
+int runStatus() {
     auto status = fetchStatus();
     if (!status) {
-        if (asJson) {
-            auto doc = MutJsonDoc::object();
-            doc.root().set("running", false).set("ready", false)
-                .addArr("actionRequired").push("Run `tailremote start` to launch the host.");
-            printJson(doc);
-            return 1;
+        std::fputs("Status:   Not running\n", stderr);
+        auto peers = discoverPeerLines();
+        if (!peers.error.empty()) {
+            std::fprintf(stderr, "Peers:    unavailable (%s)\n", peers.error.c_str());
+        } else if (peers.lines.empty()) {
+            std::fputs("Peers:    none\n", stderr);
+        } else {
+            std::fputs("Peers:\n", stderr);
+            for (const auto& line : peers.lines) {
+                std::fprintf(stderr, "  - %s\n", line.c_str());
+            }
         }
-        std::fputs("TailRemote is not running. Run `tailremote start` to launch it.\n", stderr);
+        std::fputs("\nAction required:\n  - TailRemote is not running. Run `tailremote start`.\n", stderr);
+        std::fflush(stderr);
         return 1;
     }
-    return emitStatus(*status, asJson);
-}
-
-int runDevices(bool asJson) {
-    auto res = readTailnet();
-    if (!res.ok()) {
-        return fail(res.error.empty() ? "Could not query Tailscale." : res.error, asJson);
-    }
-    auto found = availableDesktops(res.net.peers);
-    if (asJson) {
-        auto doc = MutJsonDoc::object();
-        auto devices = doc.root().addArr("devices");
-        for (const auto& peer : found) {
-            if (peer.dns.empty()) continue;
-            auto row = devices.pushObj();
-            row.set("id", peer.id.empty() ? peer.dns : peer.id)
-               .set("name", peer.name.empty() ? peer.dns : peer.name)
-               .set("online", true)
-               .set("os", peer.os)
-               .set("url", "https://" + peer.dns + ":7443");
-            if (peer.latencyMs) row.set("latencyMs", *peer.latencyMs);
-            if (!peer.networkPath.empty()) row.set("networkPath", peer.networkPath);
-        }
-        printJson(doc);
-        return 0;
-    }
-    bool any = false;
-    for (const auto& peer : found) {
-        if (peer.dns.empty()) continue;
-        any = true;
-        std::fprintf(stdout, "%s\tonline\thttps://%s:7443\n",
-                     peer.name.empty() ? "Unknown" : peer.name.c_str(), peer.dns.c_str());
-    }
-    if (!any) {
-        std::fputs("No other TailRemote devices online.\n", stdout);
-    }
-    std::fflush(stdout);
-    return 0;
+    return emitStatus(*status, true);
 }
 
 std::optional<int> parseIntStrict(std::string_view s) {
@@ -581,9 +534,9 @@ std::optional<int> intFlag(const std::string& name, const std::vector<std::strin
     return std::nullopt;
 }
 
-int runDirect(const std::vector<std::string>& args, bool asJson) {
+int runDirect(const std::vector<std::string>& args) {
     if (args.size() < 3) {
-        return fail("Usage: tailremote direct on [--port N] | off | rotate-token [--json]", asJson);
+        return fail("Usage: tailremote direct on [--port N] | off | rotate-token");
     }
     const std::string& action = args[2];
     auto payloadDoc = MutJsonDoc::object();
@@ -604,7 +557,7 @@ int runDirect(const std::vector<std::string>& args, bool asJson) {
         rotateToken = true;
         payloadDoc.root().set("rotateToken", true);
     } else {
-        return fail("Unknown direct subcommand: " + action, asJson);
+        return fail("Unknown direct subcommand: " + action);
     }
 
     auto res = localApi(L"POST", L"/api/direct", payloadDoc.dump(), 10000);
@@ -613,107 +566,93 @@ int runDirect(const std::vector<std::string>& args, bool asJson) {
             return fail(res.winHttpError == ERROR_WINHTTP_TIMEOUT
                             ? "Timed out waiting for TailRemote host to update Direct Network settings."
                             : ("Could not communicate with TailRemote host (WinHTTP error " +
-                               std::to_string(res.winHttpError) + ")."),
-                        asJson);
+                               std::to_string(res.winHttpError) + ")."));
         }
         DirectConfig cfg = loadDirectConfig();
         if (setEnabled) cfg.enabled = *setEnabled;
         if (setPort) {
             if (!isValidDirectPort(*setPort))
-                return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).", asJson);
+                return fail("Direct port must be between 1024 and 65535 (excluding 7443 and 17581).");
             cfg.port = static_cast<uint16_t>(*setPort);
         }
         if (rotateToken || (cfg.enabled && cfg.token.empty())) {
             std::string tokErr;
             cfg.token = generateDirectToken(&tokErr);
-            if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr, asJson);
+            if (cfg.token.empty()) return fail(tokErr.empty() ? "Failed to generate random token" : tokErr);
         }
         std::string saveErr;
         if (!saveDirectConfig(cfg, &saveErr)) {
-            return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr, asJson);
+            return fail(saveErr.empty() ? "Could not save Direct Network settings." : saveErr);
         }
-        auto obj = directStatusDoc(cfg, "", true);
-        obj.root().set("hostRunning", false);
-        if (asJson) {
-            printJson(obj);
-        } else {
-            std::fprintf(stdout, "Direct Network %s (port %d; starts on next `tailremote start`).\n",
-                         cfg.enabled ? "enabled" : "disabled", cfg.port);
-            if (cfg.enabled && !cfg.token.empty()) {
-                auto ifaces = listDirectInterfaces();
-                if (!ifaces.empty()) {
-                    auto u = directShareURL(ifaces.front().address, cfg.port, cfg.token);
-                    std::fprintf(stdout, "URL: %s\n", u.c_str());
+        std::fprintf(stdout, "Direct:   %s (port %d; starts on next `tailremote start`)\n",
+                     cfg.enabled ? "enabled" : "disabled", cfg.port);
+        if (cfg.enabled && !cfg.token.empty()) {
+            auto ifaces = listDirectInterfaces();
+            if (!ifaces.empty()) {
+                std::fputs("URLs:\n", stdout);
+                for (const auto& iface : ifaces) {
+                    auto u = directShareURL(iface.address, cfg.port, cfg.token);
+                    std::fprintf(stdout, "  - %s\n", u.c_str());
                 }
             }
-            std::fflush(stdout);
         }
+        std::fflush(stdout);
         return 0;
     }
 
     auto parsed = JsonDoc::parse(res.body);
     if (res.status != 200 || !parsed.isObject()) {
         std::string err = parsed.isObject() ? parsed.root().str("error") : "";
-        return fail(err.empty() ? "Could not update Direct Network settings." : err, asJson);
+        return fail(err.empty() ? "Could not update Direct Network settings." : err);
     }
-    if (asJson) {
-        printJson(parsed);
-    } else {
-        bool enabled = parsed.root().boolean("enabled", false);
-        int port = parsed.root().i32("port", int(DirectConfig::kDefaultPort));
-        std::fprintf(stdout, "Direct Network: %s (port %d)\n", enabled ? "enabled" : "disabled", port);
-        if (enabled) {
-            parsed["urls"].forEachArray([](JsonVal u) {
-                if (u.isString()) std::fprintf(stdout, "  %s\n", u.str().c_str());
-            });
-        }
-        std::fflush(stdout);
+    bool enabled = parsed.root().boolean("enabled", false);
+    int port = parsed.root().i32("port", int(DirectConfig::kDefaultPort));
+    std::fprintf(stdout, "Direct:   %s (port %d)\n", enabled ? "enabled" : "disabled", port);
+    if (enabled && parsed["urls"].isArray() && parsed["urls"].size() > 0) {
+        std::fputs("URLs:\n", stdout);
+        parsed["urls"].forEachArray([](JsonVal u) {
+            if (u.isString()) std::fprintf(stdout, "  - %s\n", u.str().c_str());
+        });
     }
+    std::fflush(stdout);
     return 0;
 }
-int runDisplay(const std::vector<std::string>& args, bool asJson) {
+int runDisplay(const std::vector<std::string>& args) {
     if (args.size() < 3) {
-        return fail("Usage: tailremote display <add|remove> [--width W] [--height H] [--hidpi] [--json]", asJson);
+        return fail("Usage: tailremote display <add|remove> [--width W] [--height H] [--hidpi]");
     }
     const auto& action = args[2];
     if (action == "remove") {
         auto res = localApi(L"DELETE", L"/api/displays/virtual", {}, 15000);
         if (res.status == 0) {
-            return fail("TailRemote is not running. Run `tailremote start` first.", asJson);
+            return fail("TailRemote is not running. Run `tailremote start` first.");
         }
         auto parsed = JsonDoc::parse(res.body);
         if (res.status != 200) {
             std::string err = parsed.isObject() ? parsed.root().str("error") : "";
-            return fail(err.empty() ? "Could not remove virtual display." : err, asJson);
+            return fail(err.empty() ? "Could not remove virtual display." : err);
         }
-        if (asJson) {
-            auto doc = MutJsonDoc::object();
-            doc.root().set("removed", true);
-            printJson(doc);
-        } else {
-            std::fputs("Removed virtual display.\n", stdout);
-            std::fflush(stdout);
-        }
+        std::fputs("Display:  removed\n", stdout);
+        std::fflush(stdout);
         return 0;
     }
     if (action != "add") {
-        return fail("Unknown display action `" + action + "`. Expected `add` or `remove`.", asJson);
+        return fail("Unknown display action `" + action + "`. Expected `add` or `remove`.");
     }
 
     int width = 1920, height = 1080;
     bool hiDPI = false;
     for (size_t i = 3; i < args.size(); ++i) {
-        if (args[i] == "--json") continue;
         if (args[i] == "--hidpi") { hiDPI = true; continue; }
         if ((args[i] == "--width" || args[i] == "--height") && i + 1 < args.size()) {
             const bool isW = (args[i] == "--width");
             int val = parseIntStrict(args[++i]).value_or(0);
             if (val < 640 || val > 32768) {
-                return fail("Invalid display dimension. Expected an integer between 640 and 32768.", asJson);
+                return fail("Invalid display dimension. Expected an integer between 640 and 32768.");
             }
             if (isW) width = val; else height = val;
         } else {
-            return fail("Unknown option `" + args[i] + "`.", asJson);
+            return fail("Unknown option `" + args[i] + "`.");
         }
     }
 
@@ -721,21 +660,17 @@ int runDisplay(const std::vector<std::string>& args, bool asJson) {
     payloadDoc.root().set("width", width).set("height", height).set("hiDPI", hiDPI);
     auto res = localApi(L"POST", L"/api/displays", payloadDoc.dump(), 15000);
     if (res.status == 0) {
-        return fail("TailRemote is not running. Run `tailremote start` first.", asJson);
+        return fail("TailRemote is not running. Run `tailremote start` first.");
     }
     auto parsed = JsonDoc::parse(res.body);
     if (res.status != 200 || !parsed.isObject()) {
         std::string err = parsed.isObject() ? parsed.root().str("error") : "";
-        return fail(err.empty() ? "Could not create virtual display." : err, asJson);
+        return fail(err.empty() ? "Could not create virtual display." : err);
     }
-    if (asJson) {
-        printJson(parsed);
-    } else {
-        std::fprintf(stdout, "Virtual display ready: %dx%d (%dx%d px)\n",
-                     parsed.root().i32("width", width), parsed.root().i32("height", height),
-                     parsed.root().i32("pixelWidth", width), parsed.root().i32("pixelHeight", height));
-        std::fflush(stdout);
-    }
+    std::fprintf(stdout, "Display:  %dx%d (%dx%d px)\n",
+                 parsed.root().i32("width", width), parsed.root().i32("height", height),
+                 parsed.root().i32("pixelWidth", width), parsed.root().i32("pixelHeight", height));
+    std::fflush(stdout);
     return 0;
 }
 } // namespace
@@ -755,8 +690,8 @@ std::vector<std::string> commandLineArgs() {
 bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
-    return cmd == "start" || cmd == "stop" || cmd == "open" || cmd == "url" || cmd == "status" ||
-           cmd == "devices" || cmd == "direct" || cmd == "display" || cmd == "help" || cmd == "--help" || cmd == "-h";
+    return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
+           cmd == "direct" || cmd == "display" || cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
 int runCli(const std::vector<std::string>& args, bool attachConsole) {
@@ -767,19 +702,16 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
         return 0;
     }
     const auto& cmd = args[1];
-    bool asJson = std::find(args.begin() + 2, args.end(), "--json") != args.end();
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {
         printHelp();
         return 0;
     }
-    if (cmd == "start") return runStart(asJson);
-    if (cmd == "stop") return runStop(asJson);
-    if (cmd == "open") return runOpen(asJson);
+    if (cmd == "start") return runStart();
+    if (cmd == "stop") return runStop();
     if (cmd == "url") return runUrl();
-    if (cmd == "status") return runStatus(asJson);
-    if (cmd == "devices") return runDevices(asJson);
-    if (cmd == "direct") return runDirect(args, asJson);
-    if (cmd == "display") return runDisplay(args, asJson);
+    if (cmd == "status") return runStatus();
+    if (cmd == "direct") return runDirect(args);
+    if (cmd == "display") return runDisplay(args);
     printHelp();
     return 2;
 }
