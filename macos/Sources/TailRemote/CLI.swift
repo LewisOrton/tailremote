@@ -366,8 +366,26 @@ enum TailRemoteCLI {
         } else {
             print("Direct:   disabled")
         }
-        print("Displays: \(displays.count)")
-        print("Sessions: \(status["connections"] as? Int ?? 0)")
+        if displays.isEmpty {
+            print("Displays: none")
+        } else {
+            print("Displays:")
+            for d in displays {
+                print("  - \(formatDisplayLine(d))")
+            }
+        }
+        let sessions = status["sessions"] as? [[String: Any]] ?? []
+        let connections = status["connections"] as? Int ?? 0
+        if !sessions.isEmpty {
+            print("Sessions:")
+            for sess in sessions {
+                print("  - \(formatSessionLine(sess))")
+            }
+        } else if connections > 0 {
+            print("Sessions: \(connections)")
+        } else {
+            print("Sessions: none")
+        }
         if includePeers {
             let peers = discoverPeerLines()
             if let error = peers.error, !error.isEmpty {
@@ -397,6 +415,92 @@ enum TailRemoteCLI {
             print("\nHelp:     https://tailremote.com/SKILL.md")
         }
         return 0
+    }
+
+    private static func formatDisplayLine(_ display: [String: Any]) -> String {
+        let rawName = (display["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackID = (display["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (rawName?.isEmpty == false ? rawName! : (fallbackID?.isEmpty == false ? fallbackID! : "Display"))
+
+        let width = (display["width"] as? Int) ?? (display["width"] as? Double).map(Int.init) ?? 0
+        let height = (display["height"] as? Int) ?? (display["height"] as? Double).map(Int.init) ?? 0
+        let pixelWidth = (display["pixelWidth"] as? Int) ?? (display["pixelWidth"] as? Double).map(Int.init) ?? 0
+        let pixelHeight = (display["pixelHeight"] as? Int) ?? (display["pixelHeight"] as? Double).map(Int.init) ?? 0
+
+        let rate: Double
+        if let r = display["refreshRate"] as? Double {
+            rate = r
+        } else if let r = display["refreshRate"] as? Int {
+            rate = Double(r)
+        } else {
+            rate = 0
+        }
+        let hz = Int(rate.rounded())
+
+        var meta: [String] = []
+        if width > 0 && height > 0 {
+            meta.append("\(width)x\(height)")
+        }
+        if pixelWidth > 0 && pixelHeight > 0 && (pixelWidth != width || pixelHeight != height) {
+            meta.append("\(pixelWidth)x\(pixelHeight) px")
+        }
+        if hz > 0 {
+            meta.append("\(hz)Hz")
+        }
+        if (display["primary"] as? Bool) == true { meta.append("primary") }
+        if (display["isVirtual"] as? Bool) == true { meta.append("virtual") }
+        if (display["hdr"] as? Bool) == true { meta.append("HDR") }
+        if let gpu = (display["gpu"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !gpu.isEmpty {
+            meta.append(gpu)
+        }
+        return meta.isEmpty ? name : "\(name) (\(meta.joined(separator: ", ")))"
+    }
+
+    private static func formatSessionLine(_ session: [String: Any]) -> String {
+        let width = (session["width"] as? Int) ?? (session["width"] as? Double).map(Int.init) ?? 0
+        let height = (session["height"] as? Int) ?? (session["height"] as? Double).map(Int.init) ?? 0
+        let fpsVal: Double
+        if let f = session["fps"] as? Double {
+            fpsVal = f
+        } else if let f = session["fps"] as? Int {
+            fpsVal = Double(f)
+        } else {
+            fpsVal = 0
+        }
+        let fps = Int(fpsVal.rounded())
+        let encoder = (session["encoder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let codec = (session["codec"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let networkPath = (session["networkPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDirect = (session["direct"] as? Bool) == true
+        let connectionState = (session["connectionState"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var meta: [String] = []
+        if width > 0 && height > 0 {
+            meta.append("\(width)x\(height)")
+        }
+        if fps > 0 {
+            meta.append("\(fps)fps")
+        }
+        if let encoder, !encoder.isEmpty {
+            meta.append(encoder)
+        } else if let codec, !codec.isEmpty {
+            meta.append(codec)
+        }
+        if let networkPath, !networkPath.isEmpty {
+            meta.append(networkPath)
+        } else if isDirect {
+            meta.append("direct")
+        }
+        if let connectionState, !connectionState.isEmpty {
+            meta.append(connectionState)
+        }
+        if !meta.isEmpty {
+            return meta.joined(separator: ", ")
+        }
+        if let id = (session["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            return id
+        }
+        return "active"
     }
 
     private enum LocalRequestResult {

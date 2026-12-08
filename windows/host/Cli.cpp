@@ -9,6 +9,7 @@
 #include "Json.h"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <thread>
@@ -204,8 +205,100 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     } else {
         std::fputs("Direct:   disabled\n", stdout);
     }
-    std::fprintf(stdout, "Displays: %zu\n", displays.size());
-    std::fprintf(stdout, "Sessions: %d\n", status.i32("connections", 0));
+    if (!displays.isArray() || displays.size() == 0) {
+        std::fputs("Displays: none\n", stdout);
+    } else {
+        std::fputs("Displays:\n", stdout);
+        displays.forEachArray([](JsonVal d) {
+            std::string dispName = d.str("name");
+            if (dispName.empty()) dispName = d.str("id");
+            if (dispName.empty()) dispName = "Display";
+            const int width = d.i32("width", 0);
+            const int height = d.i32("height", 0);
+            const int pixelWidth = d.i32("pixelWidth", 0);
+            const int pixelHeight = d.i32("pixelHeight", 0);
+            const int hz = static_cast<int>(std::lround(d.num("refreshRate", 0.0)));
+
+            std::vector<std::string> meta;
+            if (width > 0 && height > 0) {
+                meta.push_back(std::to_string(width) + "x" + std::to_string(height));
+            }
+            if (pixelWidth > 0 && pixelHeight > 0 && (pixelWidth != width || pixelHeight != height)) {
+                meta.push_back(std::to_string(pixelWidth) + "x" + std::to_string(pixelHeight) + " px");
+            }
+            if (hz > 0) {
+                meta.push_back(std::to_string(hz) + "Hz");
+            }
+            if (d.boolean("primary", false)) meta.push_back("primary");
+            if (d.boolean("isVirtual", false)) meta.push_back("virtual");
+            if (d.boolean("hdr", false)) meta.push_back("HDR");
+            const std::string gpu = d.str("gpu");
+            if (!gpu.empty()) meta.push_back(gpu);
+
+            if (meta.empty()) {
+                std::fprintf(stdout, "  - %s\n", dispName.c_str());
+            } else {
+                std::string joined;
+                for (size_t i = 0; i < meta.size(); ++i) {
+                    if (i > 0) joined += ", ";
+                    joined += meta[i];
+                }
+                std::fprintf(stdout, "  - %s (%s)\n", dispName.c_str(), joined.c_str());
+            }
+        });
+    }
+    auto sessions = status["sessions"];
+    const int connections = status.i32("connections", 0);
+    if (sessions.isArray() && sessions.size() > 0) {
+        std::fputs("Sessions:\n", stdout);
+        sessions.forEachArray([](JsonVal sess) {
+            const int width = sess.i32("width", 0);
+            const int height = sess.i32("height", 0);
+            const int fps = static_cast<int>(std::lround(sess.num("fps", 0.0)));
+            const std::string encoder = sess.str("encoder");
+            const std::string codec = sess.str("codec");
+            const std::string networkPath = sess.str("networkPath");
+            const bool isDirect = sess.boolean("direct", false);
+            const std::string connState = sess.str("connectionState");
+
+            std::vector<std::string> meta;
+            if (width > 0 && height > 0) {
+                meta.push_back(std::to_string(width) + "x" + std::to_string(height));
+            }
+            if (fps > 0) {
+                meta.push_back(std::to_string(fps) + "fps");
+            }
+            if (!encoder.empty()) {
+                meta.push_back(encoder);
+            } else if (!codec.empty()) {
+                meta.push_back(codec);
+            }
+            if (!networkPath.empty()) {
+                meta.push_back(networkPath);
+            } else if (isDirect) {
+                meta.push_back("direct");
+            }
+            if (!connState.empty()) {
+                meta.push_back(connState);
+            }
+
+            if (!meta.empty()) {
+                std::string joined;
+                for (size_t i = 0; i < meta.size(); ++i) {
+                    if (i > 0) joined += ", ";
+                    joined += meta[i];
+                }
+                std::fprintf(stdout, "  - %s\n", joined.c_str());
+            } else {
+                const std::string id = sess.str("id");
+                std::fprintf(stdout, "  - %s\n", id.empty() ? "active" : id.c_str());
+            }
+        });
+    } else if (connections > 0) {
+        std::fprintf(stdout, "Sessions: %d\n", connections);
+    } else {
+        std::fputs("Sessions: none\n", stdout);
+    }
     if (includePeers) {
         auto peers = discoverPeerLines();
         if (!peers.error.empty()) {
