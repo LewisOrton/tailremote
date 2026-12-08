@@ -48,18 +48,18 @@ export let stopSession;
 export let connect;
 export let retireOnPageHide;
 
-export function initSession(
+export function initSession({
   touchViewer,
   getHost,
   getDisplay,
   getPrefs,
   refreshSound,
   scheduleHide,
-  onFirstVideoPlaying,
-  createDisplayConfigHandler,
+  onFirstFrame,
+  onDisplayChange,
   getInput,
   getTransfer,
-) {
+}) {
   const video = $('screen');
   const stage = $('stage');
   const panel = $('panel');
@@ -215,7 +215,7 @@ export function initSession(
       };
       current = session;
       startSlowConnectDiag(session);
-      const onDisplayConfigChanged = createDisplayConfigHandler(session);
+      const onDisplayConfigChanged = onDisplayChange(session);
       const directionSwitched = () => {
         if (current !== session) return;
         suppressAutoReconnect = true;
@@ -505,7 +505,7 @@ export function initSession(
     $('connection').hidden = true;
     refreshSound();
     if (!panel.open) stage.focus({ preventScroll: true });
-    onFirstVideoPlaying();
+    onFirstFrame();
   };
 
   const recoverConnection = (event) => {

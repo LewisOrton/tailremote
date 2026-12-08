@@ -18,10 +18,13 @@ import {
 } from './overlay.js';
 import {
   claimTab,
+  clearConnectOverlay,
   codecName,
   connect,
   current,
   initSession,
+  lastConnState,
+  lastIceState,
   resetStartupRecovery,
   retireOnPageHide,
   setSuppressAutoReconnect,
@@ -406,15 +409,25 @@ function startViewer() {
     };
   }
 
-  initOverlay(getHost, getPrefs, () => panels, () => transfer, reveal, load);
-  initSession(
+  initOverlay({
+    getHost,
+    getPrefs,
+    getPanels: () => panels,
+    getTransfer: () => transfer,
+    getCurrent,
+    getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
+    clearConnectOverlay: () => clearConnectOverlay(),
+    reveal,
+    load,
+  });
+  initSession({
     touchViewer,
     getHost,
     getDisplay,
     getPrefs,
     refreshSound,
     scheduleHide,
-    () => {
+    onFirstFrame: () => {
       if (!hasPlayedFirstFrame) {
         hasPlayedFirstFrame = true;
         initialHideUntil = performance.now() + 2800;
@@ -423,10 +436,10 @@ function startViewer() {
         scheduleHide();
       }
     },
-    createDisplayConfigHandler,
-    () => input,
-    () => transfer,
-  );
+    onDisplayChange: createDisplayConfigHandler,
+    getInput: () => input,
+    getTransfer: () => transfer,
+  });
 
   $('revealBar').onclick = () => reveal();
   $('switchDirection').onclick = () => connect(true);

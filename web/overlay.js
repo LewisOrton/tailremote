@@ -1,7 +1,6 @@
 import { api } from './api.js';
 import { getLanguage, setHostLanguage, t } from './i18n.js';
 import { formatNetworkPath } from './panels.js';
-import { clearConnectOverlay, current, lastConnState, lastIceState } from './session.js';
 
 export const $ = (id) => document.getElementById(id);
 
@@ -92,7 +91,17 @@ export function clearCompletedUpdateVersion() {
   completedUpdateVersion = null;
 }
 
-export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, load) {
+export function initOverlay({
+  getHost,
+  getPrefs,
+  getPanels,
+  getTransfer,
+  getCurrent,
+  getConnStates,
+  clearConnectOverlay,
+  reveal,
+  load,
+}) {
   const stage = $('stage');
   const touchCursor = $('touchCursor');
   let updatePollTimer;
@@ -120,10 +129,11 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
       clearTimeout(updatePollTimer);
       sessionStorage.removeItem('tailremote-updated-version');
       completedUpdateVersion = null;
-      if (current?.pc.connectionState === 'connected') {
+      const session = getCurrent();
+      if (session?.pc.connectionState === 'connected') {
         $('connection').hidden = true;
         $('connectionSub').hidden = true;
-        current.armFirstFrameWatchdog?.();
+        session.armFirstFrameWatchdog?.();
       } else showConnection(t('update.failed'), true, {
         context: 'Host update',
         error: update.error || 'Update failed',
@@ -204,7 +214,7 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
     }
     const sampleHud = async () => {
       if (document.visibilityState !== 'visible') return;
-      const session = current;
+      const session = getCurrent();
       if (!session) {
         setRevealNetState('ok');
         setRevealRelayState('');
@@ -223,7 +233,7 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
           hudPathFetchedAt = nowMs;
           api('/api/sessions/' + encodeURIComponent(session.id) + '/stats')
             .then((rec) => {
-              if (current !== session) return;
+              if (getCurrent() !== session) return;
               hudPath = rec.networkPath || '';
               setRevealRelayState(hudPath);
             })
@@ -232,7 +242,7 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
       }
       try {
         const report = await session.pc.getStats();
-        if (session !== current) return;
+        if (session !== getCurrent()) return;
         let videoIn, codec, pair;
         for (const s of report.values()) {
           if (s.type === 'inbound-rtp' && s.kind === 'video') videoIn = s;
@@ -298,11 +308,13 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
     const version = host?.update?.current || host?.version || 'unknown';
     const ctx = redactToken(diag.context || 'Web Viewer');
     const err = redactToken(diag.error || 'Unknown error');
+    const session = getCurrent();
+    const { ice, conn } = getConnStates();
     const statusParts = [
       `url=${redactToken(location.href)}`,
       `hostPlatform=${host?.platform || 'unknown'}`,
-      `ice=${current?.pc?.iceConnectionState || lastIceState}`,
-      `conn=${current?.pc?.connectionState || lastConnState}`,
+      `ice=${session?.pc?.iceConnectionState || ice}`,
+      `conn=${session?.pc?.connectionState || conn}`,
     ];
     if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, bitrate=${prefs.maxBitrate}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
@@ -354,7 +366,7 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
   startSlowConnectDiag = (session) => {
     clearSlowConnect();
     const updateDiag = async () => {
-      if (hostUpdating || current !== session || $('connection').hidden || $('connection').classList.contains('failed')) {
+      if (hostUpdating || getCurrent() !== session || $('connection').hidden || $('connection').classList.contains('failed')) {
         clearSlowConnect();
         return;
       }
@@ -371,7 +383,7 @@ export function initOverlay(getHost, getPrefs, getPanels, getTransfer, reveal, l
           }
         }
       } catch {}
-      if (hostUpdating || current !== session || $('connection').hidden || $('connection').classList.contains('failed')) return;
+      if (hostUpdating || getCurrent() !== session || $('connection').hidden || $('connection').classList.contains('failed')) return;
       const sub = $('connectionSub');
       if (ice !== 'connected' && ice !== 'completed') {
         sub.textContent = t('conn.diagIce', { state: ice });
