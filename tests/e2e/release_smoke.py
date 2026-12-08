@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Cross-platform pre-release E2E smoke gate for TailRemote.
 
-Verifies four release-blocking invariants against a running TailRemote host
+Verifies release-blocking invariants against a running TailRemote host
 using Headless Chrome over CDP (zero third-party Python dependencies):
 
   1. Page & Assets  - 0 JS console.error / pageerror and 0 HTTP >= 400 responses
-  2. Video WebRTC   - inbound-rtp video framesDecoded >= 15 and frameWidth > 0
-  3. Audio 440Hz    - inbound-rtp audio packetsReceived >= 20, bytesReceived >= 1000,
-                      totalAudioEnergy > 0.001 (or audioLevel > 0.01), and Web Audio
+  2. Video WebRTC   - inbound-rtp video framesDecoded >= 15 and
+                      frameWidth >= min(1280, expected_pixel_width)
+  3. Audio 440Hz    - inbound-rtp audio delta packets >= 20, bytes >= 1000,
+                      energy > 0.001 (or audioLevel > 0.01), and Web Audio
                       AnalyserNode FFT peak within 440 Hz +/- 35 Hz
   4. Binary Input   - DataChannel opens and sends a 10-byte 0x01 mouse-move frame
                       cleanly without DataChannel error or session drop
+  5. CLI 0-JSON     - `tailremote status` exits 0 with human-readable output
+                      (local host or `--cli <path>`)
 
 Usage:
   python3 tests/e2e/release_smoke.py --url http://127.0.0.1:17581
@@ -521,6 +524,7 @@ class CheckResult:
     passed: bool
     detail: str
     skipped: bool = False
+    status_label: str | None = None
 
 
 @dataclass
@@ -701,15 +705,39 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         results.append(CheckResult("1. Page & Assets", c1_ok, c1_detail))
 
         # ---- Check 2: Video WebRTC ----
+        expected_pixel_width = 1280
+        try:
+            display_info = cdp.evaluate(
+                """(async () => {
+                  const resp = await fetch('/api/status', { cache: 'no-store' });
+                  if (!resp.ok) return null;
+                  const data = await resp.json();
+                  const displays = Array.isArray(data?.displays) ? data.displays : [];
+                  const parts = location.pathname.split('/');
+                  const routeId = parts[1] === 'display' ? decodeURIComponent(parts[2] || '') : null;
+                  const active = (routeId && displays.find(d => d.id === routeId))
+                    || displays.find(d => d.primary)
+                    || displays[0];
+                  return active ? { pixelWidth: active.pixelWidth || active.width || 0 } : null;
+                })()""",
+                session_id,
+            ) or {}
+            pw = int(display_info.get("pixelWidth") or 0)
+            if pw > 0:
+                expected_pixel_width = pw
+        except Exception:
+            pass
+
+        min_width = min(1280, expected_pixel_width)
         frames_decoded = int(video_stats.get("framesDecoded") or 0)
         frame_w = int(video_stats.get("frameWidth") or 0)
         frame_h = int(video_stats.get("frameHeight") or 0)
         conn_state = str(video_stats.get("state") or "unknown")
         codec = str(video_stats.get("codec") or "unknown")
-        c2_ok = conn_state == "connected" and frames_decoded >= 15 and frame_w > 0
+        c2_ok = conn_state == "connected" and frames_decoded >= 15 and frame_w >= min_width
         c2_detail = (
             f"state={conn_state}, framesDecoded={frames_decoded}, "
-            f"resolution={frame_w}x{frame_h}, codec={codec}"
+            f"resolution={frame_w}x{frame_h} (minWidth>={min_width}), codec={codec}"
         )
         results.append(CheckResult("2. Video WebRTC", c2_ok, c2_detail))
 
@@ -1018,6 +1046,9 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
             )
         results.append(CheckResult("4. Binary Input", c4_ok, c4_detail))
 
+        # ---- Check 5: CLI 0-JSON ----
+        results.append(run_cli_smoke(args))
+
         return results
     finally:
         if cdp is not None:
@@ -1045,6 +1076,53 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         shutil.rmtree(profile_dir, ignore_errors=True)
 
 
+def run_cli_smoke(args: argparse.Namespace) -> CheckResult:
+    """Verify `tailremote status` outputs human-readable text (never raw JSON)."""
+    if not args.cli and not is_loopback_url(args.url):
+        return CheckResult(
+            "5. CLI 0-JSON",
+            True,
+            "remote URL without --cli",
+            skipped=True,
+            status_label="SKIP",
+        )
+
+    cli_path = args.cli or shutil.which("tailremote")
+    if not cli_path:
+        return CheckResult("5. CLI 0-JSON", False, "tailremote binary not found on PATH (pass --cli)")
+
+    try:
+        proc = subprocess.run(
+            [cli_path, "status"],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+        )
+    except Exception as exc:
+        return CheckResult("5. CLI 0-JSON", False, f"failed to run {cli_path} status: {exc}")
+
+    stdout = proc.stdout or ""
+    stripped = stdout.lstrip()
+    required = ("Status:", "Displays:", "Sessions:", "Peers:")
+    missing = [token for token in required if token not in stdout]
+    is_json = stripped.startswith("{")
+    ok = proc.returncode == 0 and not is_json and not missing
+
+    if ok:
+        detail = f"exit=0, human-readable ({'/'.join(t.rstrip(':') for t in required)})"
+    else:
+        reasons = []
+        if proc.returncode != 0:
+            err_line = (proc.stderr or stdout).strip().splitlines()[:1]
+            reasons.append(f"exit={proc.returncode}" + (f" ({err_line[0][:120]})" if err_line else ""))
+        if is_json:
+            reasons.append("stdout starts with '{' (raw JSON)")
+        if missing:
+            reasons.append(f"missing {','.join(missing)}")
+        detail = "; ".join(reasons)
+    return CheckResult("5. CLI 0-JSON", ok, detail)
+
+
 def print_summary(url: str, results: list[CheckResult], elapsed_s: float) -> None:
     print()
     print(f"TailRemote Pre-Release E2E Smoke Gate ({url}) [{elapsed_s:.2f}s]")
@@ -1052,12 +1130,15 @@ def print_summary(url: str, results: list[CheckResult], elapsed_s: float) -> Non
     print(f"{'CHECK':<22} {'STATUS':<8} DETAILS")
     print("-" * 92)
     for r in results:
-        status = "PASS" if r.passed else "FAIL"
-        if r.skipped and r.passed:
-            status = "PASS*"
+        if r.status_label:
+            status = r.status_label
+        else:
+            status = "PASS" if r.passed else "FAIL"
+            if r.skipped and r.passed:
+                status = "PASS*"
         print(f"{r.name:<22} {status:<8} {r.detail}")
     print("-" * 92)
-    all_ok = all(r.passed for r in results) and len(results) == 4
+    all_ok = all(r.passed for r in results) and len(results) == 5
     print(f"OVERALL: {'PASS' if all_ok else 'FAIL'} ({sum(1 for r in results if r.passed)}/{len(results)} passed)")
     print()
 
@@ -1067,6 +1148,7 @@ def main() -> int:
     parser.add_argument("--url", required=True, help="Viewer URL (e.g. http://127.0.0.1:17581 or https://<host>.ts.net:7443)")
     parser.add_argument("--skip-audio-tone", action="store_true", help="Skip playing the 440Hz tone (e.g. remote host without audio playback)")
     parser.add_argument("--tone-cmd", default=None, help="Custom shell command to play a 440Hz tone on the host (e.g. over SSH)")
+    parser.add_argument("--cli", default=None, help="Explicit path to tailremote CLI binary for Check 5")
     parser.add_argument("--chrome", default=None, help="Explicit path to Chrome/Chromium executable")
     parser.add_argument("--timeout", type=float, default=20.0, help="Connection/page timeout in seconds (default: 20)")
     parser.add_argument("--headed", action="store_true", help="Run Chrome with a visible window for debugging")
@@ -1081,7 +1163,7 @@ def main() -> int:
 
     elapsed = time.monotonic() - start
     print_summary(args.url, results, elapsed)
-    return 0 if (len(results) == 4 and all(r.passed for r in results)) else 1
+    return 0 if (len(results) == 5 and all(r.passed for r in results)) else 1
 
 
 if __name__ == "__main__":
