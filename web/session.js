@@ -17,6 +17,8 @@ import {
 } from './overlay.js';
 
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
+const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
+const AUTO_RECONNECT_MAX_MS = 120000;
 
 export function codecName(name) {
   return String(name)
@@ -68,6 +70,7 @@ export function initSession({
   let autoReconnectTimer = null;
   let disconnectTimer = null;
   let autoReconnectAttempts = 0;
+  let autoReconnectStartedAt = 0;
   let pendingReconnect = false;
   let suppressAutoReconnect = false;
   let startupRecoveryAttempts = 0;
@@ -83,7 +86,10 @@ export function initSession({
     clearTimeout(disconnectTimer);
     disconnectTimer = null;
     pendingReconnect = false;
-    if (resetAttempts) autoReconnectAttempts = 0;
+    if (resetAttempts) {
+      autoReconnectAttempts = 0;
+      autoReconnectStartedAt = 0;
+    }
   }
 
   function scheduleAutoReconnect(fallbackMessage) {
@@ -96,7 +102,12 @@ export function initSession({
       pendingReconnect = true;
       return true;
     }
-    if (autoReconnectAttempts >= AUTO_RECONNECT_DELAYS.length) {
+    const now = Date.now();
+    if (!autoReconnectStartedAt) autoReconnectStartedAt = now;
+    const delay = autoReconnectAttempts < AUTO_RECONNECT_DELAYS.length
+      ? AUTO_RECONNECT_DELAYS[autoReconnectAttempts]
+      : AUTO_RECONNECT_STEADY_DELAY_MS;
+    if (autoReconnectAttempts > 0 && (now - autoReconnectStartedAt) + delay > AUTO_RECONNECT_MAX_MS) {
       clearAutoReconnect(true);
       showConnection(t('conn.lost'), true, {
         context: 'Web Viewer reconnect',
@@ -104,7 +115,7 @@ export function initSession({
       });
       return false;
     }
-    const delay = AUTO_RECONNECT_DELAYS[autoReconnectAttempts++];
+    autoReconnectAttempts++;
     const host = getHost();
     showConnection(host?.name ? t('conn.connectingTo', { name: host.name }) : t('conn.connecting'), false);
     autoReconnectTimer = setTimeout(() => {
