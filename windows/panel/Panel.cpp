@@ -18,7 +18,7 @@ float tabAnim = 0;
 HWND tooltipHwnd = nullptr;
 bool startupShowVddGuide = false, startupManualCheck = false, startupSilentCheck = false;
 std::string appliedLanguage;
-std::optional<qrcodegen::QrCode> directQr;
+std::optional<QrCode> directQr;
 std::wstring directQrText;
 int directAddrIndex = 0;
 bool directToggleInFlight = false;
@@ -40,7 +40,7 @@ bool isPeerConnecting(const std::wstring &dns) {
 int scrollY = 0;
 bool busy = false, settingsBusy = false, serviceBusy = false;
 int width = 520, height = 434;
-std::optional<qrcodegen::QrCode> qr;
+std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
     std::vector<int> order{LangMenu, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,

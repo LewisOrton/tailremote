@@ -8,7 +8,6 @@ TailRemote incorporates or links against the following third-party open-source c
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
 | **Opus (`libopus`)** | Windows | BSD-3-Clause | https://github.com/xiph/opus |
-| **QR Code generator (`qrcodegen`)** | Windows | MIT | https://github.com/nayuki/QR-Code-generator |
 
 ### Optional Runtime Downloads (Not Bundled)
 

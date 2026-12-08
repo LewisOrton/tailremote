@@ -12,35 +12,30 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
-#include <qrcodegen.h>
+#include "MiniQr.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <vector>
 
-namespace qrcodegen {
+namespace panel_ui {
+
 struct QrCode {
-    enum class Ecc { LOW = qrcodegen_Ecc_LOW };
-    uint8_t modules[qrcodegen_BUFFER_LEN_MAX]{};
-    int getSize() const { return qrcodegen_getSize(modules); }
-    bool getModule(int x, int y) const { return qrcodegen_getModule(modules, x, y); }
-    static QrCode encodeText(const char* text, Ecc ecc) {
+    uint8_t modules[MINIQR_BUF_LEN]{};
+    int getSize() const { return miniqr_getSize(modules); }
+    bool getModule(int x, int y) const { return miniqr_getModule(modules, x, y); }
+    static QrCode encodeText(const char *text) {
         QrCode qr;
-        uint8_t temp[qrcodegen_BUFFER_LEN_MAX];
-        if (!qrcodegen_encodeText(text, temp, qr.modules,
-                                  static_cast<enum qrcodegen_Ecc>(ecc),
-                                  qrcodegen_VERSION_MIN, qrcodegen_VERSION_MAX,
-                                  qrcodegen_Mask_AUTO, true)) {
+        if (text && !miniqr_encode(reinterpret_cast<const uint8_t *>(text),
+                                   std::strlen(text), qr.modules)) {
             qr.modules[0] = 0;
         }
         return qr;
     }
 };
-} // namespace qrcodegen
-
-namespace panel_ui {
 
 using namespace panel;
 using Microsoft::WRL::ComPtr;

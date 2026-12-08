@@ -63,7 +63,6 @@ target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d
 add_executable(tailremote-probe host/probe.cpp)
 target_link_libraries(tailremote-probe PRIVATE media)
 
-set(HEADER_ROOT "" CACHE PATH "qrcodegen headers")
 set(OPUS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/.deps/opus-min" CACHE PATH "Minimal static libopus prefix")
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -74,7 +73,7 @@ find_path(OPUS_INCLUDE_DIR opus/tail_opus_celt.h PATHS "${OPUS_ROOT}/include" NO
 find_library(OPUS_LIB opus PATHS "${OPUS_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 
 add_library(rtc STATIC host/Input.cpp host/RtcMedia.cpp host/Session.cpp host/Loopback.cpp)
-target_include_directories(rtc PUBLIC "${HEADER_ROOT}" "${OPUS_INCLUDE_DIR}")
+target_include_directories(rtc PUBLIC "${OPUS_INCLUDE_DIR}")
 target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
 target_compile_options(rtc PUBLIC /utf-8)
 target_link_libraries(rtc PUBLIC media tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
@@ -83,9 +82,9 @@ target_link_libraries(rtc PUBLIC media tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
 add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HostSessionRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/I18n.cpp host/Updater.cpp host/UpdaterApply.cpp host/VirtualDisplay.cpp)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
 
-add_executable(TailRemote WIN32 host/Main.cpp Packaging/Icon.rc panel/Panel.cpp panel/PanelLayout.cpp panel/PanelDraw.cpp panel/PanelActions.cpp panel/PanelRender.cpp panel/PanelDialogs.cpp panel/PanelPopupMenu.cpp panel/PanelUia.cpp panel/app.manifest installer/Installer.cpp installer/InstallerCore.cpp installer/LzmaBcj.c "${HEADER_ROOT}/qrcodegen.c")
+add_executable(TailRemote WIN32 host/Main.cpp Packaging/Icon.rc panel/Panel.cpp panel/PanelLayout.cpp panel/PanelDraw.cpp panel/PanelActions.cpp panel/PanelRender.cpp panel/PanelDialogs.cpp panel/PanelPopupMenu.cpp panel/PanelUia.cpp panel/MiniQr.c panel/app.manifest installer/Installer.cpp installer/InstallerCore.cpp installer/LzmaBcj.c)
 tv_add_version_rc(TailRemote "TailRemote" "TailRemote" "TailRemote.exe")
-target_include_directories(TailRemote PRIVATE host panel installer "${HEADER_ROOT}")
+target_include_directories(TailRemote PRIVATE host panel installer)
 target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore)
 
 add_executable(tailremote-cli host/CliMain.c)

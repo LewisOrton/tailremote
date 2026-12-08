@@ -27,7 +27,7 @@ void activate(int id);
 void connectPeer(size_t i);
 extern bool startupShowVddGuide, startupManualCheck, startupSilentCheck;
 extern std::string appliedLanguage;
-extern std::optional<qrcodegen::QrCode> directQr;
+extern std::optional<QrCode> directQr;
 extern std::wstring directQrText;
 extern int directAddrIndex;
 extern bool directToggleInFlight;
@@ -45,7 +45,7 @@ bool isPeerConnecting(const std::wstring &dns);
 extern int scrollY;
 extern bool busy, settingsBusy, serviceBusy;
 extern int width, height;
-extern std::optional<qrcodegen::QrCode> qr;
+extern std::optional<QrCode> qr;
 
 // Convenience aliases matching Panel.cpp
 inline HWND &window = mainWindow;

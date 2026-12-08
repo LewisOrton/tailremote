@@ -12,7 +12,7 @@ shutdown timeout. The installed TailRemote service is never controlled.
 From the repository root, in PowerShell:
 
 ```powershell
-cmake -S windows -B "$env:LOCALAPPDATA\TailRemoteBuild-tailrtc\build-x64" -A x64 "-DHEADER_ROOT=$env:LOCALAPPDATA\TailRemoteBuild-tailrtc\headers" -DTAILREMOTE_HTTP_TESTS=ON
+cmake -S windows -B "$env:LOCALAPPDATA\TailRemoteBuild-tailrtc\build-x64" -A x64 -DTAILREMOTE_HTTP_TESTS=ON
 cmake --build "$env:LOCALAPPDATA\TailRemoteBuild-tailrtc\build-x64" --config Release --target TailRemote tailremote-http-test -j 4
 python tests/windows/test_http_contract.py
 ```

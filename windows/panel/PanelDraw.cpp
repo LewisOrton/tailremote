@@ -453,7 +453,7 @@ static void drawControl(int id) {
         }
     } else {
         bool primary = (id == Copy || id == DirCopyBtn);
-        const qrcodegen::QrCode *qrToDraw =
+        const QrCode *qrToDraw =
             (id == QR && qr && !compact()) ? &*qr
             : (id == DirQrBtn && directQr)         ? &*directQr
                                                            : nullptr;

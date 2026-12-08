@@ -314,7 +314,7 @@ void syncDirectControls() {
         directQrText = share;
         directQr.reset();
         if (!share.empty()) {
-            directQr = qrcodegen::QrCode::encodeText(utf8(share).c_str(), qrcodegen::QrCode::Ecc::LOW);
+            directQr = QrCode::encodeText(utf8(share).c_str());
         }
         invalidateControl(DirQrBtn);
     }
@@ -427,7 +427,7 @@ void apply(Snapshot next) {
         set(Copy, tv::i18n::tr(next.language, tv::i18n::Key::BtnCopyLink));
         qr.reset();
         if (!next.url.empty())
-            qr = qrcodegen::QrCode::encodeText(utf8(next.url).c_str(), qrcodegen::QrCode::Ecc::LOW);
+            qr = QrCode::encodeText(utf8(next.url).c_str());
         invalidateControl(QR);
     }
     const bool prevFooterIcon = dialogs.updateApplyBusy || model.updateState != "idle";
