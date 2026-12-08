@@ -1,7 +1,12 @@
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
+
 #include "tailrtc_internal.h"
 #include "test_common.h"
 
 #include <mbedtls/aes.h>
+#include <mbedtls/ecdh.h>
+#include <mbedtls/ecdsa.h>
+#include <mbedtls/ecp.h>
 #include <mbedtls/md.h>
 #include <string.h>
 
@@ -634,6 +639,87 @@ static void test_srtp_rfc3711_edge_cases(const tailrtc_srtp_keys_t *tx_keys,
     tailrtc_srtp_destroy(rx);
 }
 
+static int test_prng(void *ctx, unsigned char *buf, size_t len)
+{
+    uint64_t *state = (uint64_t *)ctx;
+    for (size_t i = 0; i < len; i++) {
+        uint64_t x = *state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        *state = x;
+        buf[i] = (unsigned char)((x * 0x2545F4914F6CDD1DULL) >> 56);
+    }
+    return 0;
+}
+
+/* Regression test: a long-lived P-256 keypair must remain usable for ECDSA,
+ * ECDH, check_pub_priv, and ecdsa_from_keypair after >32 other keypairs are
+ * generated (no fixed-size global cache eviction). */
+static void test_p256_keypair_lifetime_beyond_32(void)
+{
+    uint64_t rng_state = 0x9E3779B97F4A7C15ULL;
+    mbedtls_ecp_keypair k0, peer;
+    mbedtls_ecp_keypair_init(&k0);
+    mbedtls_ecp_keypair_init(&peer);
+
+    CHECK(mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &k0, test_prng, &rng_state) == 0);
+    CHECK(mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &peer, test_prng, &rng_state) == 0);
+
+    for (int i = 0; i < 40; i++) {
+        mbedtls_ecp_keypair tmp;
+        mbedtls_ecp_keypair_init(&tmp);
+        CHECK(mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, &tmp, test_prng, &rng_state) == 0);
+        mbedtls_ecp_keypair_free(&tmp);
+    }
+
+    /* 1. ECDSA sign + verify with k0 */
+    unsigned char digest[32];
+    for (size_t i = 0; i < sizeof(digest); i++) {
+        digest[i] = (unsigned char)(0xA0u + i);
+    }
+    mbedtls_mpi r, s;
+    mbedtls_mpi_init(&r);
+    mbedtls_mpi_init(&s);
+    CHECK(mbedtls_ecdsa_sign(&k0.grp, &r, &s, &k0.d, digest, sizeof(digest),
+                             test_prng, &rng_state) == 0);
+    CHECK(mbedtls_ecdsa_verify(&k0.grp, digest, sizeof(digest), &k0.Q, &r, &s) == 0);
+    mbedtls_mpi_free(&r);
+    mbedtls_mpi_free(&s);
+
+    /* 2. ECDH shared secret with k0 and peer must succeed and agree */
+    mbedtls_mpi z0, z1;
+    mbedtls_mpi_init(&z0);
+    mbedtls_mpi_init(&z1);
+    CHECK(mbedtls_ecdh_compute_shared(&k0.grp, &z0, &peer.Q, &k0.d,
+                                      test_prng, &rng_state) == 0);
+    CHECK(mbedtls_ecdh_compute_shared(&peer.grp, &z1, &k0.Q, &peer.d,
+                                      test_prng, &rng_state) == 0);
+    CHECK(mbedtls_mpi_cmp_mpi(&z0, &z1) == 0);
+    mbedtls_mpi_free(&z0);
+    mbedtls_mpi_free(&z1);
+
+    /* 3. mbedtls_ecp_check_pub_priv on k0 (positive and negative) */
+    CHECK(mbedtls_ecp_check_pub_priv(&k0, &k0, test_prng, &rng_state) == 0);
+    CHECK(mbedtls_ecp_check_pub_priv(&peer, &k0, test_prng, &rng_state) != 0);
+
+    /* 4. mbedtls_ecdsa_from_keypair preserves cached keypair for signing */
+    mbedtls_ecdsa_context copied;
+    mbedtls_ecdsa_init(&copied);
+    CHECK(mbedtls_ecdsa_from_keypair(&copied, &k0) == 0);
+    mbedtls_mpi_init(&r);
+    mbedtls_mpi_init(&s);
+    CHECK(mbedtls_ecdsa_sign(&copied.grp, &r, &s, &copied.d, digest, sizeof(digest),
+                             test_prng, &rng_state) == 0);
+    CHECK(mbedtls_ecdsa_verify(&k0.grp, digest, sizeof(digest), &k0.Q, &r, &s) == 0);
+    mbedtls_mpi_free(&r);
+    mbedtls_mpi_free(&s);
+    mbedtls_ecdsa_free(&copied);
+
+    mbedtls_ecp_keypair_free(&peer);
+    mbedtls_ecp_keypair_free(&k0);
+}
+
 int main(void)
 {
     CHECK(tailrtc_srtp_global_init() == 0);
@@ -721,6 +807,9 @@ int main(void)
 
     /* 6. RFC 3711 SRTP/SRTCP comprehensive edge cases */
     test_srtp_rfc3711_edge_cases(&server_keys, &client_keys);
+
+    /* 7. P-256 keypair lifetime beyond 32 generated keypairs */
+    test_p256_keypair_lifetime_beyond_32();
 
     printf("test_dtls_srtp: PASS\n");
     return 0;

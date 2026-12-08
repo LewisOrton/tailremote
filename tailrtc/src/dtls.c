@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #endif
@@ -45,7 +45,7 @@ typedef struct dtls_ch_reasm_s {
 } dtls_ch_reasm_t;
 
 struct tailrtc_dtls_s {
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
     mbedtls_entropy_context entropy;
     mbedtls_ctr_drbg_context ctr_drbg;
 #endif
@@ -84,6 +84,9 @@ struct tailrtc_dtls_s {
 
 #if defined(_WIN32)
 #define DTLS_RNG_FN     tailrtc_cng_random
+#define DTLS_RNG_CTX(d) NULL
+#elif defined(__APPLE__)
+#define DTLS_RNG_FN     tailrtc_apple_random
 #define DTLS_RNG_CTX(d) NULL
 #else
 #define DTLS_RNG_FN     mbedtls_ctr_drbg_random
@@ -362,7 +365,7 @@ tailrtc_dtls_t *tailrtc_dtls_create(void)
         return NULL;
     }
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
     mbedtls_entropy_init(&dtls->entropy);
     mbedtls_ctr_drbg_init(&dtls->ctr_drbg);
 #endif
@@ -371,7 +374,7 @@ tailrtc_dtls_t *tailrtc_dtls_create(void)
     mbedtls_ssl_config_init(&dtls->conf);
     mbedtls_ssl_init(&dtls->ssl);
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
     const char *pers = "tailrtc-dtls";
     if (mbedtls_ctr_drbg_seed(&dtls->ctr_drbg, mbedtls_entropy_func, &dtls->entropy,
                               (const unsigned char *)pers, strlen(pers)) != 0) {
@@ -403,7 +406,7 @@ void tailrtc_dtls_destroy(tailrtc_dtls_t *dtls)
     mbedtls_ssl_config_free(&dtls->conf);
     mbedtls_x509_crt_free(&dtls->cert);
     mbedtls_pk_free(&dtls->key);
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__APPLE__)
     mbedtls_ctr_drbg_free(&dtls->ctr_drbg);
     mbedtls_entropy_free(&dtls->entropy);
 #endif

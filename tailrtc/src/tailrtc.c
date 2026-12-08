@@ -14,7 +14,9 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/time.h>
+#if !defined(__APPLE__)
 #include <mbedtls/entropy.h>
+#endif
 #endif
 
 #include <mbedtls/platform_util.h>
@@ -254,6 +256,8 @@ static int random_bytes(uint8_t *out, size_t len)
 {
 #if defined(_WIN32)
     return tailrtc_cng_random(NULL, out, len) == 0 ? 0 : -1;
+#elif defined(__APPLE__)
+    return tailrtc_apple_random(NULL, out, len) == 0 ? 0 : -1;
 #else
     mbedtls_entropy_context ent;
     mbedtls_entropy_init(&ent);

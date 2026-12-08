@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAILRTC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_FILE="$TAILRTC_DIR/third_party/mbedtls_tailrtc_config.h"
+APPLE_ALT_DIR="$TAILRTC_DIR/third_party/apple_alt"
 
 MBEDTLS_VERSION="3.6.4"
 MBEDTLS_TARBALL="mbedtls-${MBEDTLS_VERSION}.tar.bz2"
@@ -15,6 +16,7 @@ CACHE_DIR="$DEPS_DIR/cache"
 SRC_PARENT="$DEPS_DIR/src"
 SRC_DIR="$SRC_PARENT/mbedtls-${MBEDTLS_VERSION}"
 BUILD_DIR="$DEPS_DIR/build-mbedtls-${MBEDTLS_VERSION}"
+BUILD_SRV_DIR="$DEPS_DIR/build-mbedtls-srv-${MBEDTLS_VERSION}"
 INSTALL_DIR="${TAILRTC_MBEDTLS_PREFIX:-$DEPS_DIR/mbedtls-min}"
 STAMP_FILE="$INSTALL_DIR/.tailrtc-mbedtls-stamp"
 
@@ -37,11 +39,20 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
 fi
 
 CONFIG_HASH="$(sha256_file "$CONFIG_FILE")"
+ALT_HASH="none"
+if [[ "$(uname -s)" == "Darwin" && -d "$APPLE_ALT_DIR" ]]; then
+    ALT_HASH=""
+    for alt_h in "$APPLE_ALT_DIR"/*.h; do
+        [[ -f "$alt_h" ]] || continue
+        ALT_HASH+="$(basename "$alt_h"):$(sha256_file "$alt_h"),"
+    done
+fi
 SCRIPT_HASH="$(sha256_file "$SCRIPT_DIR/build_mbedtls_min.sh")"
 ARCH_ID="$(uname -s)-$(uname -m)-macos${OSX_DEPLOYMENT_TARGET}"
-EXPECTED_STAMP="${MBEDTLS_VERSION}:${MBEDTLS_SHA256}:${CONFIG_HASH}:${SCRIPT_HASH}:${ARCH_ID}"
+EXPECTED_STAMP="${MBEDTLS_VERSION}:${MBEDTLS_SHA256}:${CONFIG_HASH}:${ALT_HASH}:${SCRIPT_HASH}:${ARCH_ID}"
 
 if [[ -f "$INSTALL_DIR/lib/libmbedtls.a" && \
+      -f "$INSTALL_DIR/lib/libmbedtls_srv.a" && \
       -f "$INSTALL_DIR/lib/libmbedx509.a" && \
       -f "$INSTALL_DIR/lib/libmbedcrypto.a" && \
       -f "$INSTALL_DIR/include/mbedtls/build_info.h" && \
@@ -80,12 +91,15 @@ if [[ ! -f "$TARBALL_PATH" ]]; then
     mv "$TMP_TARBALL" "$TARBALL_PATH"
 fi
 
-rm -rf "$SRC_DIR" "$BUILD_DIR"
+rm -rf "$SRC_DIR" "$BUILD_DIR" "$BUILD_SRV_DIR"
 tar -xjf "$TARBALL_PATH" -C "$SRC_PARENT"
 
 # Replace the default config header so installed headers match the compiled static libraries
 # without requiring consumers (CMakeLists.txt / Package.swift) to pass -DMBEDTLS_CONFIG_FILE.
 cp "$CONFIG_FILE" "$SRC_DIR/include/mbedtls/mbedtls_config.h"
+if [[ "$(uname -s)" == "Darwin" && -d "$APPLE_ALT_DIR" ]]; then
+    cp "$APPLE_ALT_DIR"/*.h "$SRC_DIR/include/mbedtls/"
+fi
 
 C_FLAGS="-Oz -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fvisibility=hidden -DNDEBUG"
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -119,11 +133,38 @@ cmake --build "$BUILD_DIR" --parallel "$JOBS"
 rm -rf "$INSTALL_DIR"
 cmake --install "$BUILD_DIR"
 
-# Ensure the installed mbedtls_config.h is identical to our minimal config
+# Build DTLS-server-only libmbedtls_srv.a (omits MBEDTLS_SSL_CLI_C for release Host binary)
+C_FLAGS_SRV="$C_FLAGS -DTAILRTC_DTLS_SERVER_ONLY=1"
+CMAKE_ARGS_SRV=(
+    -S "$SRC_DIR"
+    -B "$BUILD_SRV_DIR"
+    -DCMAKE_BUILD_TYPE=MinSizeRel
+    -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR"
+    -DCMAKE_C_FLAGS="$C_FLAGS_SRV"
+    -DMBEDTLS_CONFIG_FILE="$CONFIG_FILE"
+    -DENABLE_TESTING=OFF
+    -DENABLE_PROGRAMS=OFF
+    -DUSE_STATIC_MBEDTLS_LIBRARY=ON
+    -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
+    -DMBEDTLS_FATAL_WARNINGS=OFF
+)
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    CMAKE_ARGS_SRV+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$OSX_DEPLOYMENT_TARGET")
+fi
+echo "Configuring DTLS-server-only Mbed TLS ${MBEDTLS_VERSION}..."
+cmake "${CMAKE_ARGS_SRV[@]}"
+echo "Building DTLS-server-only libmbedtls_srv.a (${JOBS} jobs)..."
+cmake --build "$BUILD_SRV_DIR" --target mbedtls --parallel "$JOBS"
+cp "$BUILD_SRV_DIR/library/libmbedtls.a" "$INSTALL_DIR/lib/libmbedtls_srv.a"
+
+# Ensure the installed mbedtls_config.h and ALT headers match our minimal config
 cp "$CONFIG_FILE" "$INSTALL_DIR/include/mbedtls/mbedtls_config.h"
+if [[ "$(uname -s)" == "Darwin" && -d "$APPLE_ALT_DIR" ]]; then
+    cp "$APPLE_ALT_DIR"/*.h "$INSTALL_DIR/include/mbedtls/"
+fi
 
 printf '%s\n' "$EXPECTED_STAMP" > "$STAMP_FILE"
-rm -rf "$BUILD_DIR"
+rm -rf "$BUILD_DIR" "$BUILD_SRV_DIR"
 
 echo "Installed minimal Mbed TLS ${MBEDTLS_VERSION} to $INSTALL_DIR:"
 ls -lh "$INSTALL_DIR/lib/libmbed"*.a

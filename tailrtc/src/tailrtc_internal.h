@@ -88,6 +88,9 @@ static inline void tailrtc_mutex_unlock(tailrtc_mutex_t *m) { pthread_mutex_unlo
 
 typedef pthread_once_t tailrtc_once_t;
 #define TAILRTC_ONCE_INIT PTHREAD_ONCE_INIT
+#if defined(__APPLE__)
+int tailrtc_apple_random(void *ctx, unsigned char *buf, size_t len);
+#endif
 static inline void tailrtc_once(tailrtc_once_t *once, void (*fn)(void)) { pthread_once(once, fn); }
 
 static inline ssize_t tailrtc_sendto(tailrtc_sock_t s, const void *buf, size_t len, int flags,

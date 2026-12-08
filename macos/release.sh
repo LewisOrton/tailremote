@@ -36,7 +36,7 @@ cp -R "$app" "$staging/TailRemote.app"
 ln -s /Applications "$staging/Applications"
 
 ditto -c -k --norsrc --noextattr --keepParent "$app" "$zip_path"
-hdiutil create -volname "TailRemote" -srcfolder "$staging" -fs HFS+ -layout NONE -ov -format ULMO "$dmg_path" >/dev/null
+hdiutil create -volname "TailRemote" -srcfolder "$staging" -fs HFS+ -fsargs "-c c=64,a=16,e=16" -layout NONE -ov -format ULMO "$dmg_path" >/dev/null
 rm -rf "$staging"
 
 if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then

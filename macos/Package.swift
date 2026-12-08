@@ -63,23 +63,36 @@ let mbedtlsPrefix = mbedtlsCandidates.first(where: isMbedTLS3Prefix)
     ?? mbedtlsCandidates.first(where: { FileManager.default.fileExists(atPath: "\($0)/lib/libmbedtls.a") })
     ?? "/opt/homebrew/opt/mbedtls@3"
 
+let dtlsServerOnly = ProcessInfo.processInfo.environment["TAILRTC_DTLS_SERVER_ONLY"] == "1"
+    && FileManager.default.fileExists(atPath: "\(mbedtlsPrefix)/lib/libmbedtls_srv.a")
+
+var cTailRTCCFlags = [
+    "-Wno-shorten-64-to-32",
+    "-I\(tailrtcRoot)/include",
+    "-I\(tailrtcRoot)/src",
+    "-I\(mbedtlsPrefix)/include"
+]
+if dtlsServerOnly {
+    cTailRTCCFlags.append("-DTAILRTC_DTLS_SERVER_ONLY=1")
+}
+let mbedtlsSSLLib = dtlsServerOnly
+    ? "\(mbedtlsPrefix)/lib/libmbedtls_srv.a"
+    : "\(mbedtlsPrefix)/lib/libmbedtls.a"
+
 packageTargets.append(contentsOf: [
     .target(
         name: "CTailRTC",
         cSettings: [
-            .unsafeFlags([
-                "-Wno-shorten-64-to-32",
-                "-I\(tailrtcRoot)/include",
-                "-I\(tailrtcRoot)/src",
-                "-I\(mbedtlsPrefix)/include"
-            ])
+            .unsafeFlags(cTailRTCCFlags)
         ],
         linkerSettings: [
             .unsafeFlags([
-                "\(mbedtlsPrefix)/lib/libmbedtls.a",
+                mbedtlsSSLLib,
                 "\(mbedtlsPrefix)/lib/libmbedx509.a",
                 "\(mbedtlsPrefix)/lib/libmbedcrypto.a"
-            ])
+            ]),
+            .linkedFramework("Security"),
+            .linkedFramework("CoreFoundation")
         ]
     ),
     .target(name: "RTCAudioDeviceSupport", dependencies: [webrtcDep]),
