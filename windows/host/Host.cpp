@@ -242,7 +242,11 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         if (test && fixtureWindow) {
             auto window = static_cast<HWND>(fixtureWindow);
             auto monitor = MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
-            std::erase_if(outputs,[&](auto& d) { DXGI_OUTPUT_DESC info{}; d.output->GetDesc(&info); return info.Monitor != monitor; });
+            std::erase_if(outputs,[&](auto& d) {
+                HMONITOR m = d.monitor;
+                if (!m && d.output) { DXGI_OUTPUT_DESC info{}; d.output->GetDesc(&info); m = info.Monitor; }
+                return m != monitor;
+            });
             if (!outputs.empty()) {
                 auto& d=outputs.front();
                 d.id="fixture"; d.primary=true; d.window=window;

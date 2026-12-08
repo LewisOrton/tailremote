@@ -7,6 +7,7 @@
 #include <mutex>
 #include <tuple>
 #include <d3d10.h>
+#include <dxgi1_6.h>
 
 namespace tv {
 namespace {
@@ -141,9 +142,14 @@ bool supportsHardwareHEVC() {
     static const bool supported = [] {
         ComPtr<IDXGIFactory1> factory;
         if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+        ComPtr<IDXGIFactory6> factory6;
+        factory.As(&factory6);
         for (UINT i = 0;; ++i) {
             ComPtr<IDXGIAdapter1> adapter;
-            if (factory->EnumAdapters1(i, &adapter) != S_OK) break;
+            HRESULT hr = factory6
+                ? factory6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter))
+                : factory->EnumAdapters1(i, &adapter);
+            if (hr != S_OK) break;
             DXGI_ADAPTER_DESC1 d{};
             if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
             ComPtr<ID3D11Device> device;

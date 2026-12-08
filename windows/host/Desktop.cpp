@@ -19,13 +19,113 @@ std::string formatHr(HRESULT result, const char* operation) {
     return message;
 }
 
+namespace {
+struct DisplayOwner {
+    std::wstring deviceName;
+    LUID adapterLuid{};
+};
+
+bool sameLuid(LUID a, LUID b) {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+std::vector<DisplayOwner> queryDisplayOwners() {
+    UINT32 pathCount = 0, modeCount = 0;
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+    LONG status = ERROR_GEN_FAILURE;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        status = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
+        if (status != ERROR_SUCCESS || pathCount == 0) return {};
+        paths.resize(pathCount);
+        modes.resize(modeCount);
+        status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(),
+                                    &modeCount, modes.data(), nullptr);
+        if (status == ERROR_SUCCESS) break;
+        if (status != ERROR_INSUFFICIENT_BUFFER) return {};
+    }
+    if (status != ERROR_SUCCESS) return {};
+
+    std::vector<DisplayOwner> owners;
+    owners.reserve(pathCount);
+    for (UINT32 i = 0; i < pathCount; ++i) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME sourceName{};
+        sourceName.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        sourceName.header.size = sizeof(sourceName);
+        sourceName.header.adapterId = paths[i].sourceInfo.adapterId;
+        sourceName.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&sourceName.header) != ERROR_SUCCESS || !sourceName.viewGdiDeviceName[0])
+            continue;
+        bool seen = false;
+        for (const auto& existing : owners) {
+            if (_wcsicmp(existing.deviceName.c_str(), sourceName.viewGdiDeviceName) == 0) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            owners.push_back({sourceName.viewGdiDeviceName, paths[i].sourceInfo.adapterId});
+        }
+    }
+    return owners;
+}
+
+bool findHardwareAdapterByLuid(IDXGIFactory1* factory, LUID luid, ComPtr<IDXGIAdapter1>& out,
+                               DXGI_ADAPTER_DESC1& descOut) {
+    ComPtr<IDXGIFactory4> factory4;
+    if (SUCCEEDED(factory->QueryInterface(IID_PPV_ARGS(&factory4)))) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (SUCCEEDED(factory4->EnumAdapterByLuid(luid, IID_PPV_ARGS(&candidate))) && candidate) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(candidate->GetDesc1(&desc)) && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+                out = std::move(candidate);
+                descOut = desc;
+                return true;
+            }
+        }
+        return false;
+    }
+    for (UINT i = 0;; ++i) {
+        ComPtr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, &candidate) != S_OK) break;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(candidate->GetDesc1(&desc)) &&
+            sameLuid(desc.AdapterLuid, luid) &&
+            (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) == 0) {
+            out = std::move(candidate);
+            descOut = desc;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool findOutputOnAdapter(IDXGIAdapter1* adapter, const wchar_t* deviceName, ComPtr<IDXGIOutput1>& out) {
+    for (UINT o = 0;; ++o) {
+        ComPtr<IDXGIOutput> output;
+        if (adapter->EnumOutputs(o, &output) != S_OK) break;
+        DXGI_OUTPUT_DESC desc{};
+        if (SUCCEEDED(output->GetDesc(&desc)) && desc.AttachedToDesktop &&
+            _wcsicmp(desc.DeviceName, deviceName) == 0) {
+            return SUCCEEDED(output.As(&out)) && out;
+        }
+    }
+    return false;
+}
+} // namespace
+
 std::vector<Display> displays(std::string* err) {
     ComPtr<IDXGIFactory1> factory;
     if (!setHrError(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1", err)) return {};
+    ComPtr<IDXGIFactory6> factory6;
+    factory.As(&factory6);
+    const auto owners = queryDisplayOwners();
     std::vector<Display> result;
     for (UINT a = 0;; ++a) {
         ComPtr<IDXGIAdapter1> adapter;
-        auto hr = factory->EnumAdapters1(a, &adapter);
+        HRESULT hr = factory6
+            ? factory6->EnumAdapterByGpuPreference(a, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter))
+            : factory->EnumAdapters1(a, &adapter);
         if (hr == DXGI_ERROR_NOT_FOUND) break;
         if (!setHrError(hr, "EnumAdapters1", err)) return {};
         DXGI_ADAPTER_DESC1 gpu{};
@@ -38,11 +138,51 @@ std::vector<Display> displays(std::string* err) {
             DXGI_OUTPUT_DESC desc{};
             if (!setHrError(output->GetDesc(&desc), "Output description", err)) return {};
             if (!desc.AttachedToDesktop) continue;
+            bool duplicate = false;
+            for (auto& existing : result) {
+                if (_wcsicmp(existing.name.c_str(), desc.DeviceName) == 0) {
+                    if (!existing.output && existing.adapter) {
+                        DXGI_ADAPTER_DESC1 existingGpu{};
+                        if (SUCCEEDED(existing.adapter->GetDesc1(&existingGpu)) &&
+                            sameLuid(existingGpu.AdapterLuid, gpu.AdapterLuid)) {
+                            output.As(&existing.output);
+                        }
+                    }
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+
+            // On MSHybrid / Optimus laptops, DXGI may expose an iGPU-owned output under the
+            // dGPU adapter. Resolve the physical owning adapter via QueryDisplayConfig's
+            // sourceInfo.adapterId so capture and status bind to the GPU driving the panel.
+            ComPtr<IDXGIAdapter1> ownerAdapter = adapter;
+            DXGI_ADAPTER_DESC1 ownerGpu = gpu;
+            ComPtr<IDXGIOutput1> ownerOutput;
+            if (!setHrError(output.As(&ownerOutput), "DXGI output", err)) return {};
+            for (const auto& owner : owners) {
+                if (_wcsicmp(owner.deviceName.c_str(), desc.DeviceName) != 0) continue;
+                if (!sameLuid(owner.adapterLuid, gpu.AdapterLuid)) {
+                    ComPtr<IDXGIAdapter1> resolvedAdapter;
+                    DXGI_ADAPTER_DESC1 resolvedGpu{};
+                    if (findHardwareAdapterByLuid(factory.Get(), owner.adapterLuid, resolvedAdapter, resolvedGpu)) {
+                        ownerAdapter = std::move(resolvedAdapter);
+                        ownerGpu = resolvedGpu;
+                        ownerOutput.Reset();
+                        findOutputOnAdapter(ownerAdapter.Get(), desc.DeviceName, ownerOutput);
+                    }
+                }
+                break;
+            }
+
             MONITORINFO mi{sizeof(mi)};
             GetMonitorInfoW(desc.Monitor, &mi);
             Display item{};
-            item.adapter = adapter;
-            if (!setHrError(output.As(&item.output), "DXGI output", err)) return {};
+            item.adapter = std::move(ownerAdapter);
+            item.output = std::move(ownerOutput);
+            item.monitor = desc.Monitor;
+            item.rotation = desc.Rotation;
             UINT dpiX = 96, dpiY = 96;
             if (SUCCEEDED(GetDpiForMonitor(desc.Monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX)
                 item.dpi = dpiX;
@@ -56,13 +196,13 @@ std::vector<Display> displays(std::string* err) {
             item.id = item.id.substr(item.id.find_last_of('\\') + 1);
             item.bounds = desc.DesktopCoordinates;
             item.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
-            item.vendor = gpu.VendorId;
-            if (gpu.Description[0]) {
-                int len = static_cast<int>(wcsnlen(gpu.Description, 128));
-                int bytes = WideCharToMultiByte(CP_UTF8, 0, gpu.Description, len, nullptr, 0, nullptr, nullptr);
+            item.vendor = ownerGpu.VendorId;
+            if (ownerGpu.Description[0]) {
+                int len = static_cast<int>(wcsnlen(ownerGpu.Description, 128));
+                int bytes = WideCharToMultiByte(CP_UTF8, 0, ownerGpu.Description, len, nullptr, 0, nullptr, nullptr);
                 if (bytes > 0) {
                     item.gpu.resize(bytes);
-                    WideCharToMultiByte(CP_UTF8, 0, gpu.Description, len, item.gpu.data(), bytes, nullptr, nullptr);
+                    WideCharToMultiByte(CP_UTF8, 0, ownerGpu.Description, len, item.gpu.data(), bytes, nullptr, nullptr);
                 }
             }
             ComPtr<IDXGIOutput6> output6;
@@ -185,9 +325,18 @@ bool Desktop::init(const Display& display, std::string* err) {
     ComPtr<ID3D10Multithread> protection;
     if (!setHrError(context_.As(&protection), "D3D multithread protection", err)) return false;
     protection->SetMultithreadProtected(TRUE);
-    DXGI_OUTPUT_DESC desc{};
-    if (!setHrError(display.output->GetDesc(&desc), "Get display geometry", err)) return false;
-    monitor_ = desc.Monitor;
+    DXGI_MODE_ROTATION rotation = display.rotation;
+    monitor_ = display.monitor;
+    if (display.output) {
+        DXGI_OUTPUT_DESC desc{};
+        if (!setHrError(display.output->GetDesc(&desc), "Get display geometry", err)) return false;
+        monitor_ = desc.Monitor;
+        rotation = desc.Rotation;
+    } else if (!monitor_) {
+        POINT center{(display.bounds.left + display.bounds.right) / 2,
+                     (display.bounds.top + display.bounds.bottom) / 2};
+        monitor_ = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+    }
     DXGI_ADAPTER_DESC1 adapter{};
     if (!setHrError(display.adapter->GetDesc1(&adapter), "Get capture adapter LUID", err)) return false;
     adapterLuid_ = adapter.AdapterLuid;
@@ -197,9 +346,9 @@ bool Desktop::init(const Display& display, std::string* err) {
         graphics_ = GraphicsCapture::create(monitor_, device_.Get(), display.window, false, false, err);
         if (!graphics_) return false;
     } else if (isSecureDesktopActive()) {
-        outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
+        if (outputDevice_) outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
     } else if (!openDefaultCapture(false)) {
-        if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY ||
+        if (rotation != DXGI_MODE_ROTATION_IDENTITY || !outputDevice_ ||
             FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
             graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err);
             if (!graphics_) return false;
@@ -435,6 +584,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         }
         if (readErr) {
             if (!monitorCapture_) return CaptureResult::Error;
+            if (device_->GetDeviceRemovedReason() != S_OK) return CaptureResult::Recreate;
         } else if (!monitorCapture_ || (!isSecureDesktopActive() &&
             (!firstWgcFrameBy_ || GetTickCount64() < firstWgcFrameBy_))) {
             return CaptureResult::Timeout;
@@ -457,9 +607,14 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         }
     }
     if (!duplication_) {
+        if (device_->GetDeviceRemovedReason() != S_OK) return CaptureResult::Recreate;
         switchToInputDesktop();
-        if (FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
+        if (!outputDevice_ || FAILED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_))) {
+            if (monitorCapture_ && !isSecureDesktopActive()) {
+                graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor);
+            }
             return CaptureResult::Timeout;
+        }
     }
     DXGI_OUTDUPL_FRAME_INFO info{};
     ComPtr<IDXGIResource> resource;
@@ -483,7 +638,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         lastFrame_.Reset();
         if (monitorCapture_ && !isSecureDesktopActive() && openDefaultCapture(showCursor))
             return CaptureResult::Timeout;
-        if (SUCCEEDED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
+        if (outputDevice_ && SUCCEEDED(outputDevice_->DuplicateOutput(device_.Get(), &duplication_)))
             return CaptureResult::Timeout;
         if (isSecureDesktopActive())
             return CaptureResult::Timeout;
@@ -493,7 +648,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         if (!graphics_) {
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) return CaptureResult::Timeout;
             duplication_.Reset();
-            outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
+            if (outputDevice_) outputDevice_->DuplicateOutput(device_.Get(), &duplication_);
             return CaptureResult::Timeout;
         }
         duplication_.Reset();
@@ -503,6 +658,9 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
             return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
         }
         return readErr ? CaptureResult::Error : CaptureResult::Timeout;
+    }
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        return CaptureResult::Recreate;
     }
     if (!setHrError(hr, "Acquire desktop frame", err)) return CaptureResult::Error;
     struct Release { IDXGIOutputDuplication* duplication; ~Release(){ duplication->ReleaseFrame(); } } release{duplication_.Get()};

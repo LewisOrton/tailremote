@@ -118,12 +118,16 @@ bool findTarget(const StartRequest& request, Target& out) {
     for (auto& display : displays()) {
         if (_wcsicmp(display.name.c_str(), request.display) != 0) continue;
         DXGI_ADAPTER_DESC1 adapter{};
-        DXGI_OUTPUT_DESC output{};
-        if (FAILED(display.adapter->GetDesc1(&adapter))) return false;
+        if (!display.adapter || FAILED(display.adapter->GetDesc1(&adapter))) return false;
         if (adapter.AdapterLuid.HighPart != request.adapter.HighPart || adapter.AdapterLuid.LowPart != request.adapter.LowPart)
             continue;
-        if (FAILED(display.output->GetDesc(&output))) return false;
-        out = {display.adapter, output.Monitor};
+        HMONITOR monitor = display.monitor;
+        if (!monitor && display.output) {
+            DXGI_OUTPUT_DESC output{};
+            if (SUCCEEDED(display.output->GetDesc(&output))) monitor = output.Monitor;
+        }
+        if (!monitor) return false;
+        out = {display.adapter, monitor};
         return true;
     }
     return false;

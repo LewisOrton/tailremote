@@ -24,6 +24,8 @@ struct Display {
     bool hdr = false;
     int refreshRate = 60;
     UINT dpi = 96;
+    HMONITOR monitor{};
+    DXGI_MODE_ROTATION rotation = DXGI_MODE_ROTATION_IDENTITY;
     ComPtr<IDXGIAdapter1> adapter;
     ComPtr<IDXGIOutput1> output;
 };
