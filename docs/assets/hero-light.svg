@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="TailRemote: 0.5 MB native host streaming via P2P WebRTC to any browser">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="TailRemote: 0.4 MB native host streaming via P2P WebRTC to any browser">
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
@@ -274,7 +274,7 @@
 
     <rect x="367" y="150" width="120" height="40" rx="12" fill="#ffffff" stroke="#2563eb" stroke-opacity="0.28"/>
     <text x="427" y="167" text-anchor="middle" class="sans" font-size="10.5" font-weight="650" fill="#0f172a">P2P WebRTC UDP</text>
-    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#2563eb">HEVC 120fps · 0.5 MB</text>
+    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#2563eb">HEVC 120fps · 0.4 MB</text>
 
     <text x="427" y="208" text-anchor="middle" class="sans" font-size="9" fill="#64748b">Zero Relay · Any Browser</text>
   </g>

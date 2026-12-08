@@ -1,0 +1,73 @@
+name: Build Windows (Unsigned)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve build version
+        id: meta
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^[vV]?(\d+\.\d+\.\d+)') {
+            $version = $Matches[1]
+          } else {
+            $cmake = Get-Content -LiteralPath 'windows/CMakeLists.txt' -Raw
+            if ($cmake -match 'set\(TAILREMOTE_VERSION\s+"([^"]+)"') {
+              $version = $Matches[1] -replace '^[vV]', ''
+            } else {
+              $version = '1.1.0'
+            }
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "cache=$env:RUNNER_TEMP\TailRemoteBuild" >> $env:GITHUB_OUTPUT
+
+      - name: Build unsigned Windows x64 binaries
+        id: build
+        shell: pwsh
+        run: |
+          $out = (& ./windows/build.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" | Select-Object -Last 1)
+          if (-not (Test-Path -LiteralPath (Join-Path $out 'TailRemote.exe'))) {
+            throw "TailRemote.exe not found in $out"
+          }
+          "out_dir=$out" >> $env:GITHUB_OUTPUT
+
+      - name: Package unsigned Windows x64 release artifacts
+        shell: pwsh
+        run: |
+          ./windows/release.ps1 -Architecture x64 -Version "${{ steps.meta.outputs.version }}" -Cache "${{ steps.meta.outputs.cache }}" -SkipBuild
+
+      - name: Upload unsigned Windows x64 binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-unsigned-binaries
+          path: |
+            ${{ steps.build.outputs.out_dir }}/TailRemote.exe
+            ${{ steps.build.outputs.out_dir }}/tailremote.com
+            ${{ steps.build.outputs.out_dir }}/TailRemote.Setup.exe
+            ${{ steps.build.outputs.out_dir }}/LICENSE
+            ${{ steps.build.outputs.out_dir }}/THIRD_PARTY_LICENSES.md
+          if-no-files-found: error
+
+      - name: Upload unsigned Windows x64 packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-unsigned-packages
+          path: |
+            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64.zip
+            dist/TailRemote-${{ steps.meta.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
