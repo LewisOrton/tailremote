@@ -477,6 +477,18 @@ def _self_test() -> int:
     return 0
 
 
+def _extract_preload_target(tag: str) -> str | None:
+    hm = re.search(r'\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))', tag, re.I)
+    if not hm:
+        return None
+    href = (hm.group(1) or hm.group(2) or hm.group(3) or "").strip()
+    if not href or href.startswith("//") or "://" in href:
+        return None
+    path_part = href.split("?", 1)[0].split("#", 1)[0]
+    norm = os.path.normpath(path_part.lstrip("/"))
+    return None if norm in ("", ".") else norm.replace("\\", "/")
+
+
 def _check_web_dir(web_dir: str) -> int:
     rc = _self_test()
     if rc != 0:
@@ -531,6 +543,15 @@ def _check_web_dir(web_dir: str) -> int:
         rc = _minify_dir(full_dir)
         if rc != 0:
             return rc
+        full_index = os.path.join(full_dir, "index.html")
+        if os.path.isfile(full_index):
+            html_out = open(full_index, "r", encoding="utf-8").read()
+            for m in re.finditer(r'<link\b[^>]*\brel\s*=\s*["\']?modulepreload["\']?[^>]*>', html_out, re.I):
+                rel_target = _extract_preload_target(m.group(0))
+                if rel_target:
+                    assert os.path.isfile(os.path.join(full_dir, rel_target)), (
+                        f"index.html has dangling modulepreload after bundle: {rel_target!r}"
+                    )
 
     print(f"minify-web.py check ({web_dir}): PASS ({js_count} JS files verified)")
     return 0
@@ -677,6 +698,7 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True) -> int:
     _compact_i18n_js(node, os.path.join(web_dir, "i18n.js"))
 
     bundled_js = False
+    removed_js: set[str] = set()
     app_js = os.path.join(web_dir, "app.js")
     if esbuild and os.path.isfile(app_js):
         bundle_bytes = _esbuild_bundle_app(esbuild, app_js)
@@ -691,6 +713,7 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True) -> int:
             for name in os.listdir(web_dir):
                 if name.endswith(".js") and name != "app.js":
                     os.remove(os.path.join(web_dir, name))
+                    removed_js.add(name)
             bundled_js = True
 
     for root, _, files in os.walk(web_dir):
@@ -715,6 +738,18 @@ def _minify_dir(web_dir: str, use_esbuild: bool = True) -> int:
                 elif ext == ".css":
                     mini = minify_css(orig)
                 elif ext == ".html":
+                    if removed_js:
+                        def _drop_removed_preload(m: re.Match) -> str:
+                            rel_target = _extract_preload_target(m.group(0))
+                            if rel_target in removed_js:
+                                return ""
+                            return m.group(0)
+                        orig = re.sub(
+                            r'<link\b[^>]*\brel\s*=\s*["\']?modulepreload["\']?[^>]*>',
+                            _drop_removed_preload,
+                            orig,
+                            flags=re.I,
+                        )
                     mini = minify_html(orig)
                 else:
                     mini = json.dumps(json.loads(orig), separators=(",", ":"), ensure_ascii=False)
