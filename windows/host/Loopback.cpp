@@ -34,25 +34,8 @@ bool Loopback::start(PacketCallback onPacket) {
         TailOpusEnc* encoder = tail_opus_enc_create(48000, 2, 64000);
         if (!encoder) {
             std::fprintf(stderr, "WASAPI: Opus CELT encoder initialization failed\n");
-        }
-        ComPtr<IMMDeviceEnumerator> endpoints;
-        ComPtr<IMMDevice> speaker;
-        ComPtr<IAudioClient> audio;
-        ComPtr<IAudioCaptureClient> capture;
-        WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
-
-        if (encoder &&
-            checkAudio(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&endpoints)), "Audio endpoints") &&
-            checkAudio(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker") &&
-            checkAudio(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback") &&
-            checkAudio(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
-                AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                200000, 0, &fmt, nullptr), "Initialize system audio") &&
-            checkAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
-            checkAudio(audio->Start(), "Start system audio")) {
-            running_.store(true, std::memory_order_release);
-            signalReady(true);
-
+        } else {
+            WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
             constexpr size_t kFrameSamples = 960; // 20 ms at 48 kHz
             constexpr size_t kFrameInts = kFrameSamples * 2; // stereo
             std::vector<int16_t> pending;
@@ -70,46 +53,73 @@ bool Loopback::start(PacketCallback onPacket) {
             bool hasTs = false;
             uint32_t rtpTs48k = 0;
 
-            while (!stop.stop_requested()) {
-                UINT32 size = 0;
-                if (!checkAudio(capture->GetNextPacketSize(&size), "Read audio endpoint")) break;
-                if (!size) { Sleep(3); continue; }
-                BYTE* data = nullptr;
-                DWORD flags = 0;
-                if (!checkAudio(capture->GetBuffer(&data, &size, &flags, nullptr, nullptr), "Read system audio")) break;
-                const size_t samples = size_t(size) * 2;
-                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    pending.insert(pending.end(), samples, 0);
-                } else {
-                    pending.insert(pending.end(), reinterpret_cast<const int16_t*>(data),
-                                   reinterpret_cast<const int16_t*>(data) + samples);
-                }
-                capture->ReleaseBuffer(size);
+            running_.store(true, std::memory_order_release);
 
-                size_t used = 0;
-                while (pending.size() - used >= kFrameInts) {
-                    const uint32_t wallTs = wallRtpTs48k();
-                    if (!hasTs) {
-                        rtpTs48k = wallTs;
-                        hasTs = true;
+            while (!stop.stop_requested()) {
+                {
+                    ComPtr<IMMDeviceEnumerator> endpoints;
+                    ComPtr<IMMDevice> speaker;
+                    ComPtr<IAudioClient> audio;
+                    ComPtr<IAudioCaptureClient> capture;
+
+                    if (checkAudio(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&endpoints)), "Audio endpoints") &&
+                        checkAudio(endpoints->GetDefaultAudioEndpoint(eRender, eConsole, &speaker), "Default speaker") &&
+                        checkAudio(speaker->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)audio.GetAddressOf()), "Activate loopback") &&
+                        checkAudio(audio->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK |
+                            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+                            200000, 0, &fmt, nullptr), "Initialize system audio") &&
+                        checkAudio(audio->GetService(IID_PPV_ARGS(&capture)), "Loopback capture service") &&
+                        checkAudio(audio->Start(), "Start system audio")) {
+                        signalReady(true);
+                        pending.clear();
+
+                        while (!stop.stop_requested()) {
+                            UINT32 size = 0;
+                            if (!checkAudio(capture->GetNextPacketSize(&size), "Read audio endpoint")) break;
+                            if (!size) { Sleep(3); continue; }
+                            BYTE* data = nullptr;
+                            DWORD flags = 0;
+                            if (!checkAudio(capture->GetBuffer(&data, &size, &flags, nullptr, nullptr), "Read system audio")) break;
+                            const size_t samples = size_t(size) * 2;
+                            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
+                                pending.insert(pending.end(), samples, 0);
+                            } else {
+                                pending.insert(pending.end(), reinterpret_cast<const int16_t*>(data),
+                                               reinterpret_cast<const int16_t*>(data) + samples);
+                            }
+                            capture->ReleaseBuffer(size);
+
+                            size_t used = 0;
+                            while (pending.size() - used >= kFrameInts) {
+                                const uint32_t wallTs = wallRtpTs48k();
+                                if (!hasTs) {
+                                    rtpTs48k = wallTs;
+                                    hasTs = true;
+                                } else {
+                                    const int32_t drift = static_cast<int32_t>(wallTs - rtpTs48k);
+                                    /* Re-sync forward on capture gaps (> 200 ms) while keeping steady 960-tick steps normally */
+                                    if (drift > 9600) rtpTs48k = wallTs;
+                                }
+                                int encoded = tail_opus_enc_encode_i16(encoder, pending.data() + used, int(kFrameSamples),
+                                                                       opusBuf, int(sizeof(opusBuf)));
+                                if (encoded > 0 && onPacket) {
+                                    onPacket(opusBuf, static_cast<size_t>(encoded), rtpTs48k);
+                                }
+                                rtpTs48k += static_cast<uint32_t>(kFrameSamples);
+                                used += kFrameInts;
+                            }
+                            if (used > 0) {
+                                pending.erase(pending.begin(), pending.begin() + used);
+                            }
+                        }
+                        audio->Stop();
                     } else {
-                        const int32_t drift = static_cast<int32_t>(wallTs - rtpTs48k);
-                        /* Re-sync forward on capture gaps (> 200 ms) while keeping steady 960-tick steps normally */
-                        if (drift > 9600) rtpTs48k = wallTs;
+                        signalReady(true);
                     }
-                    int encoded = tail_opus_enc_encode_i16(encoder, pending.data() + used, int(kFrameSamples),
-                                                           opusBuf, int(sizeof(opusBuf)));
-                    if (encoded > 0 && onPacket) {
-                        onPacket(opusBuf, static_cast<size_t>(encoded), rtpTs48k);
-                    }
-                    rtpTs48k += static_cast<uint32_t>(kFrameSamples);
-                    used += kFrameInts;
                 }
-                if (used > 0) {
-                    pending.erase(pending.begin(), pending.begin() + used);
-                }
+
+                for (int i = 0; i < 10 && !stop.stop_requested(); ++i) Sleep(50);
             }
-            audio->Stop();
         }
         signalReady(false);
         if (encoder) tail_opus_enc_destroy(encoder);

@@ -341,6 +341,7 @@ export function initSession({
       const ensureVideoPlaying = () => {
         if (current !== session || video.srcObject !== stream) return;
         video.muted = !getPrefs().audio;
+        refreshSound();
         video.play().catch(() => {
           if (current === session && !video.muted) {
             autoplayBlocked = true;
