@@ -904,91 +904,116 @@ body.view-mode {
   opacity: 0.75;
 }
 #revealBar {
+  --reveal-fill: rgba(255, 255, 255, 0.88);
   position: absolute;
   z-index: 2;
-  top: max(6px, env(safe-area-inset-top));
+  top: max(5px, env(safe-area-inset-top));
   left: 50%;
   transform-origin: center top;
   transform: translateX(-50%) translateY(6px) scaleX(2.4) scaleY(1.8);
-  width: 48px;
-  height: 5px;
+  width: 56px;
+  height: 12px;
   padding: 0;
   border-radius: 999px;
-  border: 0;
-  background: rgba(255, 255, 255, 0.84);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.36), 0 0 0 0.5px rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background-color: rgba(18, 18, 22, 0.56);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.36),
+    0 0 0 1px rgba(0, 0, 0, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
   opacity: 0;
   pointer-events: none;
+  cursor: pointer;
   transition:
     opacity 0.16s ease,
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.45s ease,
-    border-color 0.45s ease;
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+#revealBar::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--reveal-fill);
+  transition: background-color 0.25s ease;
 }
 #revealBar[data-net='warn'] {
-  background: rgba(226, 170, 96, 0.68);
-  border-color: rgba(226, 170, 96, 0.38);
+  --reveal-fill: rgba(246, 193, 119, 0.92);
+  border-color: rgba(246, 193, 119, 0.42);
 }
 #revealBar[data-net='err'] {
-  background: rgba(214, 112, 112, 0.74);
-  border-color: rgba(214, 112, 112, 0.42);
+  --reveal-fill: rgba(248, 113, 113, 0.94);
+  border-color: rgba(248, 113, 113, 0.46);
 }
 #revealBar[data-relay='true'] {
-  --relay-fill: rgba(255, 255, 255, 0.84);
-  width: 54px;
-  height: 6px;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  background: radial-gradient(circle 2.4px at center, var(--relay-fill) 92%, transparent 100%) no-repeat;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.36));
+  width: 60px;
+  background-image: radial-gradient(circle 1.9px at center, var(--reveal-fill) 92%, transparent 100%);
+  background-repeat: no-repeat;
 }
 #revealBar[data-relay='true']::before,
 #revealBar[data-relay='true']::after {
   content: '';
   position: absolute;
-  top: 1px;
-  width: 18px;
-  height: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 3px;
   border-radius: 999px;
-  background: var(--relay-fill);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.36), 0 0 0 0.5px rgba(0, 0, 0, 0.22);
-  transition: background-color 0.45s ease, width 0.18s ease;
+  background: var(--reveal-fill);
+  transition: background-color 0.25s ease;
 }
 #revealBar[data-relay='true']::before {
-  left: 0;
+  left: 9px;
 }
 #revealBar[data-relay='true']::after {
-  right: 0;
-}
-#revealBar[data-relay='true'][data-net='warn'] {
-  --relay-fill: rgba(226, 170, 96, 0.82);
-}
-#revealBar[data-relay='true'][data-net='err'] {
-  --relay-fill: rgba(214, 112, 112, 0.86);
+  left: auto;
+  right: 9px;
 }
 #revealBar.visible {
-  opacity: 0.78;
+  opacity: 0.82;
   transform: translateX(-50%) translateY(0) scaleX(1) scaleY(1);
   pointer-events: auto;
   transition:
     opacity 0.16s ease 0.1s,
     transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.45s ease,
-    border-color 0.45s ease;
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 @media (hover: hover) and (pointer: fine) {
-  #revealBar.visible:hover {
+  #revealBar.visible:hover,
+  #revealBar.visible:focus-visible {
+    --reveal-fill: #ffffff;
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scaleX(1.32) scaleY(1);
-    background: rgba(255, 255, 255, 0.96);
-    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.44), 0 0 0 0.5px rgba(0, 0, 0, 0.26);
+    transform: translateX(-50%) translateY(1px) scale(1.12);
+    background-color: rgba(16, 16, 20, 0.88);
+    border-color: rgba(255, 255, 255, 0.58);
+    box-shadow:
+      0 3px 12px rgba(0, 0, 0, 0.46),
+      0 0 0 1px rgba(0, 0, 0, 0.44),
+      inset 0 1px 0 rgba(255, 255, 255, 0.24);
   }
-  #revealBar.visible[data-relay='true']:hover {
-    transform: translateX(-50%) translateY(0) scaleX(1.18) scaleY(1);
-    --relay-fill: rgba(255, 255, 255, 0.96);
-    background: radial-gradient(circle 2.5px at center, var(--relay-fill) 92%, transparent 100%) no-repeat;
+  #revealBar.visible[data-net='warn']:hover,
+  #revealBar.visible[data-net='warn']:focus-visible {
+    --reveal-fill: #fcd34d;
+    border-color: rgba(252, 211, 77, 0.72);
   }
+  #revealBar.visible[data-net='err']:hover,
+  #revealBar.visible[data-net='err']:focus-visible {
+    --reveal-fill: #fca5a5;
+    border-color: rgba(252, 165, 165, 0.76);
+  }
+}
+#revealBar.visible:active {
+  transform: translateX(-50%) translateY(1px) scale(1.04);
 }
 #softKeyboard {
   position: fixed;
@@ -1334,6 +1359,7 @@ body:not(.touch-mode) .touch-only {
     height: 26px;
     border: 0;
     background: transparent;
+    box-shadow: none;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     display: grid;
@@ -1341,6 +1367,8 @@ body:not(.touch-mode) .touch-only {
   }
   #revealBar::after {
     content: '';
+    position: static;
+    transform: none;
     width: 46px;
     height: 5px;
     border-radius: 999px;

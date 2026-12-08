@@ -235,6 +235,12 @@ function startViewer() {
     $('revealBar').classList.remove('visible');
     scheduleHide(delay);
   }
+  function collapse() {
+    clearTimeout(hideTimer);
+    if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
+    toolbar.classList.add('collapsed');
+    $('revealBar').classList.add('visible');
+  }
   function scheduleHide(delay = 2400) {
     clearTimeout(hideTimer);
     if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
@@ -242,8 +248,7 @@ function startViewer() {
     const waitMs = Math.max(baseMs, initialHideUntil - performance.now());
     hideTimer = setTimeout(() => {
       if (toolbarPinned || toolbar.matches(':focus-within') || panel.open) return;
-      toolbar.classList.add('collapsed');
-      $('revealBar').classList.add('visible');
+      collapse();
     }, waitMs);
   }
   refreshPin();
@@ -476,8 +481,15 @@ function startViewer() {
   };
   toolbar.onpointerenter = () => clearTimeout(hideTimer);
   toolbar.onpointerleave = () => scheduleHide();
-  stage.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'mouse' && e.clientY < 22) reveal();
+  toolbar.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !panel.open) {
+      e.preventDefault();
+      stage.focus({ preventScroll: true });
+      collapse();
+    }
+  });
+  stage.addEventListener('pointerdown', () => {
+    if (!toolbar.classList.contains('collapsed') && !panel.open) collapse();
   });
 
   const zoom = touchViewer ? createZoom(stage, video) : createDesktopView(stage, video, $('desktopExtent'), () => (
