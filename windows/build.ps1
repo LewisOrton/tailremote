@@ -11,7 +11,6 @@ New-Item -ItemType Directory -Force $Cache | Out-Null
 $Cache=(Resolve-Path $Cache).Path
 
 & "$root/tailrtc/scripts/build_mbedtls_min.ps1" -Architecture $Architecture | Out-Host
-& "$PSScriptRoot/scripts/build_opus_min.ps1" -Architecture $Architecture | Out-Host
 
 $build="$Cache/build-$Architecture"
 $platform='x64'

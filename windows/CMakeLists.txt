@@ -63,20 +63,15 @@ target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d
 add_executable(tailremote-probe host/probe.cpp)
 target_link_libraries(tailremote-probe PRIVATE media)
 
-set(OPUS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/.deps/opus-min" CACHE PATH "Minimal static libopus prefix")
-
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
-find_path(OPUS_INCLUDE_DIR opus/tail_opus_celt.h PATHS "${OPUS_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
-find_library(OPUS_LIB opus PATHS "${OPUS_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
-
-add_library(rtc STATIC host/Input.cpp host/RtcMedia.cpp host/Session.cpp host/Loopback.cpp)
-target_include_directories(rtc PUBLIC "${OPUS_INCLUDE_DIR}")
+add_library(rtc STATIC host/Input.cpp host/RtcMedia.cpp host/Session.cpp host/Loopback.cpp host/MiniCelt.c)
+set_target_properties(rtc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
 target_compile_options(rtc PUBLIC /utf-8)
-target_link_libraries(rtc PUBLIC media tailrtc "${OPUS_LIB}" ws2_32 iphlpapi
+target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm)
 
 add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HostSessionRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/I18n.cpp host/Updater.cpp host/UpdaterApply.cpp host/VirtualDisplay.cpp)
