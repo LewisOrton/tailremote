@@ -98,7 +98,7 @@ void openTroubleshootingDocs() {
     else if (model.language == "es") path = L"/es/docs#troubleshooting";
     else if (model.language == "pt") path = L"/pt/docs#troubleshooting";
     std::wstring url = std::wstring(L"https://tailremote.com") + path;
-    ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    openUrl(url);
 }
 
 static int hitControl(POINT pt) {

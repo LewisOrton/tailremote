@@ -301,6 +301,26 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
     layout();
 }
 
+bool openUrl(const std::wstring &url, bool appMode) {
+    wchar_t browser[MAX_PATH]{};
+    DWORD len = ARRAYSIZE(browser);
+    if (SUCCEEDED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", nullptr, browser, &len)) &&
+        len > 0 && tv::fs::exists(browser)) {
+        auto fname = tv::fs::filename(browser);
+        for (auto &ch : fname)
+            ch = towlower(ch);
+        if (fname.size() > 4 && fname.compare(fname.size() - 4, 4, L".exe") == 0 &&
+            fname != L"openwith.exe" && fname != L"launchwinapp.exe" && fname != L"rundll32.exe") {
+            const bool isChromium = (fname == L"msedge.exe" || fname == L"chrome.exe" || fname == L"brave.exe" ||
+                                     fname == L"vivaldi.exe" || fname == L"chromium.exe" || fname == L"arc.exe");
+            const std::wstring arg = (appMode && isChromium) ? (L"--app=" + url) : (L"\"" + url + L"\"");
+            if ((INT_PTR)ShellExecuteW(window, L"open", browser, arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
+                return true;
+        }
+    }
+    return (INT_PTR)ShellExecuteW(window, nullptr, url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
+}
+
 void connectPeer(size_t i) {
     if (i >= peers.size())
         return;
@@ -324,23 +344,7 @@ void connectPeer(size_t i) {
         return;
     }
     auto url = L"https://" + peers[i].dns + L":7443";
-    bool opened = false;
-    wchar_t browser[MAX_PATH]{};
-    DWORD len = ARRAYSIZE(browser);
-    if (SUCCEEDED(AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, L"https", L"open", browser, &len)) &&
-        len > 0) {
-        auto fname = tv::fs::filename(browser);
-        for (auto &ch : fname)
-            ch = towlower(ch);
-        if (fname == L"msedge.exe" || fname == L"chrome.exe" || fname == L"brave.exe" ||
-            fname == L"vivaldi.exe" || fname == L"chromium.exe" || fname == L"arc.exe") {
-            auto arg = L"--app=" + url;
-            opened = (INT_PTR)ShellExecuteW(window, L"open", browser, arg.c_str(), nullptr, SW_SHOWNORMAL) > 32;
-        }
-    }
-    if (!opened)
-        opened = (INT_PTR)ShellExecuteW(window, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
-    if (opened) {
+    if (openUrl(url, /*appMode=*/true)) {
         armCooldown(3000);
     } else {
         MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
@@ -395,8 +399,7 @@ void activate(int id) {
         return;
     }
     case TsOpenConsole: {
-        if ((INT_PTR)ShellExecuteW(window, L"open", L"https://login.tailscale.com/admin/dns", nullptr, nullptr,
-                                   SW_SHOWNORMAL) <= 32) {
+        if (!openUrl(L"https://login.tailscale.com/admin/dns")) {
             MessageBoxW(window, T(tv::i18n::Key::ErrOpenBrowser).c_str(), T(tv::i18n::Key::AppTitle).c_str(),
                         MB_ICONWARNING);
         }

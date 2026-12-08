@@ -109,6 +109,7 @@ void toggleDirectOptimistic(bool next);
 void beginDiscovery();
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete = true);
 void openLanguageMenu();
+bool openUrl(const std::wstring &url, bool appMode = false);
 
 // PanelDraw.cpp
 void paint();
