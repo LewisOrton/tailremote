@@ -97,7 +97,7 @@ Ou, si vous préférez la méthode traditionnelle :
 <br />
 
 - **Moteur WebRTC maison en C pur (`TailRTC`)** - Remplace le lourd `libwebrtc` de Google par une pile C dédiée : ICE/STUN IPv6 double pile, Mbed TLS 3.6.4 minimal DTLS-SRTP, HEVC/H.264 RFC 7798, NACK/RTX, contrôle de congestion TWCC/GCC, canaux SCTP/DCEP, encodage matériel (`VideoToolbox`, NVENC, AMF, QuickSync) et audio Opus. Réduit le `.dmg` macOS signé à **`0,45 Mo`**.
-- **Hôtes natifs sans framework** - 100 % AppKit pur + `Network.framework` HTTP/1.1 sur macOS (sans `SwiftUI`, `Combine` ni framework tiers) ; Win32/Direct2D pur + Winsock2 HTTP/1.1, C `yyjson` et Windows Media Foundation natif sur Windows (sans Electron, WebView, FFmpeg ni DLL tierce). L'installeur Windows unique ne pèse que **`0,57 Mo`**.
+- **Hôtes natifs sans framework** - 100 % AppKit pur + `Network.framework` HTTP/1.1 sur macOS (sans `SwiftUI`, `Combine` ni framework tiers) ; Win32/Direct2D pur + Winsock2 HTTP/1.1 et Windows Media Foundation natif sur Windows (sans Electron, WebView, FFmpeg ni DLL tierce). L'installeur Windows unique ne pèse que **`0,57 Mo`**.
 - **Pensé pour le bureau et le tactile** - Ouvre une fenêtre d'application sans bordure sur Chromium desktop ; sur mobile et tablette, affiche un curseur SVG local GPU à latence zéro, un dock souris arqué, des touches modificatrices adaptées à l'OS (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`) et le glisser-déposer 3 zones (**Téléchargements**, **Bureau**, **Presse-papiers**).
 - **Écrans virtuels et déverrouillage distant** - Écrans virtuels Retina HiDPI natifs sur Mac headless, pilote VDD open source en 1 clic avec vérification SHA-256 sur Windows, et minuscule service local `SMAppService` LaunchDaemon / Windows Service pour l'écran de verrouillage et l'UAC.
 

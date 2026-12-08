@@ -97,7 +97,7 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 <br />
 
 - **独自の純 C WebRTC エンジン（`TailRTC`）** - 巨大な Google `libwebrtc` を置き換え、デュアルスタック IPv6 ICE/STUN、最小構成の Mbed TLS 3.6.4 DTLS-SRTP、RFC 7798 HEVC/H.264、NACK/RTX、TWCC/GCC 輻輳制御、SCTP/DCEP データチャネル、ハードウェアエンコード（`VideoToolbox`、NVENC、AMF、QuickSync）および Opus 音声を搭載。署名済み macOS `.dmg` はわずか **`0.45 MB`** です。
-- **フレームワーク非依存のネイティブホスト** - macOS は 100% 純 AppKit + `Network.framework` HTTP/1.1（`SwiftUI` / `Combine` / 外部フレームワーク不使用）、Windows は純 Win32/Direct2D + 純 Winsock2 HTTP/1.1、C 製 `yyjson`、LUID 一致の Windows Media Foundation で構成（Electron、WebView、FFmpeg、外部 DLL なし）。Windows 単一インストーラも **`0.57 MB`** です。
+- **フレームワーク非依存のネイティブホスト** - macOS は 100% 純 AppKit + `Network.framework` HTTP/1.1（`SwiftUI` / `Combine` / 外部フレームワーク不使用）、Windows は純 Win32/Direct2D + 純 Winsock2 HTTP/1.1、LUID 一致の Windows Media Foundation で構成（Electron、WebView、FFmpeg、外部 DLL なし）。Windows 単一インストーラも **`0.57 MB`** です。
 - **デスクトップとタッチの両方に最適化** - Chromium デスクトップではフレームレスな独立アプリウィンドウで開き、スマートフォン・タブレットではゼロ遅延 GPU ローカル SVG カーソル、アーチ型マウストップドック、OS 連動修飾キー（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、3 ゾーンのドラッグ＆ドロップ転送（**ダウンロード**、**デスクトップ**、**クリップボード**）を提供します。
 - **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI Retina 仮想ディスプレイを生成し、Windows では SHA-256 検証付きでオープンソース VDD を 1 クリック導入。ロック画面・UAC 入力はローカル専用の極小 `SMAppService` LaunchDaemon / Windows サービスで安全に処理します。
 

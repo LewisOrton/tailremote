@@ -97,7 +97,7 @@ O, si prefieres el método tradicional:
 <br />
 
 - **Motor WebRTC propio en C puro (`TailRTC`)** - Sustituye el pesado `libwebrtc` de Google por una pila C hecha a medida: ICE/STUN IPv6 dual-stack, Mbed TLS 3.6.4 mínimo DTLS-SRTP, HEVC/H.264 RFC 7798, NACK/RTX, control de congestión TWCC/GCC, canales SCTP/DCEP, codificación por hardware (`VideoToolbox`, NVENC, AMF, QuickSync) y audio Opus. Reduce el `.dmg` firmado de macOS a **`0,45 MB`**.
-- **Hosts nativos sin frameworks** - 100 % AppKit puro + `Network.framework` HTTP/1.1 en macOS (sin `SwiftUI`, `Combine` ni frameworks externos); Win32/Direct2D puro + Winsock2 HTTP/1.1, C `yyjson` y Windows Media Foundation nativo en Windows (sin Electron, WebView, FFmpeg ni DLLs externas). El instalador único de Windows pesa solo **`0,57 MB`**.
+- **Hosts nativos sin frameworks** - 100 % AppKit puro + `Network.framework` HTTP/1.1 en macOS (sin `SwiftUI`, `Combine` ni frameworks externos); Win32/Direct2D puro + Winsock2 HTTP/1.1 y Windows Media Foundation nativo en Windows (sin Electron, WebView, FFmpeg ni DLLs externas). El instalador único de Windows pesa solo **`0,57 MB`**.
 - **Diseñado para escritorio y táctil** - Abre ventanas independientes sin bordes en Chromium de escritorio; en móviles y tablets ofrece cursor SVG local por GPU con latencia cero, barra superior curva de ratón, modificadores según SO (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`) y transferencia de archivos en 3 zonas (**Descargas**, **Escritorio**, **Portapapeles**).
 - **Pantallas virtuales y desbloqueo remoto** - Pantallas virtuales Retina HiDPI nativas en Mac headless, controlador VDD open source en 1 clic con verificación SHA-256 en Windows y un diminuto servicio local `SMAppService` LaunchDaemon / Windows Service para pantalla de bloqueo y UAC.
 

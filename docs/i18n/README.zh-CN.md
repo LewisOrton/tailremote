@@ -97,7 +97,7 @@
 <br />
 
 - **自研纯 C WebRTC 引擎（`TailRTC`）** - 彻底替代庞大的 Google `libwebrtc`，内置双栈 IPv6 ICE/STUN、精简 Mbed TLS 3.6.4 DTLS-SRTP、RFC 7798 HEVC/H.264、NACK/RTX、TWCC/GCC 拥塞控制、SCTP/DCEP 数据通道，配合硬件编码（`VideoToolbox`、NVENC、AMF、QuickSync）与 Opus 音频，将签名后的 macOS `.dmg` 压到 **`0.45 MB`**。
-- **零框架原生宿主端** - macOS 采用 100% 纯 AppKit + 原生 `Network.framework` HTTP/1.1（零 `SwiftUI`、零 `Combine`、零第三方动态库）；Windows 采用纯 Win32/Direct2D + 纯 Winsock2 HTTP/1.1、C `yyjson` 与 LUID 匹配的原生 Windows Media Foundation（零 Electron、零 WebView、零 FFmpeg、零第三方 DLL），Windows 单文件安装器仅 **`0.57 MB`**。
+- **零框架原生宿主端** - macOS 采用 100% 纯 AppKit + 原生 `Network.framework` HTTP/1.1（零 `SwiftUI`、零 `Combine`、零第三方动态库）；Windows 采用纯 Win32/Direct2D + 纯 Winsock2 HTTP/1.1 与 LUID 匹配的原生 Windows Media Foundation（零 Electron、零 WebView、零 FFmpeg、零第三方 DLL），Windows 单文件安装器仅 **`0.57 MB`**。
 - **为桌面与触控而生** - Chromium 桌面端自动以无边框独立应用窗口打开；手机与平板端渲染零延迟 GPU 本地 SVG 光标、拱形鼠顶栏、随系统自适应的修饰键（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）与三区拖拽文件传输（**下载**、**桌面**、**剪贴板**）。
 - **虚拟显示器与远程解锁** - 无头 Mac 原生创建 HiDPI Retina 虚拟屏，Windows 一键安装开源虚拟显示器驱动（带 SHA-256 校验），并通过极简仅本地监听的 `SMAppService` LaunchDaemon / Windows Service 支持锁屏与 UAC 远程输入。
 
