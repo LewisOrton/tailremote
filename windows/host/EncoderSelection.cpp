@@ -1,5 +1,7 @@
 #include "Encoder.h"
+#include "EncoderSelection.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
@@ -13,16 +15,19 @@ namespace tv {
 namespace {
 using Clock = std::chrono::steady_clock;
 struct Candidate { std::string name, label; ComPtr<ID3D11Device> device; };
-struct Measured { Candidate candidate; double p95; };
+struct Measured { Candidate candidate; EncoderMetrics metrics; };
 using CacheKey = std::tuple<LONG, DWORD, int, int, int, VideoCodec>;
 std::mutex cacheMutex;
 std::map<CacheKey, std::string> cache;
 
-bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, double& p95Out, std::string* err) {
+bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, bool onCaptureGpu, EncoderMetrics& out, std::string* err) {
+    constexpr int kProbeFrames = 16;
     std::map<int64_t, Clock::time_point> submits;
     std::vector<double> latency;
+    std::vector<double> bufferedFrames;
     bool key = false;
-    for (int i = 0; i < 16; ++i) {
+    const auto start = Clock::now();
+    for (int i = 0; i < kProbeFrames; ++i) {
         int64_t pts = i * 90000 / fps;
         submits.emplace(pts, Clock::now());
         if (!enc.encode(sample, pts, i == 0 || i == 8, [&](const EncodedPacket& p) {
@@ -31,18 +36,25 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, double& p95Out, std
                 // The probe submits in bursts. A backend that waits for a later input
                 // also incurs the intervening frame periods during interactive capture.
                 double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - it->second).count();
-                latency.push_back(std::max(elapsed, (pts - p.pts) / 90.0));
+                double lagMs = (pts - p.pts) / 90.0;
+                latency.push_back(std::max(elapsed, lagMs));
+                bufferedFrames.push_back(lagMs * fps / 1000.0);
             }
         }, err)) {
             return false;
         }
     }
+    const double totalMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     if (!key || latency.size() < 6) {
         if (err) *err = "No usable low-delay stream";
         return false;
     }
     std::sort(latency.begin(), latency.end());
-    p95Out = latency[size_t(std::ceil(.95 * latency.size())) - 1];
+    std::sort(bufferedFrames.begin(), bufferedFrames.end());
+    out.latencyP95Ms = latency[size_t(std::ceil(.95 * latency.size())) - 1];
+    out.bufferedFramesP95 = bufferedFrames[size_t(std::ceil(.95 * bufferedFrames.size())) - 1];
+    out.avgFrameMs = totalMs / kProbeFrames;
+    out.onCaptureGpu = onCaptureGpu;
     return true;
 }
 } // namespace
@@ -71,7 +83,7 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
     };
     std::vector<Measured> ranked;
     std::unique_ptr<Encoder> ready;
-    auto tryCandidate = [&](Candidate c) {
+    auto tryCandidate = [&](Candidate c, bool onCaptureGpu) {
         if (std::find(failed.begin(), failed.end(), c.label) != failed.end()) return;
         std::string candErr;
         auto encoder = open(c, &candErr);
@@ -80,18 +92,21 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
             return;
         }
         if (c.label == cached) { implementation = c.label; ready = std::move(encoder); return; }
-        double p95 = 0.0;
-        if (!measure(*encoder, sample, fps, p95, &candErr)) {
+        EncoderMetrics metrics{};
+        if (!measure(*encoder, sample, fps, onCaptureGpu, metrics, &candErr)) {
             std::fprintf(stderr, "%s: %s\n", c.label.c_str(), candErr.c_str());
             return;
         }
-        ranked.push_back({std::move(c), p95});
+        ranked.push_back({std::move(c), metrics});
     };
     for (auto& name : encoders(vendor, codec)) {
-        tryCandidate({name, name, source});
+        tryCandidate({name, name, source}, true);
         if (ready) return ready;
     }
-    if (ranked.empty() || std::none_of(ranked.begin(), ranked.end(), [&](auto& m) { return m.p95 < 1000. / fps; })) {
+    std::vector<EncoderMetrics> captureMetrics;
+    captureMetrics.reserve(ranked.size());
+    for (const auto& m : ranked) captureMetrics.push_back(m.metrics);
+    if (shouldProbeFallbackGpus(captureMetrics, fps)) {
         ComPtr<IDXGIFactory1> factory;
         if (!setHrError(adapter->GetParent(IID_PPV_ARGS(&factory)), "Enumerate fallback GPUs", err)) return nullptr;
         for (UINT i = 0;; ++i) {
@@ -109,12 +124,14 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
             ComPtr<ID3D10Multithread> guard;
             if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
             for (auto& name : encoders(d.VendorId, codec)) {
-                tryCandidate({name, name + " (GPU " + std::to_string(i) + ")", device});
+                tryCandidate({name, name + " (GPU " + std::to_string(i) + ")", device}, false);
                 if (ready) return ready;
             }
         }
     }
-    std::sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.p95 < b.p95; });
+    std::sort(ranked.begin(), ranked.end(), [fps](const Measured& a, const Measured& b) {
+        return encoderCandidateBetter(a.metrics, b.metrics, fps);
+    });
     for (auto& m : ranked) {
         if (auto encoder = open(m.candidate, nullptr)) {
             implementation = m.candidate.label;
@@ -139,37 +156,41 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
 }
 
 bool supportsHardwareHEVC() {
-    static const bool supported = [] {
-        ComPtr<IDXGIFactory1> factory;
-        if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
-        ComPtr<IDXGIFactory6> factory6;
-        factory.As(&factory6);
-        for (UINT i = 0;; ++i) {
-            ComPtr<IDXGIAdapter1> adapter;
-            HRESULT hr = factory6
-                ? factory6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter))
-                : factory->EnumAdapters1(i, &adapter);
-            if (hr != S_OK) break;
-            DXGI_ADAPTER_DESC1 d{};
-            if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
-            ComPtr<ID3D11Device> device;
-            if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)))
-                continue;
-            ComPtr<ID3D10Multithread> guard;
-            if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
-            D3D11_TEXTURE2D_DESC desc{};
-            desc.Width = 1280; desc.Height = 720; desc.Format = DXGI_FORMAT_NV12;
-            desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            ComPtr<ID3D11Texture2D> sample;
-            if (FAILED(device->CreateTexture2D(&desc, nullptr, &sample))) continue;
-            std::string impl;
-            if (selectEncoder(sample.Get(), d.VendorId, VideoCodec::H265, 60, 4000000, impl, {}))
-                return true;
+    static std::atomic_bool cachedTrue{false};
+    if (cachedTrue.load(std::memory_order_acquire)) return true;
+    static std::mutex probeMutex;
+    std::lock_guard lock(probeMutex);
+    if (cachedTrue.load(std::memory_order_acquire)) return true;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    ComPtr<IDXGIFactory6> factory6;
+    factory.As(&factory6);
+    for (UINT i = 0;; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        HRESULT hr = factory6
+            ? factory6->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_MINIMUM_POWER, IID_PPV_ARGS(&adapter))
+            : factory->EnumAdapters1(i, &adapter);
+        if (hr != S_OK) break;
+        DXGI_ADAPTER_DESC1 d{};
+        if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        ComPtr<ID3D11Device> device;
+        if (FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr)))
+            continue;
+        ComPtr<ID3D10Multithread> guard;
+        if (SUCCEEDED(device.As(&guard))) guard->SetMultithreadProtected(TRUE);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = 1280; desc.Height = 720; desc.Format = DXGI_FORMAT_NV12;
+        desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        ComPtr<ID3D11Texture2D> sample;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &sample))) continue;
+        std::string impl;
+        if (selectEncoder(sample.Get(), d.VendorId, VideoCodec::H265, 60, 4000000, impl, {})) {
+            cachedTrue.store(true, std::memory_order_release);
+            return true;
         }
-        return false;
-    }();
-    return supported;
+    }
+    return false;
 }
 } // namespace tv
