@@ -65,6 +65,8 @@ set(TAILRTC_SOURCES
     src/bwe.c
     src/sctp.c
     src/tailrtc.c
+    src/tailrtc_transport.c
+    src/tailrtc_media.c
 )
 if(WIN32)
     list(APPEND TAILRTC_SOURCES src/cng_alt.c)

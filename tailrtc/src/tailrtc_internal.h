@@ -644,6 +644,181 @@ int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,
 int tailrtc_sctp_is_established(const tailrtc_sctp_t *sctp);
 int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 
+/* ---- Session internal state & cross-module declarations ---- */
+#define TAILRTC_STUN_TX_RING 32u
+#define TAILRTC_HISTORY_SLOTS 1024u
+#define TAILRTC_HISTORY_MASK  (TAILRTC_HISTORY_SLOTS - 1u)
+#define TAILRTC_AUDIO_RING_SLOTS 64u
+#define TAILRTC_AUDIO_RING_MASK  (TAILRTC_AUDIO_RING_SLOTS - 1u)
+#define TAILRTC_AUDIO_SLOT_MAX   512u
+
+typedef struct tailrtc_audio_slot_s {
+    _Alignas(4) uint8_t data[TAILRTC_AUDIO_SLOT_MAX];
+    uint16_t len;
+    uint32_t rtp_ts;
+} tailrtc_audio_slot_t;
+
+typedef struct tailrtc_rtp_hist_entry_s {
+    uint16_t seq;
+    uint16_t hdr_len;
+    uint16_t payload_len;
+    uint8_t valid;
+    uint8_t twcc_offset;
+    uint64_t send_ms;
+    uint64_t last_rtx_ms;
+    uint8_t data[TAILRTC_SLAB_SLOT_SIZE];
+} tailrtc_rtp_hist_entry_t;
+
+struct tailrtc_s {
+    tailrtc_config_t config;
+
+    tailrtc_sock_t sock;
+    int is_dual_stack;
+    uint16_t local_port;
+#if defined(_WIN32)
+    tailrtc_sock_t wake_sock;
+#else
+    int wake_pipe[2];
+#endif
+    _Atomic int tailscale_only;
+
+    char local_ufrag[16];
+    char local_pwd[32];
+    char preferred_codec[16];
+    uint64_t ice_tie_breaker;
+    uint32_t video_ssrc;
+    uint32_t rtx_ssrc;
+    uint32_t audio_ssrc;
+    uint32_t sdp_version;
+
+    tailrtc_stun_tx_t stun_txs[TAILRTC_STUN_TX_RING];
+    size_t stun_tx_count;
+    size_t stun_tx_next;
+
+    tailrtc_sdp_offer_t offer;
+    int has_offer;
+    int local_is_dtls_server;
+
+    struct sockaddr_storage remote_candidates[TAILRTC_MAX_CANDIDATES];
+    socklen_t remote_candidate_lens[TAILRTC_MAX_CANDIDATES];
+    size_t remote_candidate_count;
+    struct sockaddr_storage remote_addr;
+    socklen_t remote_addr_len;
+    int has_remote_addr;
+    int remote_nominated;
+    struct sockaddr_storage pending_remote_addr;
+    socklen_t pending_remote_addr_len;
+    int has_pending_remote_addr;
+    uint64_t last_consent_ms;
+
+    tailrtc_dtls_t *dtls;
+    tailrtc_sctp_t *sctp;
+    _Atomic uint32_t peer_max_dc_msg_size;
+    _Atomic(tailrtc_srtp_t *) srtp;
+
+    tailrtc_rtp_sender_t rtp_sender;
+    tailrtc_rtp_sender_t audio_rtp_sender;
+    tailrtc_rtcp_fir_state_t fir_state;
+    tailrtc_mutex_t send_lock;
+    tailrtc_slab_t tx_slab;
+
+    /* Priority audio ring (zero malloc, bypasses video pacer) */
+    tailrtc_mutex_t audio_lock;
+    tailrtc_audio_slot_t audio_ring[TAILRTC_AUDIO_RING_SLOTS];
+    _Atomic uint32_t audio_head;
+    _Atomic uint32_t audio_tail;
+    _Atomic int video_enabled;
+    _Atomic int audio_enabled;
+    _Atomic uint8_t audio_pt;
+    _Atomic int audio_stereo;
+
+    /* I/O-thread-only TX/RTX/BWE/Pacer state (zero lock contention on hot path) */
+    uint16_t rtx_seq;
+    uint16_t twcc_seq;
+    int has_protected_slot;
+    uint32_t protected_slot_idx;
+    uint16_t protected_slot_twcc_seq;
+    int protected_slot_has_twcc;
+    double pacer_tokens_bytes;
+    uint64_t pacer_last_us;
+    uint64_t socket_stall_since_ms;
+    tailrtc_bwe_t bwe;
+    tailrtc_rtp_hist_entry_t rtp_history[TAILRTC_HISTORY_SLOTS];
+
+    /* Atomic bitrate limit updates from API thread -> I/O thread */
+    _Atomic uint32_t desired_min_bps;
+    _Atomic uint32_t desired_max_bps;
+    _Atomic int limits_dirty;
+
+#if defined(_WIN32)
+    HANDLE io_thread;
+    DWORD io_thread_id;
+#else
+    pthread_t io_thread;
+#endif
+    int io_thread_started;
+    _Atomic int stop_flag;
+    _Atomic int destroy_deferred;
+
+    _Atomic int connected;
+    _Atomic int ice_connected;
+    _Atomic int dtls_connected;
+    _Atomic int dtls_failed;
+    _Atomic int disconnected_notified;
+    _Atomic uint64_t last_kf_req_ms;
+
+    tailrtc_mutex_t stats_lock;
+    uint64_t packets_sent;
+    uint64_t bytes_sent;
+    uint64_t frames_sent;
+    uint64_t keyframes_sent;
+    uint64_t pli_count;
+    uint64_t fir_count;
+    uint64_t nack_count;
+    uint64_t retransmitted_packets_sent;
+    uint64_t retransmitted_bytes_sent;
+    uint64_t rtcp_sr_sent;
+    uint64_t rtcp_rr_received;
+    uint64_t audio_packets_sent;
+    uint64_t audio_bytes_sent;
+    double rtt_ms;
+    uint32_t available_outgoing_bitrate_bps;
+    uint32_t target_bitrate_bps;
+    tailrtc_video_codec_t negotiated_codec;
+    uint8_t negotiated_h264_pt;
+    uint8_t negotiated_video_pt;
+    uint8_t negotiated_rtx_pt;
+    uint8_t negotiated_twcc_ext_id;
+    char negotiated_profile_level_id[16];
+    char negotiated_fmtp[128];
+};
+
+/* Core session helpers (tailrtc.c) */
+int tailrtc_random_bytes(uint8_t *out, size_t len);
+void tailrtc_free_resources(tailrtc_t *rtc);
+
+/* Transport & I/O loop (tailrtc_transport.c) */
+int tailrtc_is_tailscale_sockaddr(const struct sockaddr_storage *ss);
+int tailrtc_normalize_peer_addr(const tailrtc_t *rtc,
+                                const struct sockaddr_storage *in,
+                                struct sockaddr_storage *out,
+                                socklen_t *out_len);
+void tailrtc_wake_io_thread(tailrtc_t *rtc);
+int tailrtc_dtls_udp_send_cb(void *ctx, const uint8_t *buf, size_t len);
+int tailrtc_sctp_dtls_send_cb(void *ctx, const uint8_t *buf, size_t len);
+void tailrtc_sctp_dc_open_cb(void *ctx, uint16_t stream_id, const char *label);
+void tailrtc_sctp_dc_msg_cb(void *ctx, uint16_t stream_id, uint32_t ppid,
+                            const uint8_t *data, size_t len);
+void tailrtc_fire_target_bitrate(tailrtc_t *rtc, uint32_t bitrate_bps);
+void tailrtc_fire_request_keyframe(tailrtc_t *rtc);
+int tailrtc_transport_start_io(tailrtc_t *rtc);
+
+/* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
+void tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);
+void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len);
+void tailrtc_drain_audio_ring(tailrtc_t *rtc);
+int tailrtc_drain_tx_slab(tailrtc_t *rtc);
+
 /* ---- Utility ---- */
 uint64_t tailrtc_now_ms(void);
 uint64_t tailrtc_now_us(void);
