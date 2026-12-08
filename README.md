@@ -214,7 +214,7 @@ If TailRemote replaced a paid remote desktop subscription or saved you a headach
 
 <sub>
 Licensed under <a href="LICENSE">AGPL-3.0</a> · <a href="SECURITY.md">Security</a> · <a href="THIRD_PARTY_LICENSES.md">Third-Party Licenses</a><br />
-Built by <a href="https://lewiso.com">Lewis Orton</a> (<a href="https://x.com/mumblinglewis">@mumblinglewis</a>) · <a href="https://buymeacoffee.com/lewisorton">Support</a>
+Built by <a href="https://lewiso.com/about">Lewis Orton</a> (<a href="https://x.com/mumblinglewis">@mumblinglewis</a>) · <a href="https://buymeacoffee.com/lewisorton">Support</a>
 </sub>
 
 </div>
