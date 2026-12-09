@@ -2,12 +2,11 @@
 
 TailRemote is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
 
-TailRemote incorporates or links against the following third-party open-source components:
+TailRemote links against the following third-party open-source library:
 
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
-| **Opus / RFC 6716 CELT reference algorithms** (`windows/host/TailOpus.c`) | Windows | BSD-3-Clause | https://github.com/xiph/opus |
 
 ### Optional Runtime Downloads (Not Bundled)
 
