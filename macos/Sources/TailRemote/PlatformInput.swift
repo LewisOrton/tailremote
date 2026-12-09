@@ -229,14 +229,14 @@ final class PlatformInputSession: NSObject {
             event.post(tap: .cghidEventTap)
 
         case "key":
-            guard let code = message["code"] as? String, let key = Self.keyCodes[code],
-                  let action = message["action"] as? String, action == "down" || action == "up",
-                  let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: action == "down") else { return }
-            if action == "down" { keysDown.insert(key) } else { keysDown.remove(key) }
-            if Self.modifierKeys.contains(key) { event.type = .flagsChanged }
-            event.flags = flags(from: message)
-            if message["repeat"] as? Bool == true { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
-            event.post(tap: .cghidEventTap)
+            guard let code = message["code"] as? String,
+                  let action = message["action"] as? String, action == "down" || action == "up" else { return }
+            postKey(
+                code: code,
+                down: action == "down",
+                modifiers: message["modifiers"] as? Int ?? 0,
+                isRepeat: message["repeat"] as? Bool == true
+            )
 
         case "text":
             guard let text = message["text"] as? String else { return }
@@ -330,14 +330,25 @@ final class PlatformInputSession: NSObject {
             postEvent(event)
 
         case .key(let down, let mods, let isRepeat, let code):
-            guard let key = Self.keyCodes[code],
-                  let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return }
-            if down { keysDown.insert(key) } else { keysDown.remove(key) }
-            if Self.modifierKeys.contains(key) { event.type = .flagsChanged }
-            event.flags = flags(fromBits: Int(mods))
-            if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
-            postEvent(event)
+            postKey(code: code, down: down, modifiers: Int(mods), isRepeat: isRepeat)
         }
+    }
+
+    private func postKey(code: String, down: Bool, modifiers: Int, isRepeat: Bool) {
+        guard let key = Self.keyCodes[code],
+              let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return }
+        if down { keysDown.insert(key) } else { keysDown.remove(key) }
+        if Self.modifierKeys.contains(key) { event.type = .flagsChanged }
+        var eventFlags = flags(fromBits: modifiers)
+        if let classification = Self.keyClassificationFlags[key] {
+            eventFlags.formUnion(classification)
+        }
+        if keysDown.contains(Self.fnKeyCode) {
+            eventFlags.insert(.maskSecondaryFn)
+        }
+        event.flags = eventFlags
+        if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        postEvent(event)
     }
 
     private func postMagnify(at point: CGPoint, phase: Int64, amount: Double) {
@@ -382,7 +393,25 @@ final class PlatformInputSession: NSObject {
         flags(fromBits: message["modifiers"] as? Int ?? 0)
     }
 
+    private static let fnKeyCode: CGKeyCode = 0x3F
     private static let modifierKeys: Set<CGKeyCode> = Set(0x36...0x3F)
+    private static let nativeKeyClassificationFlags: CGEventFlags = [
+        .maskNumericPad,
+        .maskHelp,
+        .maskSecondaryFn,
+    ]
+    private static let keyClassificationFlags: [CGKeyCode: CGEventFlags] = {
+        let source = CGEventSource(stateID: .privateState)
+        var map: [CGKeyCode: CGEventFlags] = [:]
+        for key in Set(keyCodes.values) where !modifierKeys.contains(key) {
+            if let flags = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)?
+                .flags.intersection(nativeKeyClassificationFlags),
+               !flags.isEmpty {
+                map[key] = flags
+            }
+        }
+        return map
+    }()
 
     // DOM physical key codes mapped to HIToolbox's virtual hardware codes (Events.h).
     private static let keyCodes: [String: CGKeyCode] = [

@@ -271,6 +271,112 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(posted[1].location.x, expectedX, accuracy: 0.5)
         XCTAssertEqual(posted[1].location.y, expectedY, accuracy: 0.5)
     }
+
+    private static func makeKeyFrame(down: Bool, mods: UInt8 = 0, isRepeat: Bool = false, code: String) -> Data {
+        let codeBytes = Array(code.utf8)
+        return Data([down ? 0x05 : 0x06, mods, isRepeat ? 0x01 : 0x00, UInt8(codeBytes.count)] + codeBytes)
+    }
+
+    @MainActor
+    func testArrowKeyPreservesNativeClassificationFlagsOnBinaryAndJSONPaths() throws {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+
+        let arrows: [(code: String, keyCode: Int64)] = [
+            ("ArrowLeft", 0x7B),
+            ("ArrowRight", 0x7C),
+            ("ArrowDown", 0x7D),
+            ("ArrowUp", 0x7E),
+        ]
+        let ctrlArrowFlags: CGEventFlags = [.maskControl, .maskNumericPad, .maskSecondaryFn]
+
+        for arrow in arrows {
+            posted.removeAll()
+            session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x02, code: arrow.code))
+            session.handleDirect(Self.makeKeyFrame(down: false, mods: 0x02, code: arrow.code))
+            XCTAssertEqual(posted.count, 2)
+            XCTAssertEqual(posted[0].type, .keyDown)
+            XCTAssertEqual(posted[1].type, .keyUp)
+            XCTAssertEqual(posted[0].getIntegerValueField(.keyboardEventKeycode), arrow.keyCode)
+            XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), arrow.keyCode)
+            XCTAssertEqual(posted[0].flags, ctrlArrowFlags)
+            XCTAssertEqual(posted[1].flags, ctrlArrowFlags)
+
+            posted.removeAll()
+            let downJSON = try JSONSerialization.data(withJSONObject: [
+                "type": "key", "action": "down", "code": arrow.code, "modifiers": 2,
+            ])
+            let upJSON = try JSONSerialization.data(withJSONObject: [
+                "type": "key", "action": "up", "code": arrow.code, "modifiers": 2,
+            ])
+            session.handleDirect(downJSON)
+            session.handleDirect(upJSON)
+            XCTAssertEqual(posted.count, 2)
+            XCTAssertEqual(posted[0].type, .keyDown)
+            XCTAssertEqual(posted[1].type, .keyUp)
+            XCTAssertEqual(posted[0].getIntegerValueField(.keyboardEventKeycode), arrow.keyCode)
+            XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), arrow.keyCode)
+            XCTAssertEqual(posted[0].flags, ctrlArrowFlags)
+            XCTAssertEqual(posted[1].flags, ctrlArrowFlags)
+        }
+
+        // Plain arrow and Ctrl+Shift+Arrow
+        posted.removeAll()
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "ArrowLeft"))
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x03, code: "ArrowRight"))
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].flags, [.maskNumericPad, .maskSecondaryFn])
+        XCTAssertEqual(posted[1].flags, [.maskShift, .maskControl, .maskNumericPad, .maskSecondaryFn])
+    }
+
+    @MainActor
+    func testKeyClassificationOrdinaryModifiersAndUntrustedBits() throws {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+
+        // Ordinary key: no classification bits leaked
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "KeyA"))
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x02, code: "KeyA"))
+        // Function, numpad, and help keys preserve their native classification flags
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "F11"))
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "Numpad0"))
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "Insert"))
+        // Untrusted high modifier bits on binary and JSON must be ignored
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0xE0, code: "KeyA"))
+        let highBitsJSON = try JSONSerialization.data(withJSONObject: [
+            "type": "key", "action": "down", "code": "KeyA", "modifiers": 0x800000,
+        ])
+        session.handleDirect(highBitsJSON)
+
+        XCTAssertEqual(posted.count, 7)
+        XCTAssertEqual(posted[0].flags, [])
+        XCTAssertEqual(posted[1].flags, [.maskControl])
+        XCTAssertEqual(posted[2].flags, [.maskSecondaryFn])
+        XCTAssertEqual(posted[3].flags, [.maskNumericPad])
+        XCTAssertEqual(posted[4].flags, [.maskHelp, .maskSecondaryFn])
+        XCTAssertEqual(posted[5].flags, [])
+        XCTAssertEqual(posted[6].flags, [])
+
+        // Modifier press/release (.flagsChanged) for ControlLeft and Fn
+        posted.removeAll()
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x02, code: "ControlLeft"))
+        session.handleDirect(Self.makeKeyFrame(down: false, mods: 0x00, code: "ControlLeft"))
+        session.handleDirect(Self.makeKeyFrame(down: true, mods: 0x00, code: "Fn"))
+        session.handleDirect(Self.makeKeyFrame(down: false, mods: 0x00, code: "Fn"))
+        XCTAssertEqual(posted.count, 4)
+        XCTAssertEqual(posted[0].type, .flagsChanged)
+        XCTAssertEqual(posted[0].flags, [.maskControl])
+        XCTAssertEqual(posted[1].type, .flagsChanged)
+        XCTAssertEqual(posted[1].flags, [])
+        XCTAssertEqual(posted[2].type, .flagsChanged)
+        XCTAssertEqual(posted[2].flags, [.maskSecondaryFn])
+        XCTAssertEqual(posted[3].type, .flagsChanged)
+        XCTAssertEqual(posted[3].flags, [])
+    }
 }
 
 // MARK: - PlatformTransferTests
