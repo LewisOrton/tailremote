@@ -522,13 +522,13 @@ export function installPanels({
     const codecSelect = codecRow.querySelector('select');
     const readings = el('dl', null, 'readings');
     function reading(label) {
-      const value = el('dd', t('panel.waitingMedia'));
+      const value = el('dd', 'Waiting for media…');
       readings.append(el('dt', label), value);
       return value;
     }
-    const sender = reading(t('panel.hostEncoder'));
-    const receiver = reading(t('panel.browserDecoder'));
-    const network = reading(t('panel.connection'));
+    const sender = reading('Host Encoder');
+    const receiver = reading('Browser Decoder');
+    const network = reading('Connection');
     const relayFixRow = el('dd', null, 'relay-fix-row');
     relayFixRow.hidden = true;
     const relayFixBtn = el('button', t('panel.relayFixAction'), 'relay-fix-btn');
@@ -600,7 +600,7 @@ export function installPanels({
     let lastRttText = '';
     let lastMbpsText = '';
     const renderNetwork = () => {
-      network.textContent = join(formatNetworkPath(lastNetworkPath), lastRttText, lastMbpsText) || t('panel.waitingNetwork');
+      network.textContent = join(formatNetworkPath(lastNetworkPath), lastRttText, lastMbpsText) || 'Waiting for network…';
       relayFixRow.hidden = !lastNetworkPath.startsWith('relay:');
     };
     const join = (...values) => values.filter(Boolean).join(' · ');
@@ -616,10 +616,10 @@ export function installPanels({
       const seconds = record[timeKey] - (previous?.[timeKey] ?? 0);
       return join(
         record[implementation],
-        record[efficient] === true && t('panel.powerEfficient'),
+        record[efficient] === true && 'HW',
         record.frameWidth && record.frameHeight && record.frameWidth + ' × ' + record.frameHeight,
         Number.isFinite(record.framesPerSecond) && Math.round(record.framesPerSecond) + ' fps',
-        count > 0 && seconds >= 0 && t('panel.msPerFrame', { ms: ((seconds * 1000) / count).toFixed(1) }),
+        count > 0 && seconds >= 0 && `${((seconds * 1000) / count).toFixed(1)} ms/f`,
       );
     }
     async function readSender(session) {
@@ -633,7 +633,7 @@ export function installPanels({
           'totalEncodeTime',
           'framesEncoded',
           previousSender,
-        ) || t('panel.waitingEncoder');
+        ) || 'Waiting for encoder…';
       lastNetworkPath = record.networkPath || '';
       renderNetwork();
       previousSender = record;
@@ -662,10 +662,10 @@ export function installPanels({
           'framesDecoded',
           previousReceiver,
         ),
-        Number.isFinite(inbound.framesDropped) && t('panel.dropped', { count: inbound.framesDropped }),
+        Number.isFinite(inbound.framesDropped) && `dropped ${inbound.framesDropped}`,
       );
       lastRttText = Number.isFinite(pair?.currentRoundTripTime)
-        ? t('panel.msRtt', { ms: Math.round(pair.currentRoundTripTime * 1000) })
+        ? `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`
         : '';
       lastMbpsText = dt > 0 && bits >= 0 ? (bits / 1e6 / dt).toFixed(1) + ' Mbps' : '';
       renderNetwork();
