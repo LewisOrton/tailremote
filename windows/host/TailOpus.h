@@ -1,5 +1,5 @@
-#ifndef MINICELT_H
-#define MINICELT_H
+#ifndef TAILOPUS_H
+#define TAILOPUS_H
 
 #include <stdint.h>
 
@@ -8,26 +8,26 @@ extern "C" {
 #endif
 
 /*
- * MiniCelt: Self-contained C11 RFC 6716 CELT-only Opus encoder.
+ * TailOpus: Self-contained C11 RFC 6716 CELT-only Opus encoder.
  * Fixed format: 48 kHz, 20 ms (960 samples/ch), stereo (2 ch), Fullband (21 bands, TOC 0xFC).
  */
-typedef struct MiniCeltEncoder MiniCeltEncoder;
+typedef struct TailOpusEncoder TailOpusEncoder;
 
 /*
  * Create encoder for 48 kHz stereo PCM at target bitrate_bps (clamped to [16000, 192000]).
  * Returns NULL if sample_rate != 48000, channels != 2, or allocation fails.
  */
-MiniCeltEncoder* minicelt_create(int sample_rate, int channels, int bitrate_bps);
+TailOpusEncoder* tailopus_create(int sample_rate, int channels, int bitrate_bps);
 
 /* Destroy encoder and free all associated memory. Safe to pass NULL. */
-void minicelt_destroy(MiniCeltEncoder* st);
+void tailopus_destroy(TailOpusEncoder* st);
 
 /*
  * Encode one 20 ms stereo float frame (interleaved L/R, frame_size must be 960).
  * Writes a complete RFC 6716 Opus packet (TOC 0xFC + CELT payload) into `out`.
  * Returns packet length in bytes (> 0) on success, or -1 on error (e.g. invalid args or max_bytes < 4).
  */
-int minicelt_encode_float(MiniCeltEncoder* st, const float* pcm, int frame_size,
+int tailopus_encode_float(TailOpusEncoder* st, const float* pcm, int frame_size,
                           uint8_t* out, int max_bytes);
 
 /*
@@ -36,11 +36,11 @@ int minicelt_encode_float(MiniCeltEncoder* st, const float* pcm, int frame_size,
  * Writes a complete RFC 6716 Opus packet (TOC 0xFC + CELT payload) into `out`.
  * Returns packet length in bytes (> 0) on success, or -1 on error.
  */
-int minicelt_encode_i16(MiniCeltEncoder* st, const int16_t* pcm, int frame_size,
+int tailopus_encode_i16(TailOpusEncoder* st, const int16_t* pcm, int frame_size,
                         uint8_t* out, int max_bytes);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* MINICELT_H */
+#endif /* TAILOPUS_H */

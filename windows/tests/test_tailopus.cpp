@@ -1,12 +1,12 @@
-// Standalone unit tests for windows/host/MiniCelt.{h,c}.
+// Standalone unit tests for windows/host/TailOpus.{h,c}.
 // Build & run:
-//   clang -std=c11 -O2 -fsanitize=address,undefined -Wall -Wextra -Werror -c windows/host/MiniCelt.c -o /tmp/minicelt.o
-//   clang++ -std=c++20 -O2 -fsanitize=address,undefined -Wall -Wextra -Werror windows/tests/test_minicelt.cpp /tmp/minicelt.o -o /tmp/test_minicelt -lm
-//   /tmp/test_minicelt
+//   clang -std=c11 -O2 -fsanitize=address,undefined -Wall -Wextra -Werror -c windows/host/TailOpus.c -o /tmp/tailopus.o
+//   clang++ -std=c++20 -O2 -fsanitize=address,undefined -Wall -Wextra -Werror windows/tests/test_tailopus.cpp /tmp/tailopus.o -o /tmp/test_tailopus -lm
+//   /tmp/test_tailopus
 
-#include "../host/MiniCelt.h"
+#include "../host/TailOpus.h"
 
-#ifdef MINICELT_TEST_WITH_LIBOPUS
+#ifdef TAILOPUS_TEST_WITH_LIBOPUS
 #include <opus/opus.h>
 #endif
 
@@ -37,7 +37,7 @@ static constexpr int kFrameInts = kFrameSize * kChannels;
 static constexpr uint8_t kExpectedToc = 0xFC;
 static constexpr double kPi = 3.14159265358979323846;
 
-#ifdef MINICELT_TEST_WITH_LIBOPUS
+#ifdef TAILOPUS_TEST_WITH_LIBOPUS
 struct OpusOracle {
     OpusDecoder* dec = nullptr;
     OpusOracle() {
@@ -83,7 +83,7 @@ static double computeLag120SnrDb(const std::vector<float>& ref, const std::vecto
 static void testAcousticSnrAndStereoOracle() {
     // 1. 64 kbps 440/660 Hz stereo tone: lag-120 SNR >= 12 dB (typically ~24 dB)
     {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
         CHECK(enc != nullptr);
         OpusOracle oracle;
         const int nFrames = 30;
@@ -101,18 +101,18 @@ static void testAcousticSnrAndStereoOracle() {
                 ref[static_cast<size_t>(f * kFrameInts + i * 2)] = static_cast<float>(l) / 32768.0f;
                 ref[static_cast<size_t>(f * kFrameInts + i * 2 + 1)] = static_cast<float>(r) / 32768.0f;
             }
-            int n = minicelt_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
+            int n = tailopus_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
             CHECK(n == 161 && out[0] == kExpectedToc);
             oracle.verifyPacket(out, n, dec.data() + static_cast<size_t>(f * kFrameInts));
         }
         double snr = computeLag120SnrDb(ref, dec, 3);
         CHECK(snr >= 12.0);
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 
     // 2. 128 kbps sharp transient clicks: lag-120 SNR >= 18 dB
     {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 128000);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 128000);
         CHECK(enc != nullptr);
         OpusOracle oracle;
         const int nFrames = 30;
@@ -121,7 +121,7 @@ static void testAcousticSnrAndStereoOracle() {
         std::vector<int16_t> pcm16(kFrameInts);
         uint8_t out[480]{};
         for (int f = 0; f < nFrames; ++f) {
-            std::fill(pcm16.begin(), pcm16.end(), 0);
+            std::fill(pcm16.begin(), pcm16.end(), int16_t{0});
             if (f >= 3 && (f % 4) == 0) {
                 for (int i = 400; i < 464; ++i) {
                     double env = std::exp(-0.08 * static_cast<double>(i - 400));
@@ -134,18 +134,18 @@ static void testAcousticSnrAndStereoOracle() {
             for (int i = 0; i < kFrameInts; ++i) {
                 ref[static_cast<size_t>(f * kFrameInts + i)] = static_cast<float>(pcm16[i]) / 32768.0f;
             }
-            int n = minicelt_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
+            int n = tailopus_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
             CHECK(n > 0 && n <= 321 && out[0] == kExpectedToc);
             oracle.verifyPacket(out, n, dec.data() + static_cast<size_t>(f * kFrameInts));
         }
         double snr = computeLag120SnrDb(ref, dec, 3);
         CHECK(snr >= 18.0);
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 
     // 3. 64 kbps stereo separation: L = 440 Hz tone, R = silence -> L/R separation >= 30 dB
     {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
         CHECK(enc != nullptr);
         OpusOracle oracle;
         const int nFrames = 25;
@@ -158,7 +158,7 @@ static void testAcousticSnrAndStereoOracle() {
                 pcm16[i * 2] = static_cast<int16_t>(20000.0 * std::sin(2.0 * kPi * 440.0 * t));
                 pcm16[i * 2 + 1] = 0;
             }
-            int n = minicelt_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
+            int n = tailopus_encode_i16(enc, pcm16.data(), kFrameSize, out, sizeof(out));
             CHECK(n == 161 && out[0] == kExpectedToc);
             float decFrame[kFrameInts];
             oracle.verifyPacket(out, n, decFrame);
@@ -171,7 +171,7 @@ static void testAcousticSnrAndStereoOracle() {
         }
         double sepDb = 10.0 * std::log10((powL + 1e-12) / (powR + 1e-12));
         CHECK(sepDb >= 30.0);
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 }
 #else
@@ -183,33 +183,33 @@ static void testAcousticSnrAndStereoOracle() {}
 
 static void testCreateValidation() {
     // Invalid sample rates
-    CHECK(minicelt_create(0, 2, 64000) == nullptr);
-    CHECK(minicelt_create(-48000, 2, 64000) == nullptr);
-    CHECK(minicelt_create(44100, 2, 64000) == nullptr);
-    CHECK(minicelt_create(24000, 2, 64000) == nullptr);
-    CHECK(minicelt_create(96000, 2, 64000) == nullptr);
+    CHECK(tailopus_create(0, 2, 64000) == nullptr);
+    CHECK(tailopus_create(-48000, 2, 64000) == nullptr);
+    CHECK(tailopus_create(44100, 2, 64000) == nullptr);
+    CHECK(tailopus_create(24000, 2, 64000) == nullptr);
+    CHECK(tailopus_create(96000, 2, 64000) == nullptr);
 
     // Invalid channel counts
-    CHECK(minicelt_create(48000, 0, 64000) == nullptr);
-    CHECK(minicelt_create(48000, -1, 64000) == nullptr);
-    CHECK(minicelt_create(48000, 1, 64000) == nullptr);
-    CHECK(minicelt_create(48000, 3, 64000) == nullptr);
-    CHECK(minicelt_create(48000, 6, 64000) == nullptr);
+    CHECK(tailopus_create(48000, 0, 64000) == nullptr);
+    CHECK(tailopus_create(48000, -1, 64000) == nullptr);
+    CHECK(tailopus_create(48000, 1, 64000) == nullptr);
+    CHECK(tailopus_create(48000, 3, 64000) == nullptr);
+    CHECK(tailopus_create(48000, 6, 64000) == nullptr);
 
     // Valid creation + bitrate clamping
     const int bitrates[] = {-100, 0, 8000, 16000, 64000, 128000, 192000, 512000};
     for (int br : bitrates) {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, br);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, br);
         CHECK(enc != nullptr);
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 
     // Destroying nullptr must be safe
-    minicelt_destroy(nullptr);
+    tailopus_destroy(nullptr);
 }
 
 static void testNullAndInvalidArgs() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
 
     std::vector<int16_t> pcm16(kFrameInts, 0);
@@ -217,31 +217,31 @@ static void testNullAndInvalidArgs() {
     uint8_t out[480]{};
 
     // Null pointers
-    CHECK(minicelt_encode_i16(nullptr, pcm16.data(), kFrameSize, out, 480) < 0);
-    CHECK(minicelt_encode_i16(enc, nullptr, kFrameSize, out, 480) < 0);
-    CHECK(minicelt_encode_i16(enc, pcm16.data(), kFrameSize, nullptr, 480) < 0);
+    CHECK(tailopus_encode_i16(nullptr, pcm16.data(), kFrameSize, out, 480) < 0);
+    CHECK(tailopus_encode_i16(enc, nullptr, kFrameSize, out, 480) < 0);
+    CHECK(tailopus_encode_i16(enc, pcm16.data(), kFrameSize, nullptr, 480) < 0);
 
-    CHECK(minicelt_encode_float(nullptr, pcmF.data(), kFrameSize, out, 480) < 0);
-    CHECK(minicelt_encode_float(enc, nullptr, kFrameSize, out, 480) < 0);
-    CHECK(minicelt_encode_float(enc, pcmF.data(), kFrameSize, nullptr, 480) < 0);
+    CHECK(tailopus_encode_float(nullptr, pcmF.data(), kFrameSize, out, 480) < 0);
+    CHECK(tailopus_encode_float(enc, nullptr, kFrameSize, out, 480) < 0);
+    CHECK(tailopus_encode_float(enc, pcmF.data(), kFrameSize, nullptr, 480) < 0);
 
     // Invalid frame sizes
     const int badSizes[] = {-960, -1, 0, 1, 480, 959, 961, 1920};
     for (int fs : badSizes) {
-        CHECK(minicelt_encode_i16(enc, pcm16.data(), fs, out, 480) < 0);
-        CHECK(minicelt_encode_float(enc, pcmF.data(), fs, out, 480) < 0);
+        CHECK(tailopus_encode_i16(enc, pcm16.data(), fs, out, 480) < 0);
+        CHECK(tailopus_encode_float(enc, pcmF.data(), fs, out, 480) < 0);
     }
 
     // Tiny output buffers (< 4 bytes must fail)
     for (int maxBytes = -1; maxBytes <= 3; ++maxBytes) {
-        CHECK(minicelt_encode_i16(enc, pcm16.data(), kFrameSize, out, maxBytes) < 0);
-        CHECK(minicelt_encode_float(enc, pcmF.data(), kFrameSize, out, maxBytes) < 0);
+        CHECK(tailopus_encode_i16(enc, pcm16.data(), kFrameSize, out, maxBytes) < 0);
+        CHECK(tailopus_encode_float(enc, pcmF.data(), kFrameSize, out, maxBytes) < 0);
     }
 
     // Exact 4-byte output buffer with sentinel guard (silence -> 3 bytes, active -> 4 bytes)
     uint8_t tiny[8];
     std::memset(tiny, 0xA5, sizeof(tiny));
-    int nSil = minicelt_encode_i16(enc, pcm16.data(), kFrameSize, tiny, 4);
+    int nSil = tailopus_encode_i16(enc, pcm16.data(), kFrameSize, tiny, 4);
     CHECK(nSil == 3);
     CHECK(tiny[0] == kExpectedToc);
     CHECK(tiny[4] == 0xA5 && tiny[5] == 0xA5 && tiny[6] == 0xA5 && tiny[7] == 0xA5);
@@ -252,23 +252,23 @@ static void testNullAndInvalidArgs() {
         pcm16[i * 2 + 1] = s;
     }
     std::memset(tiny, 0x5A, sizeof(tiny));
-    int nAct = minicelt_encode_i16(enc, pcm16.data(), kFrameSize, tiny, 4);
+    int nAct = tailopus_encode_i16(enc, pcm16.data(), kFrameSize, tiny, 4);
     CHECK(nAct == 4);
     CHECK(tiny[0] == kExpectedToc);
     CHECK(tiny[4] == 0x5A && tiny[5] == 0x5A && tiny[6] == 0x5A && tiny[7] == 0x5A);
 
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testSilenceFastPath() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
 
     std::vector<int16_t> zeros(kFrameInts, 0);
     uint8_t out[480]{};
 
     for (int f = 0; f < 5; ++f) {
-        int n = minicelt_encode_i16(enc, zeros.data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, zeros.data(), kFrameSize, out, sizeof(out));
         CHECK(n == 3);
         CHECK(out[0] == kExpectedToc);
     }
@@ -280,23 +280,23 @@ static void testSilenceFastPath() {
         tone[i * 2] = s;
         tone[i * 2 + 1] = s;
     }
-    int nActive = minicelt_encode_i16(enc, tone.data(), kFrameSize, out, sizeof(out));
+    int nActive = tailopus_encode_i16(enc, tone.data(), kFrameSize, out, sizeof(out));
     CHECK(nActive == 161);
     CHECK(out[0] == kExpectedToc);
 
     int nSil = 0;
     for (int f = 0; f < 5; ++f) {
-        nSil = minicelt_encode_i16(enc, zeros.data(), kFrameSize, out, sizeof(out));
+        nSil = tailopus_encode_i16(enc, zeros.data(), kFrameSize, out, sizeof(out));
         CHECK(nSil > 0);
         CHECK(out[0] == kExpectedToc);
     }
     CHECK(nSil == 3);
 
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testInt16Boundaries() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
 
     std::vector<int16_t> pcm(kFrameInts);
@@ -304,12 +304,12 @@ static void testInt16Boundaries() {
 
     // All INT16_MIN (-32768)
     std::fill(pcm.begin(), pcm.end(), std::numeric_limits<int16_t>::min());
-    int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+    int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
     CHECK(n == 161 && out[0] == kExpectedToc);
 
     // All INT16_MAX (32767)
     std::fill(pcm.begin(), pcm.end(), std::numeric_limits<int16_t>::max());
-    n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+    n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
     CHECK(n == 161 && out[0] == kExpectedToc);
 
     // Alternating -32768 / 32767 (Nyquist full-scale)
@@ -319,7 +319,7 @@ static void testInt16Boundaries() {
         pcm[i * 2] = v;
         pcm[i * 2 + 1] = static_cast<int16_t>((i & 1) ? -32768 : 32767);
     }
-    n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+    n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
     CHECK(n == 161 && out[0] == kExpectedToc);
 
     // Opposite rails L=-32768, R=32767
@@ -327,12 +327,12 @@ static void testInt16Boundaries() {
         pcm[i * 2] = -32768;
         pcm[i * 2 + 1] = 32767;
     }
-    n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+    n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
     CHECK(n == 161 && out[0] == kExpectedToc);
 
     // Zero frame after rails
-    std::fill(pcm.begin(), pcm.end(), 0);
-    n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+    std::fill(pcm.begin(), pcm.end(), int16_t{0});
+    n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
     CHECK(n > 0 && out[0] == kExpectedToc);
 
     // Non-finite and out-of-range float inputs must be sanitized cleanly
@@ -342,15 +342,15 @@ static void testInt16Boundaries() {
     badFloat[2] = -std::numeric_limits<float>::infinity();
     badFloat[3] = 1e6f;
     badFloat[4] = -1e6f;
-    n = minicelt_encode_float(enc, badFloat.data(), kFrameSize, out, sizeof(out));
+    n = tailopus_encode_float(enc, badFloat.data(), kFrameSize, out, sizeof(out));
     CHECK(n > 0 && n <= 161 && out[0] == kExpectedToc);
 
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testStereoSine440Hz() {
-    MiniCeltEncoder* encI16 = minicelt_create(kSampleRate, kChannels, 64000);
-    MiniCeltEncoder* encFlt = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* encI16 = tailopus_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* encFlt = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(encI16 != nullptr && encFlt != nullptr);
 
     std::vector<int16_t> pcm16(kFrameInts);
@@ -368,31 +368,31 @@ static void testStereoSine440Hz() {
             pcmF[i * 2] = static_cast<float>(l) * (1.0f / 32768.0f);
             pcmF[i * 2 + 1] = static_cast<float>(r) * (1.0f / 32768.0f);
         }
-        int n1 = minicelt_encode_i16(encI16, pcm16.data(), kFrameSize, outI16, sizeof(outI16));
-        int n2 = minicelt_encode_float(encFlt, pcmF.data(), kFrameSize, outFlt, sizeof(outFlt));
+        int n1 = tailopus_encode_i16(encI16, pcm16.data(), kFrameSize, outI16, sizeof(outI16));
+        int n2 = tailopus_encode_float(encFlt, pcmF.data(), kFrameSize, outFlt, sizeof(outFlt));
         CHECK(n1 == 161);
         CHECK(n2 == 161);
         CHECK(outI16[0] == kExpectedToc);
         CHECK(std::memcmp(outI16, outFlt, static_cast<size_t>(n1)) == 0);
     }
 
-    minicelt_destroy(encI16);
-    minicelt_destroy(encFlt);
+    tailopus_destroy(encI16);
+    tailopus_destroy(encFlt);
 }
 
 static void testSharpTransients() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
 
     std::vector<int16_t> pcm(kFrameInts, 0);
     uint8_t out[480]{};
 
     // Lead-in silence
-    CHECK(minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out)) == 3);
+    CHECK(tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out)) == 3);
 
     // 4 consecutive frames with sharp mid-frame attacks (triggers transient + consec_transient)
     for (int f = 0; f < 4; ++f) {
-        std::fill(pcm.begin(), pcm.end(), 0);
+        std::fill(pcm.begin(), pcm.end(), int16_t{0});
         int attack = 400 + f * 40;
         for (int i = attack; i < attack + 32 && i < kFrameSize; ++i) {
             double env = std::exp(-0.15 * static_cast<double>(i - attack));
@@ -400,12 +400,12 @@ static void testSharpTransients() {
             pcm[i * 2] = v;
             pcm[i * 2 + 1] = static_cast<int16_t>(v / 2);
         }
-        int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
         CHECK(n == 161);
         CHECK(out[0] == kExpectedToc);
     }
 
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testBitrateRange() {
@@ -418,17 +418,17 @@ static void testBitrateRange() {
     }
     uint8_t out[600]{};
     for (int br : bitrates) {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, br);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, br);
         CHECK(enc != nullptr);
-        int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
         CHECK(n == br / 400 + 1);
         CHECK(out[0] == kExpectedToc);
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 }
 
 static void testNyquistSquareWave() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
     OpusOracle oracle;
 
@@ -442,15 +442,15 @@ static void testNyquistSquareWave() {
     uint8_t out[480]{};
     // Run 50 frames of continuous 24 kHz Nyquist full-scale square wave (pre-emphasis ~1.85x)
     for (int f = 0; f < 50; ++f) {
-        int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
         CHECK(n == 161 && out[0] == kExpectedToc);
         oracle.verifyPacket(out, n);
     }
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testBlockOscillation500() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
     OpusOracle oracle;
 
@@ -471,15 +471,15 @@ static void testBlockOscillation500() {
     uint8_t out[480]{};
     for (int f = 0; f < 500; ++f) {
         const auto& frame = (f & 1) ? transient : quietTone;
-        int n = minicelt_encode_i16(enc, frame.data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, frame.data(), kFrameSize, out, sizeof(out));
         CHECK(n == 161 && out[0] == kExpectedToc);
         oracle.verifyPacket(out, n);
     }
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testLongDurationStream30k() {
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
     OpusOracle oracle;
 
@@ -513,7 +513,7 @@ static void testLongDurationStream30k() {
         else if (phase == 2) src = (f % 5 == 0) ? &fTrans : &fTone;
         else if (phase == 3) src = &fSil;
 
-        int n = minicelt_encode_i16(enc, src->data(), kFrameSize, out, sizeof(out));
+        int n = tailopus_encode_i16(enc, src->data(), kFrameSize, out, sizeof(out));
         CHECK(n > 0 && n <= 161 && out[0] == kExpectedToc);
         if (n == 3) ++silenceCount;
         // Verify every frame in oracle mode, and confirm final silence & active frames stay healthy
@@ -521,11 +521,11 @@ static void testLongDurationStream30k() {
     }
     // Confirm encoder still cleanly enters silence fast-path after 10 minutes
     CHECK(silenceCount > 5000);
-    int tailTone = minicelt_encode_i16(enc, fTone.data(), kFrameSize, out, sizeof(out));
+    int tailTone = tailopus_encode_i16(enc, fTone.data(), kFrameSize, out, sizeof(out));
     CHECK(tailTone == 161 && out[0] == kExpectedToc);
     oracle.verifyPacket(out, tailTone);
 
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 static void testTightBitBudgetSweep() {
@@ -543,26 +543,26 @@ static void testTightBitBudgetSweep() {
 
     // 1. Bitrates 24000..32000 bps (step 2000)
     for (int br = 24000; br <= 32000; br += 2000) {
-        MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, br);
+        TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, br);
         CHECK(enc != nullptr);
         OpusOracle oracle;
         uint8_t out[480]{};
         for (int f = 0; f < 20; ++f) {
-            int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
+            int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, out, sizeof(out));
             CHECK(n == br / 400 + 1 && out[0] == kExpectedToc);
             oracle.verifyPacket(out, n);
         }
-        minicelt_destroy(enc);
+        tailopus_destroy(enc);
     }
 
     // 2. max_bytes sweep across 4..64 bytes with sentinel guard
-    MiniCeltEncoder* enc = minicelt_create(kSampleRate, kChannels, 64000);
+    TailOpusEncoder* enc = tailopus_create(kSampleRate, kChannels, 64000);
     CHECK(enc != nullptr);
     OpusOracle oracle;
     uint8_t buf[80];
     for (int maxBytes = 4; maxBytes <= 64; ++maxBytes) {
         std::memset(buf, 0xCC, sizeof(buf));
-        int n = minicelt_encode_i16(enc, pcm.data(), kFrameSize, buf, maxBytes);
+        int n = tailopus_encode_i16(enc, pcm.data(), kFrameSize, buf, maxBytes);
         CHECK(n == maxBytes);
         CHECK(buf[0] == kExpectedToc);
         for (int g = maxBytes; g < static_cast<int>(sizeof(buf)); ++g) {
@@ -570,7 +570,7 @@ static void testTightBitBudgetSweep() {
         }
         oracle.verifyPacket(buf, n);
     }
-    minicelt_destroy(enc);
+    tailopus_destroy(enc);
 }
 
 int main() {
@@ -586,6 +586,6 @@ int main() {
     testLongDurationStream30k();
     testTightBitBudgetSweep();
     testAcousticSnrAndStereoOracle();
-    std::printf("test_minicelt: all %d checks passed.\n", g_checks);
+    std::printf("test_tailopus: all %d checks passed.\n", g_checks);
     return 0;
 }

@@ -7,7 +7,7 @@ TailRemote incorporates or links against the following third-party open-source c
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
-| **Opus / RFC 6716 CELT reference algorithms** (`windows/host/MiniCelt.c`) | Windows | BSD-3-Clause | https://github.com/xiph/opus |
+| **Opus / RFC 6716 CELT reference algorithms** (`windows/host/TailOpus.c`) | Windows | BSD-3-Clause | https://github.com/xiph/opus |
 
 ### Optional Runtime Downloads (Not Bundled)
 
@@ -21,7 +21,7 @@ TailRemote incorporates or links against the following third-party open-source c
 
 ### Opus / RFC 6716 BSD-3-Clause License Notice
 
-`windows/host/MiniCelt.c` incorporates CELT reference tables and range-coding / bit-allocation algorithms derived from Opus / RFC 6716:
+`windows/host/TailOpus.c` incorporates CELT reference tables and range-coding / bit-allocation algorithms derived from Opus / RFC 6716:
 
 ```text
 Copyright 2001-2011 Xiph.Org, Skype Limited, Octasic,

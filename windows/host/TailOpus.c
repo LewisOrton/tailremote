@@ -1,5 +1,5 @@
 /*
- * MiniCelt: Self-contained C11 RFC 6716 CELT-only Opus encoder.
+ * TailOpus: Self-contained C11 RFC 6716 CELT-only Opus encoder.
  *
  * Incorporates RFC 6716 / Opus reference probability tables, range coder,
  * bit-allocation, and PVQ/CWRS algorithms derived from libopus:
@@ -38,7 +38,7 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include "MiniCelt.h"
+#include "TailOpus.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -414,7 +414,7 @@ static void ec_enc_done(EcEnc* enc) {
  * ========================================================================= */
 typedef struct { float r, i; } Cpx;
 
-struct MiniCeltEncoder {
+struct TailOpusEncoder {
     int   bitrate;
     int   target_bytes;
     int   last_coded_bands;
@@ -518,7 +518,7 @@ static void fft_radix_pass(const Cpx* in, Cpx* out, const Cpx* tw480,
     }
 }
 
-static void fft_forward(const MiniCeltEncoder* st, const Cpx* in, Cpx* out, int N) {
+static void fft_forward(const TailOpusEncoder* st, const Cpx* in, Cpx* out, int N) {
     Cpx tmp[480];
     const float invN = 1.0f / (float)N;
     for (int i = 0; i < N; i++) {
@@ -548,7 +548,7 @@ static void fft_forward(const MiniCeltEncoder* st, const Cpx* in, Cpx* out, int 
 }
 
 /* Exact RFC 6716 Forward MDCT (shift=0 -> N=1920 long; shift=3 -> N=240 short) */
-static void mdct_forward(const MiniCeltEncoder* st, const float* in, float* out,
+static void mdct_forward(const TailOpusEncoder* st, const float* in, float* out,
                          int shift, int stride) {
     const int N  = 1920 >> shift;
     const int N2 = N >> 1;
@@ -1512,9 +1512,9 @@ static int analyze_dual_stereo(const float* X) {
 /* =========================================================================
  * Public API
  * ========================================================================= */
-MiniCeltEncoder* minicelt_create(int sample_rate, int channels, int bitrate_bps) {
+TailOpusEncoder* tailopus_create(int sample_rate, int channels, int bitrate_bps) {
     if (sample_rate != MC_SR || channels != MC_CHANNELS) return NULL;
-    MiniCeltEncoder* st = (MiniCeltEncoder*)calloc(1, sizeof(MiniCeltEncoder));
+    TailOpusEncoder* st = (TailOpusEncoder*)calloc(1, sizeof(TailOpusEncoder));
     if (!st) return NULL;
 
     if (bitrate_bps < 16000) bitrate_bps = 16000;
@@ -1542,11 +1542,11 @@ MiniCeltEncoder* minicelt_create(int sample_rate, int channels, int bitrate_bps)
     return st;
 }
 
-void minicelt_destroy(MiniCeltEncoder* st) {
+void tailopus_destroy(TailOpusEncoder* st) {
     free(st);
 }
 
-static int minicelt_encode_prepared(MiniCeltEncoder* st,
+static int tailopus_encode_prepared(TailOpusEncoder* st,
                                     float in_buf[MC_CHANNELS][MC_FRAME_SIZE + MC_OVERLAP],
                                     float max_abs, uint8_t* out, int max_bytes) {
     /* TOC byte: config=31 (CELT FB 20ms), stereo=1, code=0 -> 0xFC */
@@ -1777,7 +1777,7 @@ static int minicelt_encode_prepared(MiniCeltEncoder* st,
     return payload_bytes + 1;
 }
 
-int minicelt_encode_float(MiniCeltEncoder* st, const float* pcm, int frame_size,
+int tailopus_encode_float(TailOpusEncoder* st, const float* pcm, int frame_size,
                           uint8_t* out, int max_bytes) {
     if (!st || !pcm || !out || frame_size != MC_FRAME_SIZE || max_bytes < 4) return -1;
 
@@ -1807,10 +1807,10 @@ int minicelt_encode_float(MiniCeltEncoder* st, const float* pcm, int frame_size,
         memcpy(st->overlap_mem[c], in_buf[c] + MC_FRAME_SIZE, MC_OVERLAP * sizeof(float));
     }
 
-    return minicelt_encode_prepared(st, in_buf, max_abs, out, max_bytes);
+    return tailopus_encode_prepared(st, in_buf, max_abs, out, max_bytes);
 }
 
-int minicelt_encode_i16(MiniCeltEncoder* st, const int16_t* pcm, int frame_size,
+int tailopus_encode_i16(TailOpusEncoder* st, const int16_t* pcm, int frame_size,
                         uint8_t* out, int max_bytes) {
     if (!st || !pcm || !out || frame_size != MC_FRAME_SIZE || max_bytes < 4) return -1;
 
@@ -1836,5 +1836,5 @@ int minicelt_encode_i16(MiniCeltEncoder* st, const int16_t* pcm, int frame_size,
         memcpy(st->overlap_mem[c], in_buf[c] + MC_FRAME_SIZE, MC_OVERLAP * sizeof(float));
     }
 
-    return minicelt_encode_prepared(st, in_buf, max_abs, out, max_bytes);
+    return tailopus_encode_prepared(st, in_buf, max_abs, out, max_bytes);
 }

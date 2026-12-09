@@ -5,7 +5,7 @@ import Foundation
 import ScreenCaptureKit
 
 /// Self-contained zero-hot-alloc macOS AudioToolbox Opus encoder:
-/// 48 kHz 2-ch Int16 interleaved PCM -> 48 kHz Opus (960 frames = 20 ms, 64 kbps).
+/// 48 kHz 2-ch Int16 interleaved PCM -> 48 kHz Opus (960 frames = 20 ms, 128 kbps).
 final class AudioToolboxOpusEncoder {
     static let frameCountPerPacket = 960
     private static let channels = 2
@@ -58,7 +58,7 @@ final class AudioToolboxOpusEncoder {
             return nil
         }
 
-        var bitrate: UInt32 = 64_000
+        var bitrate: UInt32 = 128_000
         _ = AudioConverterSetProperty(
             conv,
             kAudioConverterEncodeBitRate,

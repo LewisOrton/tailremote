@@ -2,7 +2,7 @@
 #include "Desktop.h"
 #include <audioclient.h>
 #include <mmdeviceapi.h>
-#include "MiniCelt.h"
+#include "TailOpus.h"
 #include <cstdio>
 #include <vector>
 
@@ -31,7 +31,7 @@ bool Loopback::start(PacketCallback onPacket) {
             std::fprintf(stderr, "WASAPI: %s\n", formatHr(hr, op).c_str());
             return false;
         };
-        MiniCeltEncoder* encoder = minicelt_create(48000, 2, 64000);
+        TailOpusEncoder* encoder = tailopus_create(48000, 2, 128000);
         if (!encoder) {
             std::fprintf(stderr, "WASAPI: Opus CELT encoder initialization failed\n");
         } else {
@@ -100,7 +100,7 @@ bool Loopback::start(PacketCallback onPacket) {
                                     /* Re-sync forward on capture gaps (> 200 ms) while keeping steady 960-tick steps normally */
                                     if (drift > 9600) rtpTs48k = wallTs;
                                 }
-                                int encoded = minicelt_encode_i16(encoder, pending.data() + used, int(kFrameSamples),
+                                int encoded = tailopus_encode_i16(encoder, pending.data() + used, int(kFrameSamples),
                                                                   opusBuf, int(sizeof(opusBuf)));
                                 if (encoded > 0 && onPacket) {
                                     onPacket(opusBuf, static_cast<size_t>(encoded), rtpTs48k);
@@ -122,7 +122,7 @@ bool Loopback::start(PacketCallback onPacket) {
             }
         }
         signalReady(false);
-        if (encoder) minicelt_destroy(encoder);
+        if (encoder) tailopus_destroy(encoder);
         running_.store(false, std::memory_order_release);
         if (SUCCEEDED(init)) CoUninitialize();
     });
