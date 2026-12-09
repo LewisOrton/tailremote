@@ -1,10 +1,11 @@
 // Only the video moves. The same cached rectangle maps local input to the remote desktop.
 export function createZoom(stage, video) {
-  let viewport, frame, baseWidth, baseHeight;
+  let viewport, frame, baseWidth, baseHeight, savedZoom = null;
   let scale = 1,
     maxScale = 1,
     dpr = 1,
-    sourceWidth = 0;
+    sourceWidth = 0,
+    sourceHeight = 0;
 
   function offset(start, viewLength, imageLength) {
     return imageLength <= viewLength
@@ -22,6 +23,18 @@ export function createZoom(stage, video) {
     const y = offset(point.y - viewport.top - v * height, viewport.height, height);
     frame = { left: viewport.left + x, top: viewport.top + y, width, height };
     video.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + scale + ')';
+    if (scale > 1) {
+      const mid = center(viewport);
+      savedZoom = {
+        pixelRatio: (frame.width / sourceWidth) * dpr,
+        u: (mid.x - frame.left) / frame.width,
+        v: (mid.y - frame.top) / frame.height,
+        sourceWidth,
+        sourceHeight,
+      };
+    } else {
+      savedZoom = null;
+    }
     onChange?.();
   }
 
@@ -37,18 +50,32 @@ export function createZoom(stage, video) {
       onChange?.();
       return;
     }
-    const oldCenter = frame && center(viewport);
-    const u = frame ? (oldCenter.x - frame.left) / frame.width : 0.5;
-    const v = frame ? (oldCenter.y - frame.top) / frame.height : 0.5;
-    const pixelRatio = scale > 1 && frame ? (frame.width / sourceWidth) * dpr : 0;
+    let u = 0.5,
+      v = 0.5,
+      pixelRatio = 0;
+    if (frame) {
+      const oldCenter = center(viewport);
+      u = (oldCenter.x - frame.left) / frame.width;
+      v = (oldCenter.y - frame.top) / frame.height;
+      pixelRatio = scale > 1 ? (frame.width / sourceWidth) * dpr : 0;
+    } else if (
+      savedZoom &&
+      savedZoom.sourceWidth === video.videoWidth &&
+      savedZoom.sourceHeight === video.videoHeight
+    ) {
+      ({ u, v, pixelRatio } = savedZoom);
+    } else {
+      savedZoom = null;
+    }
     viewport = next;
     dpr = window.devicePixelRatio;
     sourceWidth = video.videoWidth;
-    const fit = Math.min(next.width / sourceWidth, next.height / video.videoHeight);
+    sourceHeight = video.videoHeight;
+    const fit = Math.min(next.width / sourceWidth, next.height / sourceHeight);
     // Allow generous pinch zoom on phones even in landscape or 1x streams.
     maxScale = Math.max(5, 2 / (fit * dpr));
     baseWidth = sourceWidth * fit;
-    baseHeight = video.videoHeight * fit;
+    baseHeight = sourceHeight * fit;
     video.style.width = baseWidth + 'px';
     video.style.height = baseHeight + 'px';
     place(pixelRatio ? pixelRatio / (fit * dpr) : 1, u, v, center(next));
