@@ -52,7 +52,6 @@ bool parseMac(std::string_view raw, std::array<uint8_t, 6>& out);
 std::string formatMac(const std::array<uint8_t, 6>& bytes);
 std::optional<std::string> normalizeMac(std::string_view raw);
 bool buildMagicPacket(std::string_view mac, std::array<uint8_t, kMagicPacketLength>& out);
-bool buildMagicPacket(const std::array<uint8_t, 6>& macBytes, std::array<uint8_t, kMagicPacketLength>& out);
 
 bool parseIPv4(std::string_view ip, uint32_t& outHostOrder);
 std::string formatIPv4(uint32_t hostOrder);
@@ -72,14 +71,6 @@ bool sendMagicPacket(std::string_view mac, std::string_view broadcast, std::stri
 std::vector<CachedPeerWol> loadCachedPeers();
 void cacheOnlinePeers(const std::vector<TailnetPeer>& peers);
 std::optional<CachedPeerWol> findCachedPeer(std::string_view query);
-
-WakeResult wakeTarget(
-    std::string_view mac,
-    std::string_view broadcast,
-    std::string_view subnet,
-    std::string_view targetIp,
-    const std::vector<TailnetPeer>& onlinePeers,
-    std::string_view localDeviceName);
 
 WakeResult wakeInterfaces(
     const std::vector<LanInterface>& interfaces,

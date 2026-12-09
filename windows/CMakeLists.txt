@@ -150,8 +150,12 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_tailopus PRIVATE host)
   add_test(NAME test_tailopus COMMAND test_tailopus)
 
+  add_executable(test_wake_on_lan tests/test_wake_on_lan.cpp)
+  target_link_libraries(test_wake_on_lan PRIVATE host)
+  add_test(NAME test_wake_on_lan COMMAND test_wake_on_lan)
+
   if(MSVC)
-    foreach(_tv_test test_json test_encoder_selection test_hdr_tonemap test_transfer_path test_miniqr test_tailopus)
+    foreach(_tv_test test_json test_encoder_selection test_hdr_tonemap test_transfer_path test_miniqr test_tailopus test_wake_on_lan)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()
