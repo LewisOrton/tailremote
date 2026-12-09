@@ -138,7 +138,7 @@ Apple 공증(`macos/release.sh`), 벤치마크, E2E 테스트 방법은 **[docs/
 
 다음 목표는 **Linux 호스트**(Wayland PipeWire + X11, 헤드리스 가상 디스플레이, `uinput`)입니다.
 
-TailRemote는 **명확한 방향성을 가진 오픈소스(오픈 컨트리뷰션이 아닌) 프로젝트**입니다. 네이티브 호스트를 최소 크기로 유지하고 플랫폼 간 아키텍처 일관성을 지키기 위해 외부 Pull Request는 자동으로 닫힙니다. 버그 리포트(필요 시 `tailremote status` 포함), 엣지 케이스, 워크플로 아이디어는 [Issue](https://github.com/LewisOrton/tailremote/issues)로 남겨 주세요.
+TailRemote는 클린룸 방식으로 유지되는 **명확한 방향성을 가진 오픈소스(오픈 컨트리뷰션이 아닌) 프로젝트**이므로, 외부 Pull Request와 코드 패치 또는 구현 제안은 필요하지 않으며 받지 않습니다(외부 PR은 자동으로 닫힙니다). 재현 단계가 포함된 명확한 버그 리포트, 테스트 케이스, `tailremote status`를 포함한 실제 환경 진단 정보, 기능 및 설계 방향 제안을 [Issue](https://github.com/LewisOrton/tailremote/issues)로 남겨 주시면 큰 도움이 됩니다.
 
 <br />
 

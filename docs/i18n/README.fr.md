@@ -138,7 +138,7 @@ Consultez **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)** pour la notarisation Appl
 
 La suite : l'**hôte Linux** (Wayland PipeWire + X11, écran virtuel headless, `uinput`).
 
-TailRemote est un projet **open-source assumé** (non ouvert aux contributions externes). Pour préserver la légèreté des hôtes natifs et la cohérence architecturale entre plateformes, les Pull Requests externes sont fermées automatiquement. La meilleure façon d'aider est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec vos rapports de bugs (en joignant `tailremote status` si pertinent), cas limites ou idées de workflow.
+TailRemote est un projet **open-source assumé** (non ouvert aux contributions externes) maintenu en salle blanche : les Pull Requests externes ainsi que les correctifs ou propositions d'implémentation de code ne sont ni nécessaires ni acceptés (les PR externes sont fermées automatiquement). Ce qui aide vraiment, c'est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec des rapports de bugs clairs et leurs étapes de reproduction, des cas de test, des diagnostics réels (y compris `tailremote status`) ou des orientations fonctionnelles et de conception.
 
 <br />
 

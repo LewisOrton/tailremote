@@ -138,7 +138,7 @@ Anleitungen für Apple-Notarisierung (`macos/release.sh`), Benchmarks und E2E-Te
 
 Als Nächstes kommt der **Linux-Host** (Wayland PipeWire + X11, Headless-Virtual-Display, `uinput`).
 
-TailRemote ist ein **opinionated Open-Source-Projekt** (kein Open-Contribution-Projekt). Um die nativen Hosts minimal und die Architektur plattformübergreifend strikt konsistent zu halten, werden externe Pull Requests automatisch geschlossen. Am besten hilfst du mit einem [Issue](https://github.com/LewisOrton/tailremote/issues) für Fehlerberichte (gern mit `tailremote status`), Randfälle oder Workflow-Ideen.
+TailRemote ist ein **opinionated Open-Source-Projekt** (kein Open-Contribution-Projekt), das im Clean-Room-Ansatz gepflegt wird; externe Pull Requests sowie vorgeschlagene Code-Patches oder Implementierungen werden weder benötigt noch angenommen (externe PRs werden automatisch geschlossen). Wirklich hilfreich ist ein [Issue](https://github.com/LewisOrton/tailremote/issues) mit klaren Fehlerberichten samt Reproduktionsschritten, Testfällen, Diagnosedaten aus der Praxis (einschließlich `tailremote status`) oder Feature- und Design-Ideen.
 
 <br />
 

@@ -138,7 +138,7 @@ Veja **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)** para notarização Apple (`mac
 
 Próximo passo: **host Linux** (Wayland PipeWire + X11, tela virtual headless, `uinput`).
 
-TailRemote é um projeto **open-source opinativo** (não aberto a contribuições externas). Para manter os hosts nativos mínimos e preservar consistência arquitetural estrita entre plataformas, Pull Requests externos são fechados automaticamente. A melhor forma de ajudar é abrindo uma [Issue](https://github.com/LewisOrton/tailremote/issues) com relatos de bugs (incluindo `tailremote status` quando aplicável), casos extremos ou ideias de fluxo de trabalho.
+TailRemote é um projeto **open-source opinativo** (não aberto a contribuições externas) mantido em modelo clean-room, portanto Pull Requests externos e sugestões de patches ou implementações de código não são necessários nem aceitos (PRs externos são fechados automaticamente). O que realmente ajuda é abrir uma [Issue](https://github.com/LewisOrton/tailremote/issues) com relatos claros de bugs e passos para reprodução, casos de teste, diagnósticos reais (incluindo `tailremote status`) ou direcionamentos de recursos e design.
 
 <br />
 

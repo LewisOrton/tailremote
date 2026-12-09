@@ -111,43 +111,27 @@ Or, if you prefer the traditional way:
 
 ### `TailRTC` vs. `WebRTC M158` Benchmark
 
-Measured on Apple M3 Pro (`swift test -c release --filter MediaTransportTests`), driving both `libwebrtc M158` and `TailRTC` against the same black-box `libwebrtc M158` receiver through a seeded UDP network-impairment proxy (full details in [tailrtc/README.md](tailrtc/README.md)):
+Measured on Apple M3 Pro (`macOS 27.2`, `swift test -c release`, commit `ed1e234`) on a high-entropy modern designer desktop workload (`1440p60` and `4K60 HEVC`), driving both Google `libwebrtc M158` and `TailRTC` into the same black-box `libwebrtc M158` receiver through a seeded UDP network-impairment proxy (full details in [tailrtc/README.md](tailrtc/README.md)):
 
-| Scenario | `WebRTC M158` | `TailRTC` (Pure C11) |
-| :--- | ---: | ---: |
-| **HEVC 720p30 Clean LAN (p50 / p95)** | 14.9 / 118.0 ms | **16.8 / 25.6 ms (4.6× lower p95)** |
-| **20 → 2 → 10 Mbps Congestion Step** | 17.3 fps · 148 drops | **24.5 fps (+42%) · 82 drops (-45%)** |
-| **3% Loss + 80 ms RTT + Keyframe Burst** | 59 frames · 101 RTX | **62 frames · 74 RTX (-27%) · 0 PLI** |
-| **79.8 KiB DataChannel Ordered Delivery** | 27.0 ms (`dcSCTP`) | **24.9 ms (pure C11 SCTP)** |
-| **Full 7-Test Suite Wall Time** | 25.03 s | **20.76 s (-17%)** |
-| **Signed macOS `.dmg` Footprint** | ~12 MB (`WebRTC.framework`) | **0.47 MB (474 KB total app)** |
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-tailrtc-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-tailrtc-light.svg" />
+  <img src="docs/assets/bench-tailrtc-dark.svg" width="900" alt="TailRTC vs. Google libwebrtc M158 Release benchmark on Apple M3 Pro: -85% 1440p60 HEVC full p99 latency, -73% 4K60 HEVC full p99, -50% 4K60 CPU, -90% congestion step p95 latency, -75% drops, and -96% binary footprint" />
+</picture>
+</div>
 
 ### `TailHTTP` Benchmark (`Network.framework` & Pure Winsock2)
 
 Both hosts replace third-party HTTP libraries (`FlyingFox` on macOS, `cpp-httplib` on Windows) with purpose-built RFC 9112 HTTP/1.1 servers (`TailHTTP`, ~520 LOC per platform) verified against black-box contract tests:
 
-**macOS - `TailHTTP` vs. `FlyingFox 0.27.1` (Apple M3 Pro loopback):**
-
-| Workload | `FlyingFox 0.27.1` | `TailHTTP` (`Network.framework`) | Result |
-| :--- | ---: | ---: | :--- |
-| **Stripped Binary** | 2.28 MiB | **1.47 MiB** | **-35.3%** |
-| **256 MiB Download** | 1,163 MiB/s | **1,901 MiB/s** | **1.63× faster** |
-| **256 MiB Download Peak RAM** | 267.8 MiB | **8.3 MiB** | **32.3× lower RAM** |
-| **256 MiB Upload** | 528 MiB/s | **1,025 MiB/s** | **1.94× faster** |
-| **64 MiB Chunked Upload (1 KiB)** | 121 MiB/s | **513 MiB/s** | **4.25× faster** |
-| **Concurrent API + 256 MiB Transfer** | 30.9k req/s · 0.48 ms | **34.8k req/s · 0.34 ms** | **+12.8% · 25× lower RAM** |
-| **32-Client Keep-Alive (p99)** | **1.12 ms** | 2.88 ms | FlyingFox tighter |
-
-**Windows - `TailHTTP` vs. `cpp-httplib 0.20.1` (Intel Core i9-14900K, Windows 11 loopback):**
-
-| Workload | `cpp-httplib 0.20.1` | `TailHTTP` (Winsock2) | Result |
-| :--- | ---: | ---: | :--- |
-| **256 MiB Download** | 387.7 MiB/s | **715.1 MiB/s** | **1.84× faster** |
-| **256 MiB Download Peak RAM** | 283.4 MiB (+255.4 MiB) | **30.8 MiB (+0.09 MiB)** | **9.2× lower RAM** |
-| **256 MiB Upload** | 568.4 MiB/s | **696.9 MiB/s** | **1.23× faster** |
-| **64 MiB Chunked Upload (1 KiB)** | 202.8 MiB/s | **226.1 MiB/s** | **1.12× faster** |
-| **Concurrent API + 256 MiB Download** | 1.57k req/s · 0.10 ms | **10.2k req/s · 0.09 ms** | **6.46× API · 10.5× lower RAM** |
-| **32-Client Keep-Alive (p50 / p99)** | 14.7k req/s (2.07 / 5.81 ms) | **16.8k req/s (1.85 / 5.55 ms)** | **+14.7% req/s** |
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-tailhttp-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bench-tailhttp-light.svg" />
+  <img src="docs/assets/bench-tailhttp-dark.svg" width="900" alt="TailHTTP loopback benchmark on macOS (vs. FlyingFox 0.27.1: 4.25x faster chunked upload, -97% peak RAM, -35% binary) and Windows (vs. cpp-httplib 0.20.1: 6.46x faster concurrent API, -89% peak RAM)" />
+</picture>
+</div>
 
 <br />
 
@@ -186,7 +170,7 @@ See **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** for Apple notarization (`maco
 
 Linux host (Wayland PipeWire + X11, headless virtual display, `uinput`) is next.
 
-TailRemote is an **opinionated, open-source** (not open-contribution) project. To keep the native hosts minimal and preserve strict architectural consistency across platforms, external pull requests are closed automatically. The best way to help is by opening an [Issue](https://github.com/LewisOrton/tailremote/issues) with bug reports (including `tailremote status` when relevant), edge cases, or workflow ideas.
+TailRemote is an **opinionated, open-source** (not open-contribution) project maintained clean-room, so external pull requests and suggested code patches or implementations are not needed or accepted (PRs are closed automatically). What genuinely helps is opening an [Issue](https://github.com/LewisOrton/tailremote/issues) with clear bug reports and reproduction steps, test cases, real-world diagnostics (including `tailremote status`), or feature and design directions.
 
 <br />
 

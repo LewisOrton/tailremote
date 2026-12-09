@@ -36,18 +36,18 @@ tailrtc/
 
 ## Release Benchmark vs. `WebRTC M158`
 
-Measured on Apple M3 Pro (`swift test -c release --filter MediaTransportTests`), driving both `M158` and `TailRTC` against the same black-box `libwebrtc` M158 receiver behind a seeded local UDP network-impairment proxy:
+Measured on Apple M3 Pro (`macOS 27.2`, `swift test -c release`, commit `ed1e234`), running a high-entropy modern designer desktop workload (`1440p60` and `4K60 HEVC`) from both Google `libwebrtc M158` and `TailRTC` into the same black-box `libwebrtc M158` receiver through a seeded local UDP network-impairment proxy:
 
-| Scenario | `WebRTC M158` | `TailRTC` (Pure C11) |
+| Scenario | `libwebrtc M158` | `TailRTC` (Pure C11) |
 |---|---:|---:|
-| Full 7-test suite wall time / CPU | 25.03 s (3.37u / 2.27s) | **20.76 s** (2.78u / 1.91s, **-17%**) |
-| `[1]` H.264 720p30 Clean LAN (p50 / p95) | 15.1 / 23.6 ms (29.9 fps) | 18.4 / 34.9 ms (29.8 fps) |
-| `[2]` HEVC 720p30 Clean LAN (p50 / p95) | 14.9 / **118.0 ms** (29.9 fps) | 16.8 / **25.6 ms** (30.4 fps, **4.6x lower p95**) |
-| `[3]` 79.8 KiB DataChannel ordered delivery | 27.0 ms (`dcSCTP`) | **24.9 ms** (pure C11 SCTP) |
-| `[4]` Late audio renegotiation (Opus 440/660 Hz) | Exact Goertzel match | **Exact Goertzel match** (native `AudioToolbox`) |
-| `[5]` 3% loss + 80 ms RTT + keyframe burst | 59 frames decoded, 101 RTX, 0 PLI | **62 frames decoded, 74 RTX (-27%), 0 PLI** |
-| `[6]` 20 -> 2 -> 10 Mbps step (distinct fps / queue drops) | 23.4 / 17.3 / 30.3 fps, 148 drops | **30.0 / 24.5 / 29.9 fps (+42% under congestion), 82 drops (-45%)** |
-| `[7]` Sequential (3x) + Concurrent (2x) lifecycle | Pass | **Pass** |
+| `1440p60` HEVC Clean LAN (180 frames, 60 fps) | 60.8 fps (169/180, 11 drops), steady p50/p95/p99 13.3 / 22.3 / 42.3 ms (full p99 113.0 ms), CPU 29.0% | **60.0 fps (180/180, 0 drops)**, steady **14.6 / 16.4 / 17.0 ms** (full p99 **17.2 ms, -85%**), CPU **27.4%** |
+| `1440p60` H.264 Clean LAN (180 frames, 60 fps) | Stalled at low initial bitrate (0.5 fps, 2/180 decoded) | **60+ fps (180/180, 0 drops)**, steady p50/p95 **15.0 / 18.1 ms**, CPU **18.8%** |
+| `4K60` HEVC Clean LAN (150 frames) | 60.2 fps, steady p99 74.9 ms (full p99 149.9 ms), CPU 41.0% | 42.0 fps, steady p99 **37.0 ms** (full p99 **40.4 ms, -73%**), CPU **20.6% (-50%)** |
+| `1440p60` 3% Loss + 80 ms RTT + Keyframe Burst (H.264) | Stalled (0.3 fps, 1 PLI) | **29.4 fps, 0 PLI, 2 exact keyframes** (p50/p95 64.5 / 189.3 ms) |
+| `1440p60` 20 -> 4 -> 15 Mbps Step (H.264, 20 ms RTT) | 2.3 / 0.6 / 0.2 Mbps, 1,055 queue drops, p50/p95 118.8 / 957.0 ms | **9.5 / 2.0 / 12.4 Mbps, 267 queue drops (-75%), p50/p95 40.8 / 96.3 ms (-90% p95)** |
+| 79.8 KiB DataChannel ordered delivery | 27.0 ms (`dcSCTP`) | **24.9 ms** (pure C11 SCTP) |
+| Late audio renegotiation (Opus 440/660 Hz) | Exact Goertzel match | **Exact Goertzel match** (native `AudioToolbox`) |
+| Sequential (3x) + Concurrent (2x) lifecycle | Pass | **Pass** |
 
 ## Building & Testing
 

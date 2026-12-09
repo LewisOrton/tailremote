@@ -138,7 +138,7 @@ Apple 公證（`macos/release.sh`）、基準測試與端對端測試指南請�
 
 下一步將推出 **Linux 主機端**（Wayland PipeWire + X11、無頭虛擬顯示器、`uinput`）。
 
-TailRemote 是一個**有主見的開源（非開放貢獻）專案**。為了維持各平台原生主機端的極致精簡與架構一致性，外部 Pull Request 會自動關閉。最好的參與方式是建立 [Issue](https://github.com/LewisOrton/tailremote/issues) 回報問題（視情況附上 `tailremote status`）、邊界情境或工作流程建議。
+TailRemote 是一個**有主見的開源（非開放貢獻）專案**，程式碼以潔淨室方式維護，因此不需要也不接受外部 Pull Request 與程式碼修補或實作建議（外部 PR 會自動關閉）。真正有幫助的參與方式是建立 [Issue](https://github.com/LewisOrton/tailremote/issues)，提供清楚的 Bug 回報與重現步驟、測試案例、實際環境診斷資訊（如 `tailremote status`）或功能與設計方向建議。
 
 <br />
 
