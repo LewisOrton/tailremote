@@ -38,6 +38,7 @@ public:
 
 private:
     bool drainOutput(const Packet& callback, std::string* err);
+    void applyBitrate(int bitrate);
 
     ComPtr<IMFTransform> mft_;
     ComPtr<IMFMediaEventGenerator> events_;
@@ -63,9 +64,14 @@ private:
     int width_ = 0;
     int height_ = 0;
     int fps_ = 60;
-    int64_t frameIndex_ = 0;
+    int targetBitrate_ = 0;
+    int appliedBitrate_ = 0;
+    int64_t lastPts_ = 0;
+    int64_t lastMfTime_ = 0;
+    bool hasLastPts_ = false;
     bool async_ = false;
     bool software_ = false;
+    bool vbrRateControl_ = false;
     bool providesSamples_ = false;
     bool pendingNeedInput_ = false;
     bool mfStarted_ = false;

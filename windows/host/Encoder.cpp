@@ -52,14 +52,15 @@ void setBool(ICodecAPI* api, const GUID& prop, bool val) {
     api->SetValue(&prop, &v);
 }
 
-bool adapterLuid(ID3D11Device* device, LUID& out, std::string* err) {
+bool adapterInfo(ID3D11Device* device, LUID& outLuid, UINT& outVendorId, std::string* err) {
     ComPtr<IDXGIDevice> dxgi;
     if (!requireHr(device->QueryInterface(IID_PPV_ARGS(&dxgi)), "Query IDXGIDevice", err)) return false;
     ComPtr<IDXGIAdapter> adapter;
     if (!requireHr(dxgi->GetAdapter(&adapter), "Get DXGI adapter", err)) return false;
     DXGI_ADAPTER_DESC desc{};
     if (!requireHr(adapter->GetDesc(&desc), "Get adapter desc", err)) return false;
-    out = desc.AdapterLuid;
+    outLuid = desc.AdapterLuid;
+    outVendorId = desc.VendorId;
     return true;
 }
 
@@ -96,6 +97,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     mfStarted_ = true;
 
     software_ = (backend == "h264_mf_software");
+    vbrRateControl_ = false;
     const bool hevc = backend.starts_with("hevc_");
     if (!encodeDevice) encodeDevice = device;
     encodeDevice_ = encodeDevice;
@@ -103,7 +105,11 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     width_ = w;
     height_ = h;
     fps_ = std::max(1, fps);
-    frameIndex_ = 0;
+    targetBitrate_ = std::max(1, bitrate);
+    appliedBitrate_ = targetBitrate_;
+    lastPts_ = 0;
+    lastMfTime_ = 0;
+    hasLastPts_ = false;
     pendingNeedInput_ = false;
     for (auto& e : ptsRing_) e.valid = false;
     ptsWrite_ = 0;
@@ -139,7 +145,11 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         ComPtr<IMFAttributes> enumAttrs;
         if (!requireHr(MFCreateAttributes(&enumAttrs, 1), "Create MFT enum attributes", err)) return false;
         LUID luid{};
-        if (!adapterLuid(encodeDevice, luid, err)) return false;
+        UINT vendorId = 0;
+        if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
+        // Intel QSV MFT ignores dynamic setBitrate() in CBR mode (H.264) and stalls low in HEVC;
+        // PeakConstrainedVBR with a high MaxBitRate ceiling honors runtime MeanBitRate cleanly without spurious IDRs.
+        vbrRateControl_ = (vendorId == 0x8086);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
             return false;
@@ -220,10 +230,16 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     }
 
     mft_.As(&codecApi_);
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
+    const UINT32 rcMode = vbrRateControl_
+        ? eAVEncCommonRateControlMode_PeakConstrainedVBR
+        : eAVEncCommonRateControlMode_CBR;
+    setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
+    if (vbrRateControl_) {
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
+    } else {
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
+    }
+    applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
@@ -284,9 +300,12 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (!requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType", err)) return false;
 
     // Re-apply low-latency & bitrate after media types for drivers that validate post-SetOutputType.
+    setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
+    if (vbrRateControl_) {
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
+    }
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
+    applyBitrate(targetBitrate_);
 
     MFT_OUTPUT_STREAM_INFO streamInfo{};
     if (!requireHr(mft_->GetOutputStreamInfo(outStreamId_, &streamInfo), "GetOutputStreamInfo", err)) return false;
@@ -297,10 +316,20 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     return requireHr(mft_->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0), "Start of stream", err);
 }
 
-void Encoder::setBitrate(int bitrate) {
+void Encoder::applyBitrate(int bitrate) {
     if (!codecApi_ || bitrate <= 0) return;
+    appliedBitrate_ = bitrate;
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
+    if (!vbrRateControl_) {
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
+    }
+}
+
+void Encoder::setBitrate(int bitrate) {
+    if (bitrate <= 0) return;
+    targetBitrate_ = bitrate;
+    applyBitrate(bitrate);
 }
 
 bool Encoder::drainOutput(const Packet& callback, std::string* err) {
@@ -419,10 +448,32 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
 
     if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
     const LONGLONG frameDur = 10000000LL / fps_;
-    const LONGLONG mfTime = frameIndex_++ * frameDur;
+    const LONGLONG maxDur = std::max<LONGLONG>(frameDur, 2500000LL);
+    LONGLONG sampleDur = frameDur;
+    LONGLONG mfTime = 0;
+    if (hasLastPts_) {
+        const int64_t deltaPts = static_cast<int32_t>(static_cast<uint32_t>(pts) - static_cast<uint32_t>(lastPts_));
+        if (deltaPts > 0) {
+            const LONGLONG elapsed100ns = (deltaPts * 1000LL) / 9LL;
+            sampleDur = std::clamp<LONGLONG>(elapsed100ns, frameDur, maxDur);
+        }
+        mfTime = lastMfTime_ + sampleDur;
+    }
+    lastPts_ = pts;
+    lastMfTime_ = mfTime;
+    hasLastPts_ = true;
+    if (targetBitrate_ > 0) {
+        int effectiveBitrate = targetBitrate_;
+        if (sampleDur > frameDur) {
+            const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * sampleDur) / frameDur;
+            const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
+            effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));
+        }
+        if (effectiveBitrate != appliedBitrate_) applyBitrate(effectiveBitrate);
+    }
     ptsRing_[ptsWrite_++ & 63u] = {mfTime, pts, true};
     if (!requireHr(sample->SetSampleTime(mfTime), "SetSampleTime", err)) return false;
-    if (!requireHr(sample->SetSampleDuration(frameDur), "SetSampleDuration", err)) return false;
+    if (!requireHr(sample->SetSampleDuration(sampleDur), "SetSampleDuration", err)) return false;
 
     if (async_) {
         while (!pendingNeedInput_) {

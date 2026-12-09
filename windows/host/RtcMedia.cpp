@@ -149,9 +149,9 @@ VideoPipeline::VideoPipeline(Display display,
                     auto lastSent = std::chrono::steady_clock::time_point{};
                     auto next = std::chrono::steady_clock::now();
                     auto stillInterval = [&]() -> std::chrono::milliseconds {
-                        static constexpr int kSettleIntervalsMs[3] = {50, 70, 100};
+                        static constexpr int kSettleIntervalsMs[6] = {35, 50, 70, 95, 120, 150};
                         if (settleRemaining > 0) {
-                            const int idx = std::clamp(3 - settleRemaining, 0, 2);
+                            const int idx = std::clamp(6 - settleRemaining, 0, 5);
                             return std::chrono::milliseconds(kSettleIntervalsMs[idx]);
                         }
                         return std::chrono::milliseconds(250);
@@ -208,7 +208,7 @@ VideoPipeline::VideoPipeline(Display display,
                         const bool changed = (res == CaptureResult::Frame);
                         if (changed) {
                             consecutiveErrors = 0;
-                            settleRemaining = 3;
+                            settleRemaining = 6;
                         }
                         valid |= changed;
 

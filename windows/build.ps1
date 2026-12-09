@@ -23,9 +23,9 @@ $buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
     "-DTAILREMOTE_E2E=$testing" `
     "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
     "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
-    "-DTAILREMOTE_VERSION=$Version"
+    "-DTAILREMOTE_VERSION=$Version" | Out-Host
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
-& cmake --build $build --config Release --parallel
+& cmake --build $build --config Release --parallel | Out-Host
 if($LASTEXITCODE -ne 0){throw 'Windows build failed'}
 $out="$build/Release"
 foreach($doc in @('LICENSE','THIRD_PARTY_LICENSES.md')){
