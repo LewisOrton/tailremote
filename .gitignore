@@ -6,6 +6,4 @@ macos/dist/
 .DS_Store
 __pycache__/
 dist/
-ROADMAP.local.md
-HN_DRAFT.local.md
 tailrtc/.deps/
