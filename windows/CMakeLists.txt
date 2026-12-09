@@ -133,6 +133,10 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_encoder_selection PRIVATE host)
   add_test(NAME test_encoder_selection COMMAND test_encoder_selection)
 
+  add_executable(test_capture_policy tests/test_capture_policy.cpp)
+  target_include_directories(test_capture_policy PRIVATE host)
+  add_test(NAME test_capture_policy COMMAND test_capture_policy)
+
   add_executable(test_hdr_tonemap tests/test_hdr_tonemap.cpp)
   add_test(NAME test_hdr_tonemap COMMAND test_hdr_tonemap)
 
@@ -164,7 +168,7 @@ if(TAILREMOTE_BUILD_TESTS)
   add_test(NAME test_input COMMAND test_input)
 
   if(MSVC)
-    foreach(_tv_test test_json test_encoder_selection test_hdr_tonemap test_transfer_path test_miniqr test_tailopus test_wake_on_lan test_input)
+    foreach(_tv_test test_json test_encoder_selection test_capture_policy test_hdr_tonemap test_transfer_path test_miniqr test_tailopus test_wake_on_lan test_input)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()
   endif()

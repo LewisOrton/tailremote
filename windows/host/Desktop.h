@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace tv {
+struct DesktopSyncState;
 class GraphicsCapture;
 class WgcBridgeClient;
 using Microsoft::WRL::ComPtr;
@@ -66,7 +67,13 @@ private:
     ULONGLONG nextBridgeRetryAt_{};
     bool bridgeUnsupported_ = false;
     bool openDefaultCapture(bool showCursor);
-    HRESULT duplicateOutput();
+    HRESULT duplicateOutput(const char** opOut = nullptr);
+    bool ensureCompositedSurface(UINT width, UINT height);
+    void drawCursorOnDc(HDC hdc, UINT width, UINT height);
+    void resetCachedCaptureState();
+    bool tryEnableSecureGdiFallback(bool allowed, const DesktopSyncState& sync,
+                                    HRESULT fallbackHr, const char* fallbackOp, std::string* err);
+    CaptureResult captureSecureGdi(unsigned timeout, bool showCursor, std::string* err);
     bool initNv12Shader();
     bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
     ID3D11ShaderResourceView* resolveSourceSrv(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc,
@@ -80,6 +87,10 @@ private:
     std::wstring displayName_;
     LUID adapterLuid_{};
     bool monitorCapture_ = false;
+    bool usingFallbackAdapter_ = false;
+    bool gdiSecureFallback_ = false;
+    ULONGLONG secureDupDeadline_{};
+    ULONGLONG nextGdiCaptureAt_{};
     bool hdr_ = false;
     float sdrWhiteScale_ = 1.0f;
     ULONGLONG nextHdrCheckAt_{};
