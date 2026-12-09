@@ -180,7 +180,7 @@ class HTTPContract(unittest.TestCase):
     def test_lowercase_headers_filename_destination(self):
         b = b'lowercase headers'
         r = self.request('/api/files/upload', 'POST', {'origin': self.origin, 'x-filename': 'lower.bin', 'x-destination': 'Downloads'}, b)
-        self.assertEqual(r[0], 200); self.assertEqual(json.loads(r[2]), {'name': 'lower.bin', 'destination': 'downloads', 'size': len(b)})
+        self.assertEqual(r[0], 200); self.assertEqual(json.loads(r[2]), {'name': 'lower.bin', 'path': 'lower.bin', 'destination': 'downloads', 'size': len(b)})
         self.assertEqual((self.files / 'lower.bin').read_bytes(), b)
     def test_malformed_chunk_cleanup(self):
         with Wire(self.port) as c:
@@ -219,7 +219,10 @@ class HTTPContract(unittest.TestCase):
             c.send(self.header('/api/files/download?token=known', 'GET'))
             g = c.response()
             self.assertEqual(g[0], 200); self.assertEqual(g[2], b''); self.assertEqual(int(g[1]['content-length']), 0)
-        file.unlink()
+        def released():
+            try: file.unlink(); return True
+            except PermissionError: return False
+        self.wait(released)
     def test_stalled_download_other_connections_and_release(self):
         file = self.files / '文件 café.png'
         with file.open('wb') as f: f.truncate(64*1024*1024)
@@ -237,7 +240,7 @@ class HTTPContract(unittest.TestCase):
     def test_static_mime_head_traversal(self):
         for path in ['/', '/display/1']:
             r = self.request(path); self.assertEqual(r[0], 200); self.assertEqual(r[2], self.index)
-            self.assertEqual(r[1]['content-type'], 'text/html' if path == '/' else 'text/html; charset=utf-8')
+            self.assertEqual(r[1]['content-type'], 'text/html; charset=utf-8')
             self.assertEqual(r[1]['x-frame-options'], 'DENY'); self.assertEqual(r[1]['x-content-type-options'], 'nosniff')
         for file, mime in [('app.js', 'text/javascript'), ('style.css','text/css'), ('image.webp','image/webp'), ('icon.png','image/png'), ('icon.svg','image/svg+xml'), ('app.webmanifest','application/octet-stream')]:
             with self.subTest(file=file):
@@ -256,7 +259,7 @@ class HTTPContract(unittest.TestCase):
     def test_direct_bootstrap_cookie_and_auth(self):
         p, token = self.enable(); origin = f'http://127.0.0.1:{p}'
         r = self.request('/?token='+token+'&other=value', port=p)
-        self.assertEqual(r[0],302); self.assertEqual(r[1]['location'],'/')
+        self.assertEqual(r[0], 200); self.assertIn('text/html', r[1]['content-type'])
         for text in ['tr_direct='+token, 'HttpOnly', 'SameSite=Lax', 'Path=/']: self.assertIn(text,r[1]['set-cookie'])
         self.assertEqual(self.request('/api/status', port=p)[0],401)
         r = self.request('/api/status', headers={'Cookie':'other=a; tr_direct='+token,'X-Forwarded-For':'203.0.113.5'},port=p)

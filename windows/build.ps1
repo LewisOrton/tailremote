@@ -3,7 +3,9 @@ param(
     [ValidateSet('x64')][string]$Architecture='x64',
     [string]$Version='1.1.0',
     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
-    [switch]$Tests
+    [switch]$Tests,
+    [switch]$UnitTests,
+    [switch]$HttpTests
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
@@ -15,7 +17,13 @@ $Cache=(Resolve-Path $Cache).Path
 $build="$Cache/build-$Architecture"
 $platform='x64'
 $testing=if($Tests){'ON'}else{'OFF'}
-& cmake -S "$root/windows" -B $build -A $platform "-DTAILREMOTE_E2E=$testing" "-DTAILREMOTE_VERSION=$Version"
+$buildUnitTests=if($UnitTests){'ON'}else{'OFF'}
+$buildHttpTests=if($HttpTests){'ON'}else{'OFF'}
+& cmake -S "$root/windows" -B $build -A $platform `
+    "-DTAILREMOTE_E2E=$testing" `
+    "-DTAILREMOTE_BUILD_TESTS=$buildUnitTests" `
+    "-DTAILREMOTE_HTTP_TESTS=$buildHttpTests" `
+    "-DTAILREMOTE_VERSION=$Version"
 if($LASTEXITCODE -ne 0){throw 'CMake configure failed'}
 & cmake --build $build --config Release --parallel
 if($LASTEXITCODE -ne 0){throw 'Windows build failed'}
