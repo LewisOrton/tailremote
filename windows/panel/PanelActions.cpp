@@ -51,6 +51,38 @@ bool focusExistingPeerWindow(const std::wstring &peerName) {
     SetForegroundWindow(ctx.found);
     return true;
 }
+std::wstring findInstalledChrome() {
+    static constexpr wchar_t kAppPaths[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe";
+    const HKEY kRoots[] = {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    for (HKEY root : kRoots) {
+        wchar_t buf[MAX_PATH]{};
+        DWORD sz = sizeof(buf);
+        if (RegGetValueW(root, kAppPaths, nullptr, RRF_RT_REG_SZ, nullptr, buf, &sz) == ERROR_SUCCESS &&
+            buf[0] != L'\0') {
+            std::wstring path(buf);
+            if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"')
+                path = path.substr(1, path.size() - 2);
+            if (tv::fs::exists(path))
+                return path;
+        }
+    }
+    const KNOWNFOLDERID kFolders[] = {
+        FOLDERID_ProgramFiles,
+        FOLDERID_ProgramFilesX86,
+        FOLDERID_LocalAppData,
+    };
+    for (const auto &folderId : kFolders) {
+        PWSTR folder = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) && folder) {
+            auto candidate = tv::fs::join(folder, L"Google\\Chrome\\Application\\chrome.exe");
+            CoTaskMemFree(folder);
+            if (tv::fs::exists(candidate))
+                return candidate;
+        }
+    }
+    return {};
+}
 } // namespace
 LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR, DWORD_PTR) {
     if (msg == WM_ERASEBKGND)
@@ -236,8 +268,10 @@ void sendDirectAction(std::string payload) {
 }
 
 
-void beginDiscovery() {
+void beginDiscovery(bool background) {
     if (discovering || IsIconic(window))
+        return;
+    if (background && model.url.empty() && model.directEnabled)
         return;
     discovering = true;
     const bool progressive = peers.empty();
@@ -280,8 +314,11 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
         layout();
         return;
     }
+    const bool prevStale = stalePeers;
     stalePeers = !result;
+    bool changed = (stalePeers != prevStale);
     if (result && *result != peers) {
+        changed = true;
         std::wstring dns = focused >= FirstPeer ? peers[focused - FirstPeer].dns : L"";
         peers = std::move(*result);
         controls.resize(FirstPeer + peers.size());
@@ -294,14 +331,27 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
         pressedPeerRelay = -1;
         pressedPeerName = -1;
     }
-    controls[EmptyLabel].visible = peers.empty();
-    set(EmptyLabel, T(result ? tv::i18n::Key::DevicesEmpty : tv::i18n::Key::DevicesLoadFailed));
+    const bool nextEmptyVisible = peers.empty();
+    const std::wstring nextEmptyText = T(result ? tv::i18n::Key::DevicesEmpty : tv::i18n::Key::DevicesLoadFailed);
+    if (controls[EmptyLabel].visible != nextEmptyVisible || controls[EmptyLabel].text != nextEmptyText) {
+        controls[EmptyLabel].visible = nextEmptyVisible;
+        set(EmptyLabel, nextEmptyText);
+        changed = true;
+    }
     if (oldCount != peers.size())
         fitWindowHeight();
-    layout();
+    if (changed)
+        layout();
 }
 
 bool openUrl(const std::wstring &url, bool appMode) {
+    if (appMode) {
+        if (auto chrome = findInstalledChrome(); !chrome.empty()) {
+            const std::wstring arg = L"--app=" + url;
+            if ((INT_PTR)ShellExecuteW(window, L"open", chrome.c_str(), arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
+                return true;
+        }
+    }
     wchar_t browser[MAX_PATH]{};
     DWORD len = ARRAYSIZE(browser);
     if (SUCCEEDED(AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, L"https", nullptr, browser, &len)) &&
@@ -311,8 +361,7 @@ bool openUrl(const std::wstring &url, bool appMode) {
             ch = towlower(ch);
         if (fname.size() > 4 && fname.compare(fname.size() - 4, 4, L".exe") == 0 &&
             fname != L"openwith.exe" && fname != L"launchwinapp.exe" && fname != L"rundll32.exe") {
-            const bool isChromium = (fname == L"msedge.exe" || fname == L"chrome.exe" || fname == L"brave.exe" ||
-                                     fname == L"vivaldi.exe" || fname == L"chromium.exe" || fname == L"arc.exe");
+            const bool isChromium = (fname == L"msedge.exe" || fname == L"chrome.exe" || fname == L"brave.exe");
             const std::wstring arg = (appMode && isChromium) ? (L"--app=" + url) : (L"\"" + url + L"\"");
             if ((INT_PTR)ShellExecuteW(window, L"open", browser, arg.c_str(), nullptr, SW_SHOWNORMAL) > 32)
                 return true;

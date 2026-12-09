@@ -264,15 +264,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task { await openPeer(id: id, fallbackTitle: title) }
     }
 
-    private static let chromiumAppModeBundleIDs: Set<String> = [
+    nonisolated static let preferredChromeBundleIDs: [String] = [
+        "com.google.Chrome",
+        "com.google.Chrome.beta",
+        "com.google.Chrome.canary"
+    ]
+
+    nonisolated static let chromiumAppModeBundleIDs: Set<String> = [
         "com.google.Chrome",
         "com.google.Chrome.beta",
         "com.google.Chrome.canary",
         "com.microsoft.edgemac",
-        "com.brave.Browser",
-        "org.chromium.Chromium",
-        "com.vivaldi.Vivaldi"
+        "com.brave.Browser"
     ]
+
+    nonisolated static func resolveViewerAppModeTarget(
+        for url: URL,
+        appURLForBundleID: (String) -> URL? = { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
+        defaultAppURL: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
+        bundleIDForAppURL: (URL) -> String? = { Bundle(url: $0)?.bundleIdentifier }
+    ) -> (appURL: URL, bundleID: String)? {
+        let defaultTarget: (appURL: URL, bundleID: String)? = {
+            guard let appURL = defaultAppURL(url),
+                  let bundleID = bundleIDForAppURL(appURL) else { return nil }
+            return (appURL, bundleID)
+        }()
+
+        // 1. If the user's default browser is already Google Chrome (any channel), use it.
+        if let defaultTarget, preferredChromeBundleIDs.contains(defaultTarget.bundleID) {
+            return defaultTarget
+        }
+        // 2. Otherwise prioritize Google Chrome (stable, then beta/canary) when installed.
+        for candidateID in preferredChromeBundleIDs {
+            if let chromeURL = appURLForBundleID(candidateID),
+               let resolvedID = bundleIDForAppURL(chromeURL),
+               chromiumAppModeBundleIDs.contains(resolvedID) {
+                return (chromeURL, resolvedID)
+            }
+        }
+        // 3. Fall back to the system default browser if it is Chromium-based.
+        if let defaultTarget, chromiumAppModeBundleIDs.contains(defaultTarget.bundleID) {
+            return defaultTarget
+        }
+        return nil
+    }
 
     private static let windowMenuTitles: Set<String> = [
         "Window", "窗口", "視窗", "ウィンドウ", "윈도우",
@@ -377,16 +412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if focusExistingViewerWindow(peerName: peerName, host: url.host) {
             return (true, true)
         }
-        if let appURL = NSWorkspace.shared.urlForApplication(toOpen: url),
-           let bundle = Bundle(url: appURL),
-           let bundleID = bundle.bundleIdentifier,
-           Self.chromiumAppModeBundleIDs.contains(bundleID) {
+        if let target = Self.resolveViewerAppModeTarget(for: url),
+           let bundle = Bundle(url: target.appURL) {
             // When Chromium is already running, launching its executable directly
             // forwards `--app=` to the existing instance (LaunchServices ignores
             // arguments for running apps). When it is NOT running, use LaunchServices
             // (`openApplication`) so macOS initializes the app bundle properly instead
             // of bouncing once and exiting without a window.
-            let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+            let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleID).isEmpty
             if isRunning, let executable = bundle.executableURL {
                 let proc = Process()
                 proc.executableURL = executable
@@ -400,7 +433,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let config = NSWorkspace.OpenConfiguration()
                 config.arguments = ["--app=\(url.absoluteString)"]
                 config.activates = true
-                if (try? await NSWorkspace.shared.openApplication(at: appURL, configuration: config)) != nil {
+                if (try? await NSWorkspace.shared.openApplication(at: target.appURL, configuration: config)) != nil {
                     return (true, false)
                 }
             }
