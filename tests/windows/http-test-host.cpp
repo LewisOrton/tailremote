@@ -1,9 +1,11 @@
 #include "Host.h"
+#include <windows.h>
 #include <roapi.h>
 #include <iostream>
 #include <thread>
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3) return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     RoInitialize(RO_INIT_MULTITHREADED);
     std::atomic_bool quitting = false;
     tv::HostTestOptions options;

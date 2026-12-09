@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Desktop.h"
+#include <objidl.h>
 #include <roapi.h>
 #include <winstring.h>
 #include <windows.foundation.h>
@@ -23,7 +24,7 @@ class GraphicsCapture {
     using IFrameArrivedHandler = ABI::Windows::Foundation::ITypedEventHandler<
         ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool*, IInspectable*>;
 
-    class FrameArrivedHandler final : public IFrameArrivedHandler {
+    class FrameArrivedHandler final : public IFrameArrivedHandler, public IAgileObject {
         std::atomic<ULONG> refs_{1};
         HANDLE event_;
     public:
@@ -32,6 +33,11 @@ class GraphicsCapture {
             if (!ppv) return E_POINTER;
             if (riid == __uuidof(IUnknown) || riid == __uuidof(IFrameArrivedHandler)) {
                 *ppv = static_cast<IFrameArrivedHandler*>(this);
+                AddRef();
+                return S_OK;
+            }
+            if (riid == __uuidof(IAgileObject)) {
+                *ppv = static_cast<IAgileObject*>(this);
                 AddRef();
                 return S_OK;
             }
@@ -188,7 +194,7 @@ class GraphicsCapture {
             return false;
         }
         ComPtr<IFrameArrivedHandler> handler;
-        handler.Attach(new FrameArrivedHandler(frameEvent_));
+        handler.Attach(static_cast<IFrameArrivedHandler*>(new FrameArrivedHandler(frameEvent_)));
         hr = pool_->add_FrameArrived(handler.Get(), &frameArrivedToken_);
         if (FAILED(hr)) return fail("WGC add_FrameArrived", hr);
         hasToken_ = true;
