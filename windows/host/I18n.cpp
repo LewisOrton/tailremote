@@ -33,13 +33,11 @@ constexpr Table kEn = {
     "Open TailRemote",
     "Check for Updates…",
     "Quit",
-
     "Starting…",
     "Offline",
     "No display",
     "Ready",
     "{n} connected",
-
     "Share This PC",
     "This PC",
     "Starting the Windows host…",
@@ -49,7 +47,6 @@ constexpr Table kEn = {
     "Connect or enable a display to share this PC.",
     "Copy Link",
     "Copied",
-
     "Direct Network",
     "Also allow Wi-Fi, EasyTier, NetBird, or WireGuard",
     "All interfaces active · choose an address to share",
@@ -58,13 +55,10 @@ constexpr Table kEn = {
     "1024–65535 (excluding 7443 and 17581)",
     "Apply",
     "Reset share link and passcode",
-    "Enabled, but no active IPv4 network interface was found.",
     "Port must be between 1024 and 65535 (excluding 7443 and 17581).",
-
     "My Devices",
     "Looking for devices…",
     "No other devices yet. Open TailRemote on another computer.",
-    "Could not load devices. Press F5 to try again.",
     "Online",
     "Last seen online",
     "Connect",
@@ -72,29 +66,17 @@ constexpr Table kEn = {
     "Show",
     "Connect to {name}, online",
     "Connect to {name}, last seen online",
-
     "Remote unlock",
     "Allow streaming and unlocking the Windows lock screen and UAC prompts",
     "Launch at login",
     "Follow System",
-
-
-    "The clipboard is busy. Please try again.",
-    "Could not open the default browser.",
-    "Could not update launch at login. Check the host and try again.",
-    "Could not enable Remote unlock. Approve the administrator prompt and try again.",
-    "Could not disable Remote unlock. Approve the administrator prompt and try again.",
-
     "Check for Updates…",
     "Update Available",
     "You're Up to Date",
     "TailRemote {version} is currently the latest version.",
-    "Update Check Failed",
-    "Could not check for updates: {error}",
     "Downloading update…",
     "Verifying update…",
     "Installing update…",
-
     "Add Virtual Display",
     "Remove Virtual Display",
     "Install Virtual Display",
@@ -104,9 +86,6 @@ constexpr Table kEn = {
     "Downloading Virtual Display Driver…",
     "Verifying SHA-256 and signature…",
     "Installing driver (approve UAC prompt)…",
-    "Virtual Display Error",
-    "Could not set up virtual display: {error}",
-
     "Fast, private remote desktop for Windows",
     "Allow remote unlock & UAC control (Recommended)",
     "Create desktop shortcut",
@@ -122,17 +101,28 @@ constexpr Table kEn = {
     "Removing TailRemote…",
     "TailRemote has been removed.",
     "Close",
-
     "Enable HTTPS Certificates in Tailscale Admin",
     "Open Console",
-
     "Copy for AI",
     "Copied · Paste to AI",
-    "Direct network couldn’t start on this port.",
-    "Tailscale connection hit an unexpected issue.",
     "Offline",
     "Wake",
     "Wake packet sent via {host}",
+
+    // English-only technical errors
+    "Enabled, but no active IPv4 network interface was found.",
+    "Could not load devices. Press F5 to try again.",
+    "The clipboard is busy. Please try again.",
+    "Could not open the default browser.",
+    "Could not update launch at login. Check the host and try again.",
+    "Could not enable Remote unlock. Approve the administrator prompt and try again.",
+    "Could not disable Remote unlock. Approve the administrator prompt and try again.",
+    "Update Check Failed",
+    "Could not check for updates: {error}",
+    "Virtual Display Error",
+    "Could not set up virtual display: {error}",
+    "Direct network couldn’t start on this port.",
+    "Tailscale connection hit an unexpected issue.",
     "Could not wake device"
 };
 
@@ -141,13 +131,11 @@ constexpr Table kZhHans = {
     "打开 TailRemote",
     "检查更新…",
     "退出",
-
     "正在启动…",
     "离线",
     "无显示器",
     "就绪",
     "{n} 个已连接",
-
     "共享此电脑",
     "此电脑",
     "正在启动 Windows 宿主…",
@@ -157,7 +145,6 @@ constexpr Table kZhHans = {
     "请连接或启用显示器以共享此电脑。",
     "复制链接",
     "已复制",
-
     "直连网络",
     "也支持 Wi-Fi、EasyTier、NetBird 或 WireGuard",
     "所有网卡均已生效 · 选择要分享的地址",
@@ -166,13 +153,10 @@ constexpr Table kZhHans = {
     "1024–65535（不含 7443 和 17581）",
     "应用",
     "重置分享链接和口令",
-    "已开启，但未找到可用的 IPv4 网络接口。",
     "端口必须在 1024 到 65535 之间（不能为 7443 或 17581）。",
-
     "我的设备",
     "正在查找设备…",
     "暂无其他设备。请在另一台电脑上打开 TailRemote。",
-    "无法加载设备列表。按 F5 重试。",
     "在线",
     "上次在线",
     "连接",
@@ -180,29 +164,17 @@ constexpr Table kZhHans = {
     "切换",
     "连接到 {name}，在线",
     "连接到 {name}，上次在线",
-
     "远程解锁",
     "允许在 Windows 锁屏和 UAC 提示界面串流并解锁",
     "开机自启",
     "跟随系统",
-
-
-    "剪贴板正忙，请重试。",
-    "无法打开默认浏览器。",
-    "无法更新开机自启设置，请检查宿主后重试。",
-    "无法启用远程解锁，请批准管理员权限提示后重试。",
-    "无法关闭远程解锁，请批准管理员权限提示后重试。",
-
     "检查更新…",
     "发现新版本",
     "已是最新版本",
     "当前 TailRemote {version} 已是最新版本。",
-    "检查更新失败",
-    "无法检查更新：{error}",
     "正在下载更新…",
     "正在校验更新…",
     "正在安装更新…",
-
     "添加虚拟显示器",
     "移除虚拟显示器",
     "安装虚拟显示器",
@@ -212,9 +184,6 @@ constexpr Table kZhHans = {
     "正在下载虚拟显示器驱动…",
     "正在校验 SHA-256 与数字签名…",
     "正在安装驱动（请批准管理员提示）…",
-    "虚拟显示器错误",
-    "无法配置虚拟显示器：{error}",
-
     "轻量、私密的 Windows 远程桌面",
     "允许远程解锁与 UAC 控制（推荐）",
     "创建桌面快捷方式",
@@ -230,18 +199,13 @@ constexpr Table kZhHans = {
     "正在卸载 TailRemote…",
     "TailRemote 已卸载完成。",
     "关闭",
-
     "请在 Tailscale 控制台开启 HTTPS 证书",
     "打开控制台",
-
     "复制给 AI 排错",
     "已复制 · 粘贴给 AI",
-    "局域网直连无法在此端口启动。",
-    "Tailscale 连接遇到异常。",
     "离线",
     "唤醒",
-    "已通过 {host} 发送唤醒包",
-    "无法唤醒设备"
+    "已通过 {host} 发送唤醒包"
 };
 
 constexpr Table kZhHant = {
@@ -249,13 +213,11 @@ constexpr Table kZhHant = {
     "開啟 TailRemote",
     "檢查更新…",
     "結束",
-
     "正在啟動…",
     "離線",
     "無顯示器",
     "就緒",
     "{n} 個已連線",
-
     "共享此電腦",
     "此電腦",
     "正在啟動 Windows 主機…",
@@ -265,7 +227,6 @@ constexpr Table kZhHant = {
     "請連接或啟用顯示器以共享此電腦。",
     "複製連結",
     "已複製",
-
     "直連網路",
     "也支援 Wi-Fi、EasyTier、NetBird 或 WireGuard",
     "所有網路介面皆已啟用 · 選擇要分享的位址",
@@ -274,13 +235,10 @@ constexpr Table kZhHant = {
     "1024–65535（不含 7443 與 17581）",
     "套用",
     "重設分享連結與密碼",
-    "已啟用，但找不到使用中的 IPv4 網路介面。",
     "連接埠必須介於 1024 與 65535 之間（不含 7443 與 17581）。",
-
     "我的裝置",
     "正在尋找裝置…",
     "尚無其他裝置。請在另一部電腦上開啟 TailRemote。",
-    "無法載入裝置清單。請按 F5 重試。",
     "線上",
     "上次線上",
     "連線",
@@ -288,29 +246,17 @@ constexpr Table kZhHant = {
     "切換",
     "連線至 {name}，線上",
     "連線至 {name}，上次線上",
-
     "遠端解鎖",
     "允許在 Windows 鎖定畫面與 UAC 提示中串流並解鎖",
     "登入時啟動",
     "跟隨系統",
-
-
-    "剪貼簿忙碌中，請再試一次。",
-    "無法開啟預設瀏覽器。",
-    "無法更新登入時啟動設定，請檢查主機後重試。",
-    "無法啟用遠端解鎖，請核准系統管理員提示後重試。",
-    "無法停用遠端解鎖，請核准系統管理員提示後重試。",
-
     "檢查更新…",
     "有可用更新",
     "已是最新版本",
     "目前的 TailRemote {version} 已是最新版本。",
-    "檢查更新失敗",
-    "無法檢查更新：{error}",
     "正在下載更新…",
     "正在驗證更新…",
     "正在安裝更新…",
-
     "新增虛擬顯示器",
     "移除虛擬顯示器",
     "安裝虛擬顯示器",
@@ -320,9 +266,6 @@ constexpr Table kZhHant = {
     "正在下載虛擬顯示器驅動…",
     "正在驗證 SHA-256 與數位簽章…",
     "正在安裝驅動（請核准系統管理員提示）…",
-    "虛擬顯示器錯誤",
-    "無法設定虛擬顯示器：{error}",
-
     "輕量、私密的 Windows 遠端桌面",
     "允許遠端解鎖與 UAC 控制（建議）",
     "建立桌面捷徑",
@@ -338,18 +281,13 @@ constexpr Table kZhHant = {
     "正在移除 TailRemote…",
     "TailRemote 已移除完成。",
     "關閉",
-
     "請在 Tailscale 控制台開啟 HTTPS 憑證",
     "開啟控制台",
-
     "複製給 AI 排錯",
     "已複製 · 貼給 AI",
-    "區域網路直連無法在此連接埠啟動。",
-    "Tailscale 連線遇到異常。",
     "離線",
     "喚醒",
-    "已透過 {host} 傳送喚醒封包",
-    "無法喚醒裝置"
+    "已透過 {host} 傳送喚醒封包"
 };
 
 constexpr Table kJa = {
@@ -357,13 +295,11 @@ constexpr Table kJa = {
     "TailRemote を開く",
     "アップデートを確認…",
     "終了",
-
     "起動中…",
     "オフライン",
     "ディスプレイなし",
     "準備完了",
     "{n} 台接続中",
-
     "この PC を共有",
     "この PC",
     "Windows ホストを起動中…",
@@ -373,7 +309,6 @@ constexpr Table kJa = {
     "この PC を共有するにはディスプレイを接続または有効にしてください。",
     "リンクをコピー",
     "コピー済み",
-
     "ダイレクトネットワーク",
     "Wi-Fi・EasyTier・NetBird・WireGuard でも接続可能",
     "全インターフェース有効 · 共有するアドレスを選択",
@@ -382,13 +317,10 @@ constexpr Table kJa = {
     "1024〜65535（7443 と 17581 を除く）",
     "適用",
     "共有リンクとパスコードを再生成",
-    "有効ですが、使用可能な IPv4 ネットワークが見つかりません。",
     "ポートは 1024〜65535 の範囲で指定してください（7443 と 17581 を除く）。",
-
     "マイデバイス",
     "デバイスを検索中…",
     "他のデバイスがありません。別の PC で TailRemote を開いてください。",
-    "デバイスを読み込めませんでした。F5 で再試行してください。",
     "オンライン",
     "前回オンライン",
     "接続",
@@ -396,29 +328,17 @@ constexpr Table kJa = {
     "表示",
     "{name} に接続、オンライン",
     "{name} に接続、前回オンライン",
-
     "リモートロック解除",
     "Windows ロック画面および UAC 画面での配信とロック解除を許可",
     "ログイン時に起動",
     "システムに従う",
-
-
-    "クリップボードが使用中です。もう一度お試しください。",
-    "既定のブラウザーを開けませんでした。",
-    "ログイン時起動の設定を更新できませんでした。",
-    "リモートロック解除を有効にできませんでした。管理者プロンプトを承認して再試行してください。",
-    "リモートロック解除を無効にできませんでした。管理者プロンプトを承認して再試行してください。",
-
     "アップデートを確認…",
     "アップデートがあります",
     "最新バージョンです",
     "TailRemote {version} は最新バージョンです。",
-    "アップデートの確認に失敗",
-    "アップデートを確認できませんでした：{error}",
     "アップデートをダウンロード中…",
     "アップデートを検証中…",
     "アップデートをインストール中…",
-
     "仮想ディスプレイを追加",
     "仮想ディスプレイを削除",
     "仮想ディスプレイをインストール",
@@ -428,9 +348,6 @@ constexpr Table kJa = {
     "ドライバーをダウンロード中…",
     "SHA-256 と署名を検証中…",
     "ドライバーをインストール中（UAC を承認してください）…",
-    "仮想ディスプレイエラー",
-    "仮想ディスプレイを設定できませんでした：{error}",
-
     "Windows 向けの高速でプライベートなリモートデスクトップ",
     "リモートロック解除と UAC 操作を許可（推奨）",
     "デスクトップにショートカットを作成",
@@ -446,18 +363,13 @@ constexpr Table kJa = {
     "TailRemote を削除中…",
     "TailRemote を削除しました。",
     "閉じる",
-
     "Tailscale 管理画面で HTTPS 証明書を有効にしてください",
     "管理画面を開く",
-
     "AI にコピーして診断",
     "コピー済み · AI に貼り付け",
-    "このポートでダイレクト接続を開始できませんでした。",
-    "Tailscale の接続で予期しないエラーが発生しました。",
     "オフライン",
     "スリープ解除",
-    "{host} 経由でウェイクパケットを送信しました",
-    "デバイスをスリープ解除できませんでした"
+    "{host} 経由でウェイクパケットを送信しました"
 };
 
 constexpr Table kKo = {
@@ -465,13 +377,11 @@ constexpr Table kKo = {
     "TailRemote 열기",
     "업데이트 확인…",
     "종료",
-
     "시작 중…",
     "오프라인",
     "디스플레이 없음",
     "준비됨",
     "{n}개 연결됨",
-
     "이 PC 공유",
     "이 PC",
     "Windows 호스트 시작 중…",
@@ -481,7 +391,6 @@ constexpr Table kKo = {
     "이 PC를 공유하려면 디스플레이를 연결하거나 활성화하세요.",
     "링크 복사",
     "복사됨",
-
     "직접 네트워크",
     "Wi-Fi, EasyTier, NetBird, WireGuard 연결도 허용",
     "모든 인터페이스 활성 · 공유할 주소를 선택하세요",
@@ -490,13 +399,10 @@ constexpr Table kKo = {
     "1024–65535 (7443, 17581 제외)",
     "적용",
     "공유 링크 및 암호 재설정",
-    "활성화되었지만 사용 가능한 IPv4 네트워크 인터페이스가 없습니다.",
     "포트는 1024~65535 사이여야 합니다(7443 및 17581 제외).",
-
     "내 기기",
     "기기 검색 중…",
     "다른 기기가 없습니다. 다른 컴퓨터에서 TailRemote를 실행하세요.",
-    "기기를 불러올 수 없습니다. F5를 눌러 다시 시도하세요.",
     "온라인",
     "마지막으로 온라인",
     "연결",
@@ -504,29 +410,17 @@ constexpr Table kKo = {
     "전환",
     "{name}에 연결, 온라인",
     "{name}에 연결, 마지막으로 온라인",
-
     "원격 잠금 해제",
     "Windows 잠금 화면 및 UAC 프롬프트에서 스트리밍 및 잠금 해제 허용",
     "로그인 시 실행",
     "시스템 따름",
-
-
-    "클립보드가 사용 중입니다. 다시 시도하세요.",
-    "기본 브라우저를 열 수 없습니다.",
-    "로그인 시 실행 설정을 업데이트할 수 없습니다.",
-    "원격 잠금 해제를 활성화할 수 없습니다. 관리자 권한을 승인하고 다시 시도하세요.",
-    "원격 잠금 해제를 비활성화할 수 없습니다. 관리자 권한을 승인하고 다시 시도하세요.",
-
     "업데이트 확인…",
     "업데이트 사용 가능",
     "최신 버전입니다",
     "TailRemote {version}은(는) 최신 버전입니다.",
-    "업데이트 확인 실패",
-    "업데이트를 확인할 수 없습니다: {error}",
     "업데이트 다운로드 중…",
     "업데이트 확인 중…",
     "업데이트 설치 중…",
-
     "가상 디스플레이 추가",
     "가상 디스플레이 제거",
     "가상 디스플레이 설치",
@@ -536,9 +430,6 @@ constexpr Table kKo = {
     "드라이버 다운로드 중…",
     "SHA-256 및 서명 검증 중…",
     "드라이버 설치 중(UAC 승인 필요)…",
-    "가상 디스플레이 오류",
-    "가상 디스플레이를 설정할 수 없습니다: {error}",
-
     "Windows용 빠르고 안전한 원격 데스크톱",
     "원격 잠금 해제 및 UAC 제어 허용(권장)",
     "바탕 화면 바로 가기 만들기",
@@ -554,18 +445,13 @@ constexpr Table kKo = {
     "TailRemote 제거 중…",
     "TailRemote가 제거되었습니다.",
     "닫기",
-
     "Tailscale 관리 콘솔에서 HTTPS 인증서를 활성화하세요",
     "콘솔 열기",
-
     "AI에 복사하여 해결",
     "복사됨 · AI에 붙여넣기",
-    "이 포트에서 직접 연결을 시작할 수 없습니다.",
-    "Tailscale 연결 중 예기치 않은 문제가 발생했습니다.",
     "오프라인",
     "깨우기",
-    "{host}을(를) 통해 깨우기 패킷을 보냈습니다",
-    "기기를 깨울 수 없습니다"
+    "{host}을(를) 통해 깨우기 패킷을 보냈습니다"
 };
 
 constexpr Table kDe = {
@@ -573,13 +459,11 @@ constexpr Table kDe = {
     "TailRemote öffnen",
     "Nach Updates suchen…",
     "Beenden",
-
     "Startet…",
     "Offline",
     "Kein Display",
     "Bereit",
     "{n} verbunden",
-
     "Diesen PC teilen",
     "Dieser PC",
     "Windows-Host wird gestartet…",
@@ -589,7 +473,6 @@ constexpr Table kDe = {
     "Schließe ein Display an oder aktiviere es, um diesen PC zu teilen.",
     "Link kopieren",
     "Kopiert",
-
     "Direktes Netzwerk",
     "Auch Wi-Fi, EasyTier, NetBird oder WireGuard erlauben",
     "Alle Schnittstellen aktiv · Adresse zum Teilen wählen",
@@ -598,13 +481,10 @@ constexpr Table kDe = {
     "1024–65535 (außer 7443 und 17581)",
     "Anwenden",
     "Link und Passcode zurücksetzen",
-    "Aktiviert, aber keine aktive IPv4-Schnittstelle gefunden.",
     "Port muss zwischen 1024 und 65535 liegen (außer 7443 und 17581).",
-
     "Meine Geräte",
     "Suche nach Geräten…",
     "Noch keine weiteren Geräte. Öffne TailRemote auf einem anderen Computer.",
-    "Geräte konnten nicht geladen werden. F5 zum Wiederholen.",
     "Online",
     "Zuletzt online",
     "Verbinden",
@@ -612,29 +492,17 @@ constexpr Table kDe = {
     "Anzeigen",
     "Mit {name} verbinden, online",
     "Mit {name} verbinden, zuletzt online",
-
     "Fernentsperrung",
     "Streaming und Entsperren auf dem Windows-Sperrbildschirm und bei UAC-Abfragen erlauben",
     "Beim Start öffnen",
     "Systemsprache",
-
-
-    "Die Zwischenablage ist belegt. Bitte erneut versuchen.",
-    "Standardbrowser konnte nicht geöffnet werden.",
-    "Autostart konnte nicht aktualisiert werden.",
-    "Fernentsperrung konnte nicht aktiviert werden. Administratorabfrage bestätigen und erneut versuchen.",
-    "Fernentsperrung konnte nicht deaktiviert werden. Administratorabfrage bestätigen und erneut versuchen.",
-
     "Nach Updates suchen…",
     "Update verfügbar",
     "Auf dem neuesten Stand",
     "TailRemote {version} ist bereits die neueste Version.",
-    "Update-Prüfung fehlgeschlagen",
-    "Suche nach Updates fehlgeschlagen: {error}",
     "Update wird heruntergeladen…",
     "Update wird überprüft…",
     "Update wird installiert…",
-
     "Virtuelles Display hinzufügen",
     "Virtuelles Display entfernen",
     "Virtuelles Display installieren",
@@ -644,9 +512,6 @@ constexpr Table kDe = {
     "Treiber wird heruntergeladen…",
     "SHA-256 & Signatur werden geprüft…",
     "Treiber wird installiert (UAC bestätigen)…",
-    "Fehler bei virtuellem Display",
-    "Virtuelles Display konnte nicht eingerichtet werden: {error}",
-
     "Schneller, privater Remote-Desktop für Windows",
     "Fernentsperrung & UAC-Steuerung erlauben (Empfohlen)",
     "Desktop-Verknüpfung erstellen",
@@ -662,18 +527,13 @@ constexpr Table kDe = {
     "TailRemote wird entfernt…",
     "TailRemote wurde entfernt.",
     "Schließen",
-
     "HTTPS-Zertifikate in der Tailscale-Konsole aktivieren",
     "Konsole öffnen",
-
     "Für KI kopieren",
     "Kopiert · In KI einfügen",
-    "Direktverbindung konnte auf diesem Port nicht gestartet werden.",
-    "Bei der Tailscale-Verbindung ist ein Fehler aufgetreten.",
     "Offline",
     "Aufwecken",
-    "Wake-Paket über {host} gesendet",
-    "Gerät konnte nicht aufgeweckt werden"
+    "Wake-Paket über {host} gesendet"
 };
 
 constexpr Table kFr = {
@@ -681,13 +541,11 @@ constexpr Table kFr = {
     "Ouvrir TailRemote",
     "Rechercher des mises à jour…",
     "Quitter",
-
     "Démarrage…",
     "Hors ligne",
     "Aucun écran",
     "Prêt",
     "{n} connecté(s)",
-
     "Partager ce PC",
     "Ce PC",
     "Démarrage de l’hôte Windows…",
@@ -697,7 +555,6 @@ constexpr Table kFr = {
     "Connectez ou activez un écran pour partager ce PC.",
     "Copier le lien",
     "Copié",
-
     "Réseau direct",
     "Autoriser aussi Wi-Fi, EasyTier, NetBird ou WireGuard",
     "Toutes les interfaces actives · choisissez une adresse",
@@ -706,13 +563,10 @@ constexpr Table kFr = {
     "1024–65535 (hors 7443 et 17581)",
     "Appliquer",
     "Réinitialiser le lien et le code",
-    "Activé, mais aucune interface réseau IPv4 active trouvée.",
     "Le port doit être compris entre 1024 et 65535 (hors 7443 et 17581).",
-
     "Mes appareils",
     "Recherche d’appareils…",
     "Aucun autre appareil. Ouvrez TailRemote sur un autre ordinateur.",
-    "Impossible de charger les appareils. Appuyez sur F5.",
     "En ligne",
     "Vu récemment",
     "Connecter",
@@ -720,29 +574,17 @@ constexpr Table kFr = {
     "Afficher",
     "Se connecter à {name}, en ligne",
     "Se connecter à {name}, vu récemment",
-
     "Déverr. distant",
     "Autoriser la diffusion et le déverrouillage sur l’écran de verrouillage Windows et UAC",
     "Lancer à la session",
     "Suivre le système",
-
-
-    "Le presse-papiers est occupé. Veuillez réessayer.",
-    "Impossible d’ouvrir le navigateur par défaut.",
-    "Impossible de modifier le lancement à l’ouverture de session.",
-    "Impossible d’activer le déverrouillage à distance. Approuvez l’invite administrateur et réessayez.",
-    "Impossible de désactiver le déverrouillage à distance. Approuvez l’invite administrateur et réessayez.",
-
     "Rechercher des mises à jour…",
     "Mise à jour disponible",
     "Vous êtes à jour",
     "TailRemote {version} est déjà la dernière version.",
-    "Échec de la vérification",
-    "Impossible de rechercher des mises à jour : {error}",
     "Téléchargement de la mise à jour…",
     "Vérification de la mise à jour…",
     "Installation de la mise à jour…",
-
     "Ajouter un écran virtuel",
     "Supprimer l’écran virtuel",
     "Installer l’écran virtuel",
@@ -752,9 +594,6 @@ constexpr Table kFr = {
     "Téléchargement du pilote…",
     "Vérification SHA-256 et signature…",
     "Installation du pilote (approuvez UAC)…",
-    "Erreur d’écran virtuel",
-    "Impossible de configurer l’écran virtuel : {error}",
-
     "Bureau à distance rapide et privé pour Windows",
     "Autoriser le déverrouillage à distance et UAC (Recommandé)",
     "Créer un raccourci sur le bureau",
@@ -770,18 +609,13 @@ constexpr Table kFr = {
     "Suppression de TailRemote…",
     "TailRemote a été supprimé.",
     "Fermer",
-
     "Activez les certificats HTTPS dans la console Tailscale",
     "Ouvrir la console",
-
     "Copier pour l’IA",
     "Copié · Coller dans l’IA",
-    "La connexion directe n’a pas pu démarrer sur ce port.",
-    "La connexion Tailscale a rencontré une erreur inattendue.",
     "Hors ligne",
     "Réveiller",
-    "Paquet d’éveil envoyé via {host}",
-    "Impossible de réveiller l’appareil"
+    "Paquet d’éveil envoyé via {host}"
 };
 
 constexpr Table kEs = {
@@ -789,13 +623,11 @@ constexpr Table kEs = {
     "Abrir TailRemote",
     "Buscar actualizaciones…",
     "Salir",
-
     "Iniciando…",
     "Sin conexión",
     "Sin pantalla",
     "Listo",
     "{n} conectado(s)",
-
     "Compartir este PC",
     "Este PC",
     "Iniciando el host de Windows…",
@@ -805,7 +637,6 @@ constexpr Table kEs = {
     "Conecta o activa una pantalla para compartir este PC.",
     "Copiar enlace",
     "Copiado",
-
     "Red directa",
     "Permitir también Wi-Fi, EasyTier, NetBird o WireGuard",
     "Todas las interfaces activas · elige una dirección",
@@ -814,13 +645,10 @@ constexpr Table kEs = {
     "1024–65535 (excluyendo 7443 y 17581)",
     "Aplicar",
     "Restablecer enlace y código",
-    "Activado, pero no se encontró ninguna interfaz IPv4 activa.",
     "El puerto debe estar entre 1024 y 65535 (excluyendo 7443 y 17581).",
-
     "Mis dispositivos",
     "Buscando dispositivos…",
     "Aún no hay otros dispositivos. Abre TailRemote en otro equipo.",
-    "No se pudieron cargar los dispositivos. Pulsa F5 para reintentar.",
     "En línea",
     "Visto recientemente",
     "Conectar",
@@ -828,29 +656,17 @@ constexpr Table kEs = {
     "Mostrar",
     "Conectar a {name}, en línea",
     "Conectar a {name}, visto recientemente",
-
     "Desbloq. remoto",
     "Permitir transmisión y desbloqueo en la pantalla de bloqueo de Windows y avisos UAC",
     "Iniciar con sesión",
     "Según el sistema",
-
-
-    "El portapapeles está ocupado. Inténtalo de nuevo.",
-    "No se pudo abrir el navegador predeterminado.",
-    "No se pudo actualizar el inicio automático.",
-    "No se pudo activar el desbloqueo remoto. Aprueba el aviso de administrador e inténtalo de nuevo.",
-    "No se pudo desactivar el desbloqueo remoto. Aprueba el aviso de administrador e inténtalo de nuevo.",
-
     "Buscar actualizaciones…",
     "Actualización disponible",
     "Estás al día",
     "TailRemote {version} es la versión más reciente.",
-    "Error al buscar actualizaciones",
-    "No se pudieron buscar actualizaciones: {error}",
     "Descargando actualización…",
     "Verificando actualización…",
     "Instalando actualización…",
-
     "Añadir pantalla virtual",
     "Quitar pantalla virtual",
     "Instalar pantalla virtual",
@@ -860,9 +676,6 @@ constexpr Table kEs = {
     "Descargando controlador…",
     "Verificando SHA-256 y firma…",
     "Instalando controlador (aprueba UAC)…",
-    "Error de pantalla virtual",
-    "No se pudo configurar la pantalla virtual: {error}",
-
     "Escritorio remoto rápido y privado para Windows",
     "Permitir desbloqueo remoto y control UAC (Recomendado)",
     "Crear acceso directo en el escritorio",
@@ -878,18 +691,13 @@ constexpr Table kEs = {
     "Eliminando TailRemote…",
     "TailRemote se ha eliminado.",
     "Cerrar",
-
     "Activa los certificados HTTPS en la consola de Tailscale",
     "Abrir consola",
-
     "Copiar para IA",
     "Copiado · Pegar en IA",
-    "No se pudo iniciar la conexión directa en este puerto.",
-    "La conexión de Tailscale encontró un error inesperado.",
     "Sin conexión",
     "Despertar",
-    "Paquete de activación enviado mediante {host}",
-    "No se pudo despertar el dispositivo"
+    "Paquete de activación enviado mediante {host}"
 };
 
 constexpr Table kPt = {
@@ -897,13 +705,11 @@ constexpr Table kPt = {
     "Abrir TailRemote",
     "Verificar atualizações…",
     "Sair",
-
     "Iniciando…",
     "Offline",
     "Sem tela",
     "Pronto",
     "{n} conectado(s)",
-
     "Compartilhar este PC",
     "Este PC",
     "Iniciando o host do Windows…",
@@ -913,7 +719,6 @@ constexpr Table kPt = {
     "Conecte ou ative uma tela para compartilhar este PC.",
     "Copiar link",
     "Copiado",
-
     "Rede direta",
     "Permitir também Wi-Fi, EasyTier, NetBird ou WireGuard",
     "Todas as interfaces ativas · escolha um endereço",
@@ -922,13 +727,10 @@ constexpr Table kPt = {
     "1024–65535 (exceto 7443 e 17581)",
     "Aplicar",
     "Redefinir link e código",
-    "Ativado, mas nenhuma interface IPv4 ativa foi encontrada.",
     "A porta deve estar entre 1024 e 65535 (exceto 7443 e 17581).",
-
     "Meus dispositivos",
     "Procurando dispositivos…",
     "Ainda não há outros dispositivos. Abra o TailRemote em outro computador.",
-    "Não foi possível carregar os dispositivos. Pressione F5 para tentar novamente.",
     "Online",
     "Visto recentemente",
     "Conectar",
@@ -936,29 +738,17 @@ constexpr Table kPt = {
     "Mostrar",
     "Conectar a {name}, online",
     "Conectar a {name}, visto recentemente",
-
     "Desbloq. remoto",
     "Permitir transmissão e desbloqueio na tela de bloqueio do Windows e avisos UAC",
     "Iniciar com sessão",
     "Seguir sistema",
-
-
-    "A área de transferência está ocupada. Tente novamente.",
-    "Não foi possível abrir o navegador padrão.",
-    "Não foi possível atualizar a inicialização automática.",
-    "Não foi possível ativar o desbloqueio remoto. Aprove o aviso de administrador e tente novamente.",
-    "Não foi possível desativar o desbloqueio remoto. Aprove o aviso de administrador e tente novamente.",
-
     "Verificar atualizações…",
     "Atualização disponível",
     "Tudo atualizado",
     "O TailRemote {version} já é a versão mais recente.",
-    "Falha ao verificar atualizações",
-    "Não foi possível verificar atualizações: {error}",
     "Baixando atualização…",
     "Verificando atualização…",
     "Instalando atualização…",
-
     "Adicionar tela virtual",
     "Remover tela virtual",
     "Instalar tela virtual",
@@ -968,9 +758,6 @@ constexpr Table kPt = {
     "Baixando controlador…",
     "Verificando SHA-256 e assinatura…",
     "Instalando controlador (aprove o UAC)…",
-    "Erro de tela virtual",
-    "Não foi possível configurar a tela virtual: {error}",
-
     "Área de trabalho remota rápida e privada para Windows",
     "Permitir desbloqueio remoto e controle UAC (Recomendado)",
     "Criar atalho na área de trabalho",
@@ -986,19 +773,18 @@ constexpr Table kPt = {
     "Removendo o TailRemote…",
     "O TailRemote foi removido.",
     "Fechar",
-
     "Ative os certificados HTTPS no console do Tailscale",
     "Abrir console",
-
     "Copiar para IA",
     "Copiado · Colar na IA",
-    "Não foi possível iniciar a conexão direta nesta porta.",
-    "A conexão do Tailscale encontrou um erro inesperado.",
     "Offline",
     "Acordar",
-    "Pacote de ativação enviado via {host}",
-    "Não foi possível acordar o dispositivo"
+    "Pacote de ativação enviado via {host}"
 };
+
+static_assert(kEn[static_cast<size_t>(Key::Count) - 1] != nullptr, "kEn must cover all keys");
+static_assert(kZhHans[static_cast<size_t>(Key::DirectStatusNoInterface)] == nullptr,
+              "Non-English tables omit English-only technical errors and fall back to kEn");
 
 constexpr std::array<const Table*, kLangCount> kTables = {
     &kEn, &kZhHans, &kZhHant, &kJa, &kKo, &kDe, &kFr, &kEs, &kPt

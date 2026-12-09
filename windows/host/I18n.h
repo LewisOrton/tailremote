@@ -44,14 +44,12 @@ enum class Key {
     DirectPortHint,
     DirectApplyBtn,
     DirectRotateTooltip,
-    DirectStatusNoInterface,
     DirectInvalidPort,
 
     // My Devices section
     SectionMyDevices,
     DevicesLooking,
     DevicesEmpty,
-    DevicesLoadFailed,
     DeviceOnline,
     DeviceLastSeenOnline,
     DeviceConnectBtn,
@@ -66,21 +64,11 @@ enum class Key {
     LaunchAtLoginLabel,
     LanguageFollowSystem,
 
-
-    // Errors / alerts
-    ErrClipboardBusy,
-    ErrOpenBrowser,
-    ErrUpdateLogin,
-    ErrEnableRemoteUnlock,
-    ErrDisableRemoteUnlock,
-
     // Auto-update UI
     UpdateCheckMenu,
     UpdateAvailableTitle,
     UpdateUpToDateTitle,
     UpdateUpToDateBodyFmt, // "You're up to date! TailRemote {version} is the latest version."
-    UpdateCheckFailedTitle,
-    UpdateCheckFailedBodyFmt, // "Could not check for updates: {error}"
     UpdateDownloading,
     UpdateVerifying,
     UpdateInstalling,
@@ -95,8 +83,6 @@ enum class Key {
     VddDownloading,
     VddVerifying,
     VddInstalling,
-    VddFailedTitle,
-    VddFailedBodyFmt, // "Could not set up virtual display: {error}"
 
     // Native Installer UI
     InstSubtitle,
@@ -122,13 +108,26 @@ enum class Key {
     // AI troubleshooting
     AiCopyBtn,
     AiCopiedBtn,
-    AiDirectFailed,
-    AiTailscaleFailed,
 
     // Wake-on-LAN
     DeviceOffline,
     DeviceWakeBtn,
     DeviceWakeSentViaFmt,
+
+    // English-only technical errors (non-English tables omit these and fall back to kEn)
+    DirectStatusNoInterface,
+    DevicesLoadFailed,
+    ErrClipboardBusy,
+    ErrOpenBrowser,
+    ErrUpdateLogin,
+    ErrEnableRemoteUnlock,
+    ErrDisableRemoteUnlock,
+    UpdateCheckFailedTitle,
+    UpdateCheckFailedBodyFmt, // "Could not check for updates: {error}"
+    VddFailedTitle,
+    VddFailedBodyFmt, // "Could not set up virtual display: {error}"
+    AiDirectFailed,
+    AiTailscaleFailed,
     DeviceWakeFailed,
 
     Count

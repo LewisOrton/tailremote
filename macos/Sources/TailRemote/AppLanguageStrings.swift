@@ -11,14 +11,32 @@ extension AppLanguage {
         for (code, block) in rawTables {
             let values = block.split(separator: "\n", omittingEmptySubsequences: false)
             var table: [String: String] = [:]
-            table.reserveCapacity(keys.count)
+            table.reserveCapacity(keys.count + (code == "en" ? englishOnlyStrings.count : 0))
             for (key, value) in zip(keys, values) {
                 table[key] = String(value)
+            }
+            if code == "en" {
+                for (key, value) in englishOnlyStrings {
+                    table[key] = value
+                }
             }
             result[code] = table
         }
         return result
     }()
+
+    // English-only technical/backend errors (AppLanguage.t falls back to "en" automatically).
+    private static let englishOnlyStrings: [String: String] = [
+        "direct.noInterface": "No active IPv4 interface",
+        "devices.errorTitle": "Could not load devices",
+        "update.checkFailedTitle": "Update check failed",
+        "alert.openFailed": "Could not open {name}",
+        "alert.checkTailscale": "Check that both devices are connected to Tailscale.",
+        "ai.directFailed": "Direct network couldn’t start on this port.",
+        "ai.tailscaleFailed": "Tailscale connection hit an unexpected issue.",
+        "ai.updateFailed": "Couldn’t complete the update.",
+        "devices.wakeFailed": "Could not wake device",
+    ]
 
     private static let rawKeys = """
     lang.system
@@ -55,7 +73,6 @@ extension AppLanguage {
     direct.title
     direct.active
     direct.inactive
-    direct.noInterface
     direct.rotateHelp
     direct.portTooltip
     direct.portTitle
@@ -63,7 +80,6 @@ extension AppLanguage {
     direct.portHint
     direct.portInvalid
     devices.title
-    devices.errorTitle
     devices.looking
     devices.emptyTitle
     devices.emptySub
@@ -84,20 +100,13 @@ extension AppLanguage {
     update.installing
     update.upToDateTitle
     update.upToDateBody
-    update.checkFailedTitle
     update.ok
     update.alertTitle
     update.alertBody
-    alert.openFailed
-    alert.checkTailscale
     ai.copy
     ai.copied
-    ai.directFailed
-    ai.tailscaleFailed
-    ai.updateFailed
     devices.wake
     devices.wakeSentVia
-    devices.wakeFailed
     """
 
     private static let rawTables: [(String, String)] = [
@@ -136,7 +145,6 @@ extension AppLanguage {
         Direct Network
         All interfaces active · choose an address to share
         Also allow Wi-Fi, EasyTier, NetBird, or WireGuard
-        No active IPv4 interface
         Reset access token and sign out existing browsers
         Click to change port
         Direct Network Port
@@ -144,7 +152,6 @@ extension AppLanguage {
         1024-65535 (excluding 7443 and 17581)
         Enter a port between 1024 and 65535 (not 7443 or 17581).
         My Devices
-        Could not load devices
         Looking for your other Macs…
         No other devices yet
         Open TailRemote on another Mac to connect in one click, or scan the QR code above from your phone.
@@ -165,20 +172,13 @@ extension AppLanguage {
         Installing & restarting…
         You’re up to date
         TailRemote {version} is currently the newest version available.
-        Update check failed
         OK
         A new version of TailRemote is available
         TailRemote {version} is now available (you have {current}).
-        Could not open {name}
-        Check that both devices are connected to Tailscale.
         Copy for AI
         Copied · Paste to AI
-        Direct network couldn’t start on this port.
-        Tailscale connection hit an unexpected issue.
-        Couldn’t complete the update.
         Wake
         Wake packet sent via {host}
-        Could not wake device
         """),
         ("zh-Hans", """
         跟随系统
@@ -215,7 +215,6 @@ extension AppLanguage {
         直连网络
         所有网卡已启用 · 选择要分享的地址
         同时支持 Wi-Fi、EasyTier、NetBird 或 WireGuard
-        无可用 IPv4 网卡
         重置访问令牌并注销已登录的浏览器
         点击修改端口
         直连网络端口
@@ -223,7 +222,6 @@ extension AppLanguage {
         1024-65535（不含 7443 与 17581）
         请输入 1024 至 65535 之间的端口（不能为 7443 或 17581）。
         我的设备
-        无法加载设备
         正在查找其他设备…
         暂无其他设备
         在另一台电脑打开 TailRemote 即可一键连接，或用手机扫描上方二维码。
@@ -244,20 +242,13 @@ extension AppLanguage {
         正在安装并重启…
         已是最新版本
         TailRemote {version} 已是当前最新版本。
-        检查更新失败
         好
         发现新版 TailRemote
         TailRemote {version} 已发布（当前版本 {current}）。
-        无法打开 {name}
-        请确认两台设备均已连接到 Tailscale。
         复制给 AI 排错
         已复制 · 粘贴给 AI
-        局域网直连无法在此端口启动。
-        Tailscale 连接遇到异常。
-        无法完成更新。
         唤醒
         已通过 {host} 发送唤醒包
-        无法唤醒设备
         """),
         ("zh-Hant", """
         跟隨系統
@@ -294,7 +285,6 @@ extension AppLanguage {
         直連網路
         所有介面已啟用 · 選擇要分享的位址
         同時支援 Wi-Fi、EasyTier、NetBird 或 WireGuard
-        無可用 IPv4 介面
         重設存取權杖並登出現有瀏覽器
         點擊變更連接埠
         直連網路連接埠
@@ -302,7 +292,6 @@ extension AppLanguage {
         1024-65535（不含 7443 與 17581）
         請輸入 1024 至 65535 之間的連接埠（不可為 7443 或 17581）。
         我的裝置
-        無法載入裝置
         正在搜尋其他裝置…
         尚無其他裝置
         在另一台電腦開啟 TailRemote 即可一鍵連線，或用手機掃描上方 QR 碼。
@@ -323,20 +312,13 @@ extension AppLanguage {
         正在安裝並重新啟動…
         已是最新版本
         TailRemote {version} 已是目前最新版本。
-        檢查更新失敗
         好
         有新版 TailRemote 可用
         TailRemote {version} 已推出（目前版本 {current}）。
-        無法開啟 {name}
-        請確認兩台裝置皆已連線至 Tailscale。
         複製給 AI 排錯
         已複製 · 貼給 AI
-        區域網路直連無法在此連接埠啟動。
-        Tailscale 連線遇到異常。
-        無法完成更新。
         喚醒
         已透過 {host} 傳送喚醒封包
-        無法喚醒裝置
         """),
         ("ja", """
         システムに従う
@@ -373,7 +355,6 @@ extension AppLanguage {
         ダイレクト接続
         全インターフェース有効 · 共有するアドレスを選択
         Wi-Fi、EasyTier、NetBird、WireGuard にも対応
-        有効な IPv4 インターフェースがありません
         アクセストークンをリセットし既存ブラウザを切断
         クリックしてポートを変更
         ダイレクトネットワークポート
@@ -381,7 +362,6 @@ extension AppLanguage {
         1024-65535（7443 と 17581 を除く）
         1024〜65535 のポートを入力してください（7443・17581 は不可）。
         マイデバイス
-        デバイスを読み込めませんでした
         他のデバイスを検索中…
         他のデバイスがまだありません
         別の Mac で TailRemote を開いてワンクリック接続するか、上の QR コードをスキャンしてください。
@@ -402,20 +382,13 @@ extension AppLanguage {
         インストールして再起動中…
         最新バージョンです
         TailRemote {version} は現在最新です。
-        アップデート確認に失敗しました
         OK
         TailRemote の新しいバージョンがあります
         TailRemote {version} が利用可能です（現在 {current}）。
-        {name} を開けませんでした
-        両方のデバイスが Tailscale に接続されているか確認してください。
         AI にコピーして診断
         コピー済み · AI に貼り付け
-        このポートでダイレクト接続を開始できませんでした。
-        Tailscale の接続で予期しないエラーが発生しました。
-        アップデートを完了できませんでした。
         スリープ解除
         {host} 経由でウェイクパケットを送信しました
-        デバイスをスリープ解除できませんでした
         """),
         ("ko", """
         시스템 기본값
@@ -452,7 +425,6 @@ extension AppLanguage {
         직접 네트워크
         모든 인터페이스 활성 · 공유할 주소 선택
         Wi-Fi, EasyTier, NetBird 또는 WireGuard 허용
-        활성 IPv4 인터페이스 없음
         액세스 토큰 재설정 및 기존 브라우저 로그아웃
         클릭하여 포트 변경
         직접 네트워크 포트
@@ -460,7 +432,6 @@ extension AppLanguage {
         1024-65535 (7443, 17581 제외)
         1024~65535 사이의 포트를 입력하세요 (7443, 17581 제외).
         내 기기
-        기기를 불러올 수 없음
         다른 Mac 검색 중…
         다른 기기가 아직 없습니다
         다른 Mac에서 TailRemote를 열어 원클릭으로 연결하거나 위 QR 코드를 스캔하세요.
@@ -481,20 +452,13 @@ extension AppLanguage {
         설치 및 재시작 중…
         최신 버전입니다
         TailRemote {version}은(는) 현재 최신 버전입니다.
-        업데이트 확인 실패
         확인
         새 버전의 TailRemote가 있습니다
         TailRemote {version}을(를) 사용할 수 있습니다 (현재 {current}).
-        {name}을(를) 열 수 없습니다
-        두 기기가 모두 Tailscale에 연결되어 있는지 확인하세요.
         AI에 복사하여 해결
         복사됨 · AI에 붙여넣기
-        이 포트에서 직접 연결을 시작할 수 없습니다.
-        Tailscale 연결 중 예기치 않은 문제가 발생했습니다.
-        업데이트를 완료할 수 없습니다.
         깨우기
         {host}을(를) 통해 깨우기 패킷을 보냈습니다
-        기기를 깨울 수 없습니다
         """),
         ("de", """
         Systemstandard
@@ -531,7 +495,6 @@ extension AppLanguage {
         Direktnetzwerk
         Alle Schnittstellen aktiv · Adresse zum Teilen wählen
         Auch WLAN, EasyTier, NetBird oder WireGuard zulassen
-        Keine aktive IPv4-Schnittstelle
         Zugriffstoken zurücksetzen und aktive Browser abmelden
         Klicken zum Ändern des Ports
         Direct-Network-Port
@@ -539,7 +502,6 @@ extension AppLanguage {
         1024-65535 (ohne 7443 und 17581)
         Gib einen Port zwischen 1024 und 65535 ein (nicht 7443 oder 17581).
         Meine Geräte
-        Geräte konnten nicht geladen werden
         Suche nach anderen Macs…
         Noch keine anderen Geräte
         Öffnen Sie TailRemote auf einem anderen Mac oder scannen Sie den QR-Code oben.
@@ -560,20 +522,13 @@ extension AppLanguage {
         Installiere & starte neu…
         Aktuell
         TailRemote {version} ist die neueste Version.
-        Update-Prüfung fehlgeschlagen
         OK
         Eine neue Version von TailRemote ist verfügbar
         TailRemote {version} ist verfügbar (installiert: {current}).
-        {name} konnte nicht geöffnet werden
-        Prüfe, ob beide Geräte mit Tailscale verbunden sind.
         Für KI kopieren
         Kopiert · In KI einfügen
-        Direktverbindung konnte auf diesem Port nicht gestartet werden.
-        Bei der Tailscale-Verbindung ist ein Fehler aufgetreten.
-        Das Update konnte nicht abgeschlossen werden.
         Aufwecken
         Wake-Paket über {host} gesendet
-        Gerät konnte nicht aufgeweckt werden
         """),
         ("fr", """
         Langue du système
@@ -610,7 +565,6 @@ extension AppLanguage {
         Réseau direct
         Toutes les interfaces actives · choisissez une adresse
         Autoriser aussi Wi-Fi, EasyTier, NetBird ou WireGuard
-        Aucune interface IPv4 active
         Réinitialiser le jeton et déconnecter les navigateurs
         Cliquer pour modifier le port
         Port du réseau direct
@@ -618,7 +572,6 @@ extension AppLanguage {
         1024-65535 (hors 7443 et 17581)
         Saisissez un port entre 1024 et 65535 (hors 7443 et 17581).
         Mes appareils
-        Impossible de charger les appareils
         Recherche d’autres Mac…
         Aucun autre appareil
         Ouvrez TailRemote sur un autre Mac ou scannez le QR code ci-dessus.
@@ -639,20 +592,13 @@ extension AppLanguage {
         Installation et redémarrage…
         À jour
         TailRemote {version} est la dernière version disponible.
-        Échec de la vérification
         OK
         Une nouvelle version de TailRemote est disponible
         TailRemote {version} est disponible (version actuelle : {current}).
-        Impossible d’ouvrir {name}
-        Vérifiez que les deux appareils sont connectés à Tailscale.
         Copier pour l’IA
         Copié · Coller dans l’IA
-        La connexion directe n’a pas pu démarrer sur ce port.
-        La connexion Tailscale a rencontré une erreur inattendue.
-        Impossible de terminer la mise à jour.
         Réveiller
         Paquet d’éveil envoyé via {host}
-        Impossible de réveiller l’appareil
         """),
         ("es", """
         Idioma del sistema
@@ -689,7 +635,6 @@ extension AppLanguage {
         Red directa
         Todas las interfaces activas · elige una dirección
         Permitir también Wi-Fi, EasyTier, NetBird o WireGuard
-        Sin interfaz IPv4 activa
         Restablecer token y cerrar sesiones activas
         Haz clic para cambiar el puerto
         Puerto de red directa
@@ -697,7 +642,6 @@ extension AppLanguage {
         1024-65535 (excepto 7443 y 17581)
         Introduce un puerto entre 1024 y 65535 (no 7443 ni 17581).
         Mis dispositivos
-        No se pudieron cargar los dispositivos
         Buscando otros Mac…
         Aún no hay otros dispositivos
         Abre TailRemote en otro Mac o escanea el código QR de arriba con tu teléfono.
@@ -718,20 +662,13 @@ extension AppLanguage {
         Instalando y reiniciando…
         Estás al día
         TailRemote {version} es la versión más reciente.
-        Error al buscar actualizaciones
         Aceptar
         Hay una nueva versión de TailRemote disponible
         TailRemote {version} ya está disponible (tienes {current}).
-        No se pudo abrir {name}
-        Comprueba que ambos dispositivos estén conectados a Tailscale.
         Copiar para IA
         Copiado · Pegar en IA
-        No se pudo iniciar la conexión directa en este puerto.
-        La conexión de Tailscale encontró un error inesperado.
-        No se pudo completar la actualización.
         Despertar
         Paquete de activación enviado mediante {host}
-        No se pudo despertar el dispositivo
         """),
         ("pt", """
         Padrão do sistema
@@ -768,7 +705,6 @@ extension AppLanguage {
         Rede direta
         Todas as interfaces ativas · escolha um endereço
         Permitir também Wi-Fi, EasyTier, NetBird ou WireGuard
-        Nenhuma interface IPv4 ativa
         Redefinir token de acesso e desconectar navegadores
         Clique para alterar a porta
         Porta de rede direta
@@ -776,7 +712,6 @@ extension AppLanguage {
         1024-65535 (exceto 7443 e 17581)
         Digite uma porta entre 1024 e 65535 (não 7443 nem 17581).
         Meus dispositivos
-        Não foi possível carregar os dispositivos
         Procurando seus outros Macs…
         Nenhum outro dispositivo ainda
         Abra o TailRemote em outro Mac para conectar com um clique, ou escaneie o código QR acima.
@@ -797,20 +732,13 @@ extension AppLanguage {
         Instalando e reiniciando…
         Você está atualizado
         TailRemote {version} já é a versão mais recente.
-        Falha ao verificar atualizações
         OK
         Uma nova versão do TailRemote está disponível
         TailRemote {version} já está disponível (você tem {current}).
-        Não foi possível abrir {name}
-        Verifique se ambos os dispositivos estão conectados ao Tailscale.
         Copiar para IA
         Copiado · Colar na IA
-        Não foi possível iniciar a conexão direta nesta porta.
-        A conexão do Tailscale encontrou um erro inesperado.
-        Não foi possível concluir a atualização.
         Acordar
         Pacote de ativação enviado via {host}
-        Não foi possível acordar o dispositivo
         """),
     ]
 }
