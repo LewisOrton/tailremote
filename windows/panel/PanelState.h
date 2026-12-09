@@ -122,7 +122,7 @@ void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, con
 void copy();
 void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);
-void beginDiscovery();
+void beginDiscovery(bool background = false);
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete = true);
 void openLanguageMenu();
 bool openUrl(const std::wstring &url, bool appMode = false);

@@ -412,7 +412,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         if (a == 1)
             refresh();
         if (a == 3)
-            beginDiscovery();
+            beginDiscovery(true);
         if (a == 2) {
             tsCopied = false;
             set(Copy, T(tv::i18n::Key::BtnCopyLink));
