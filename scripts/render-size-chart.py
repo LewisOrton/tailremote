@@ -34,6 +34,7 @@ RELEASES: list[ReleasePoint] = [
     ReleasePoint("v1.0.1", "Binary input", 489_010, 610_792),
     ReleasePoint("v1.0.2", "AI troubleshoot", 502_869, 620_008),
     ReleasePoint("v1.1.0", "OS crypto · <500 KB", 485_725, 496_096),
+    ReleasePoint("v1.2.0", "WoL · TailOpus", 525_461, 496_096),
 ]
 
 WIDTH = 900
@@ -308,12 +309,19 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
             f'stroke="{t["grid"]}" stroke-opacity="{t["baseline_opacity"]}" stroke-width="1"/>'
         )
 
-        # Label vertical placement: Windows above its dot, macOS below its dot.
-        # Keep the Windows label clear of the 500 KB dashed line if close.
-        win_label_y = wy - 12.0
-        if abs(win_label_y - ceiling_y) < 12.0:
-            win_label_y = ceiling_y - 12.0
-        mac_label_y = my + 20.5
+        # Label vertical placement: higher series (smaller Y) goes above its dot,
+        # lower series (larger Y) goes below its dot, keeping the upper label clear
+        # of the 500 KB dashed line if close.
+        if wy <= my:
+            win_label_y = wy - 12.0
+            if abs(win_label_y - ceiling_y) < 12.0:
+                win_label_y = ceiling_y - 12.0
+            mac_label_y = my + 20.5
+        else:
+            mac_label_y = my - 12.0
+            if abs(mac_label_y - ceiling_y) < 12.0:
+                mac_label_y = ceiling_y - 12.0
+            win_label_y = wy + 20.5
 
         # Windows point + label
         lines.append(
