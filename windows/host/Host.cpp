@@ -125,32 +125,33 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
         }
         CloseServiceHandle(scm);
     }
-    if (servicePid != 0) {
-        if (servicePid == peerPid) return true;
-        // Tailscale 1.104+ on Windows runs Serve in a LocalSystem `tailscaled.exe /subproc`
-        // worker child of the SCM service. CreateToolhelp32Snapshot works at Medium integrity
-        // without needing OpenProcess on LocalSystem.
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if (snap != INVALID_HANDLE_VALUE) {
-            PROCESSENTRY32W pe{};
-            pe.dwSize = sizeof(pe);
-            bool matchedSubproc = false;
-            if (Process32FirstW(snap, &pe)) {
-                do {
-                    if (pe.th32ProcessID == peerPid) {
-                        matchedSubproc = (pe.th32ParentProcessID == servicePid &&
-                                          _wcsicmp(pe.szExeFile, L"tailscaled.exe") == 0);
-                        break;
-                    }
-                } while (Process32NextW(snap, &pe));
-            }
-            CloseHandle(snap);
-            if (matchedSubproc) return true;
-        }
-    }
+    if (servicePid != 0 && servicePid == peerPid) return true;
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peerPid);
-    if (!proc) return false;
+    if (!proc) {
+        // Tailscale 1.104+ on Windows runs Serve in a LocalSystem `tailscaled.exe /subproc`
+        // worker child of the SCM service. Only fall back to the process snapshot when
+        // OpenProcess fails with ERROR_ACCESS_DENIED (so a same-user process named
+        // tailscaled.exe cannot spoof a recycled parent PID: OpenProcess succeeds on it
+        // and the WinLocalSystemSid check below rejects it).
+        if (GetLastError() != ERROR_ACCESS_DENIED || servicePid == 0) return false;
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        bool matchedSubproc = false;
+        if (Process32FirstW(snap, &pe)) {
+            do {
+                if (pe.th32ProcessID == peerPid) {
+                    matchedSubproc = (pe.th32ParentProcessID == servicePid &&
+                                      _wcsicmp(pe.szExeFile, L"tailscaled.exe") == 0);
+                    break;
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        return matchedSubproc;
+    }
     wchar_t imgBuf[MAX_PATH]{};
     DWORD imgLen = ARRAYSIZE(imgBuf);
     bool imageOk = false;
