@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="TailRemote: 0.4 MB native host streaming via P2P WebRTC to any browser">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 340" width="900" height="340" role="img" aria-label="TailRemote: under-0.5 MB native macOS and Windows remote desktop host streaming via P2P WebRTC to any browser">
+  <title>TailRemote Overview</title>
+  <desc>Under-0.5 MB native macOS and Windows remote desktop host streaming hardware HEVC up to 120fps via peer-to-peer WebRTC to any browser over Tailscale or LAN.</desc>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }

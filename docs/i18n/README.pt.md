@@ -84,13 +84,13 @@ Ou, se preferir o modo tradicional:
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote Zero-Relay P2P Architecture" />
+  <img src="../assets/arch-dark.svg" width="900" alt="Arquitetura P2P sem relay do TailRemote: qualquer navegador conecta-se diretamente ao host macOS ou Windows via WebRTC DTLS/SRTP sobre Tailscale WireGuard ou LAN sem servidor na nuvem" />
 </picture>
 <br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
-  <img src="../assets/stack-dark.svg" width="900" alt="TailRemote Zero-Framework Software Architecture" />
+  <img src="../assets/stack-dark.svg" width="900" alt="Pilha nativa sem frameworks do TailRemote: captura via ScreenCaptureKit e DXGI, codificação HEVC por hardware com VideoToolbox e NVENC/AMF/QSV e TailRTC próprio sem Electron ou Qt" />
 </picture>
 </div>
 

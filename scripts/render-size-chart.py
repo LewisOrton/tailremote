@@ -221,6 +221,8 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" '
         f'width="{WIDTH}" height="{HEIGHT}" role="img" '
         f'aria-label="TailRemote Release Binary Size History ({t["aria_suffix"]})">',
+        "  <title>TailRemote Release Binary Size History</title>",
+        "  <desc>Line chart tracking signed TailRemote installer sizes across releases, comparing macOS .dmg and Windows setup.exe against the 500 KB ceiling.</desc>",
         "  <defs>",
         "    <style>",
         '      .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }',

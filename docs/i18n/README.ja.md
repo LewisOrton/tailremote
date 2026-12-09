@@ -84,13 +84,13 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote Zero-Relay P2P Architecture" />
+  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote ゼロリレー P2P アーキテクチャ：任意のブラウザから Tailscale WireGuard または LAN 経由で macOS / Windows ホストへ WebRTC DTLS/SRTP で直接接続" />
 </picture>
 <br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
-  <img src="../assets/stack-dark.svg" width="900" alt="TailRemote Zero-Framework Software Architecture" />
+  <img src="../assets/stack-dark.svg" width="900" alt="TailRemote ゼロフレームワーク・ネイティブ構成：ScreenCaptureKit / DXGI キャプチャ、VideoToolbox / NVENC / AMF / QSV ハードウェア HEVC、独自 TailRTC を採用（Electron / Qt 不使用）" />
 </picture>
 </div>
 

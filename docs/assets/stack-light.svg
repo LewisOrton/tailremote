@@ -1,4 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 322" width="900" height="322" role="img" aria-label="TailRemote Software Architecture (Light)">
+  <title>TailRemote Zero-Framework Software Architecture</title>
+  <desc>Diagram of TailRemote's native macOS and Windows stack using ScreenCaptureKit, DXGI, VideoToolbox, NVENC/AMF/QSV hardware HEVC, and custom TailRTC without Electron or Qt.</desc>
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif; }
