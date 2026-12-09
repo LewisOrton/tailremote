@@ -33,19 +33,19 @@ RELEASES: list[ReleasePoint] = [
     ReleasePoint("v1.0.0", "TailRTC", 485_081, 606_176),
     ReleasePoint("v1.0.1", "Binary input", 489_010, 610_792),
     ReleasePoint("v1.0.2", "AI troubleshoot", 502_869, 620_008),
-    ReleasePoint("v1.1.0", "OS crypto · <500 KB", 462_691, 496_096),
+    ReleasePoint("v1.1.0", "OS crypto · <500 KB", 485_725, 496_096),
 ]
 
 WIDTH = 900
-HEIGHT = 284
+HEIGHT = 264
 Y_MAX_KB = 700
 CEILING_KB = 500
 Y_TICKS = (0, 200, 400, 600, 700)
 
 PLOT_LEFT = 86.0
 PLOT_RIGHT = 868.0
-PLOT_TOP = 84.0
-PLOT_BOTTOM = 240.0
+PLOT_TOP = 64.0
+PLOT_BOTTOM = 220.0
 
 # Reserve left space inside the plot for the 500 KB CEILING pill so it never
 # touches any curve, dot, or value label.
@@ -245,8 +245,7 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
         f'  <rect x="0.5" y="0.5" width="{WIDTH - 1}" height="{HEIGHT - 1}" rx="15.5" fill="none" stroke="{t["border"]}" stroke-opacity="{t["border_opacity"]}"/>',
         "",
         "  <!-- Header -->",
-        f'  <text x="28" y="35" class="sans" font-size="18" font-weight="650" fill="{t["title"]}">Release Binary Size History</text>',
-        f'  <text x="28" y="55" class="sans" font-size="13" fill="{t["subtitle"]}">Signed installers · honest 0 KB baseline · strict &lt;500 KB ceiling</text>',
+        f'  <text x="28" y="36" class="sans" font-size="18" font-weight="650" fill="{t["title"]}">Release Binary Size History <tspan font-size="13" font-weight="450" fill="{t["subtitle"]}">· Signed installers</tspan></text>',
         "",
         "  <!-- Legend -->",
         f'  <line x1="606" y1="32" x2="624" y2="32" stroke="{t["mac"]}" stroke-width="2.6" stroke-linecap="round"/>',
@@ -335,7 +334,7 @@ def render_svg(theme_name: str, releases: Sequence[ReleasePoint]) -> str:
         # X-axis release version
         ver_fill = t["version_highlight"] if is_latest else t["version_text"]
         lines.append(
-            f'  <text x="{x:.1f}" y="264" text-anchor="middle" class="mono" font-size="13.5" font-weight="650" fill="{ver_fill}">{r.version}</text>'
+            f'  <text x="{x:.1f}" y="244" text-anchor="middle" class="mono" font-size="13.5" font-weight="650" fill="{ver_fill}">{r.version}</text>'
         )
 
     lines.append("</svg>")
