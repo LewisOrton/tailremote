@@ -104,7 +104,7 @@ Or, if you prefer the traditional way:
 
 <br />
 
-- **Custom pure-C WebRTC engine (`TailRTC`)** - Replaces Google's multi-megabyte `libwebrtc` with a small C11 stack ([`tailrtc/`](tailrtc/README.md)) supporting hardware HEVC/H.264 video (`VideoToolbox`, NVENC, AMF, QuickSync), Opus audio, congestion control, and data channels. Brings the signed macOS `.dmg` down to **`0.47 MB`**.
+- **Custom pure-C WebRTC engine (`TailRTC`)** - Replaces Google's multi-megabyte `libwebrtc` with a small C11 stack ([`tailrtc/`](tailrtc/README.md)) supporting hardware HEVC/H.264 video (`VideoToolbox`, NVENC, AMF, QuickSync), Opus audio (Apple `AudioToolbox` on macOS, in-tree `TailOpus` on Windows), congestion control, and data channels. Brings the signed macOS `.dmg` down to **`0.47 MB`**.
 - **Zero-framework native hosts** - Written directly against OS APIs: pure AppKit and `Network.framework` on macOS, and pure Win32/Direct2D and Winsock2 on Windows. No WebView, no FFmpeg, and no bundled runtime DLLs (`0.48 MB` Windows installer).
 - **Built for desktop and touch** - Opens as a frameless desktop app window on macOS and Windows; on phones and tablets, adds a smooth local cursor, floating touch controls, OS-aware modifier keys (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`), and drag-and-drop file transfer (**Downloads**, **Desktop**, **Clipboard**).
 - **Virtual displays & remote unlock** - Creates native HiDPI virtual displays on headless Macs, offers a 1-click signed virtual display driver on Windows, and includes an optional local background helper so you can unlock the Lock Screen and answer UAC prompts remotely.
