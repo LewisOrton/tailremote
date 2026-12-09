@@ -430,6 +430,15 @@ static void owd_update(tailrtc_bwe_t *bwe, int64_t now_us, int64_t fb_min_owd_us
     bwe->qdelay_ms = new_q;
 }
 
+static int bwe_is_severe_mismatch(const tailrtc_bwe_t *bwe)
+{
+    return bwe->qdelay_ms > 95.0 &&
+           bwe->fast_acked_bps > 0.0 &&
+           bwe->sent_bps >= 2500000.0 &&
+           bwe->fast_acked_bps < 0.38 * bwe->sent_bps &&
+           (bwe->acked_bps <= 0.0 || bwe->acked_bps < 0.65 * bwe->sent_bps);
+}
+
 static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
 {
     if (bwe->last_rate_update_us == 0) {
@@ -453,10 +462,7 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
     int sustained_qdelay = (owd_active && bwe->qdelay_high_since_us > 0 &&
                             (now_us - bwe->qdelay_high_since_us) >= 1000000LL);
     int semi_idle = bwe_is_semi_idle_healthy(bwe) && !sustained_qdelay;
-    int severe_mismatch = (owd_active && bwe->qdelay_ms > 95.0 &&
-                           bwe->fast_acked_bps > 0.0 && bwe->sent_bps >= 2500000.0 &&
-                           bwe->fast_acked_bps < 0.38 * bwe->sent_bps &&
-                           (bwe->acked_bps <= 0.0 || bwe->acked_bps < 0.65 * bwe->sent_bps));
+    int severe_mismatch = owd_active && bwe_is_severe_mismatch(bwe);
     if (bwe->bw_state != TAILRTC_BW_OVERUSE && !idle_alr && owd_active &&
         ((!semi_idle && bwe->qdelay_ms > 145.0) || severe_mismatch)) {
         bwe->bw_state = TAILRTC_BW_OVERUSE;
@@ -498,9 +504,8 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
         int urgent_cut = (severe_mismatch &&
                           since_dec_us >= 120000LL &&
                           0.80 * ref_bps < 0.70 * (double)bwe->delay_target_bps);
-        if (bwe->last_decrease_us == 0 || since_dec_us >= 220000LL || urgent_cut) {
-            int sustained_overuse = (bwe->last_decrease_us > 0 &&
-                                     (now_us - bwe->last_decrease_us) < 1000000LL);
+        if (since_dec_us >= 220000LL || urgent_cut) {
+            int sustained_overuse = (since_dec_us < 1000000LL);
             int app_limited_healthy =
                 !severe_mismatch &&
                 bwe->sent_bps > 0.0 &&
@@ -847,10 +852,7 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                             (now_us - bwe->qdelay_high_since_us) >= 1000000LL);
     if (!bwe_is_idle_alr(bwe) && (!bwe_is_semi_idle_healthy(bwe) || sustained_qdelay) && bwe->had_overuse &&
         (now_us - bwe->last_owd_change_us) < 500000LL &&
-        (bwe->qdelay_ms > 130.0 ||
-         (bwe->qdelay_ms > 95.0 && bwe->fast_acked_bps > 0.0 &&
-          bwe->sent_bps >= 2500000.0 && bwe->fast_acked_bps < 0.38 * bwe->sent_bps &&
-          (bwe->acked_bps <= 0.0 || bwe->acked_bps < 0.65 * bwe->sent_bps)))) {
+        (bwe->qdelay_ms > 130.0 || bwe_is_severe_mismatch(bwe))) {
         double drain_factor = (bwe->qdelay_ms > 150.0) ? 0.35 : 0.55;
         double drain_ref = (bwe->acked_bps > 0.0) ? bwe->acked_bps : (double)combined;
         if (bwe->fast_acked_bps > 0.0 && bwe->fast_acked_bps < drain_ref &&

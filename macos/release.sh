@@ -60,3 +60,28 @@ else
 fi
 
 ls -lh "$dmg_path" "$zip_path"
+
+bin_bytes=$(stat -f%z "$app/Contents/MacOS/TailRemote")
+web_bytes=$(find "$app/Contents/Resources/Web" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s+0}')
+dmg_bytes=$(stat -f%z "$dmg_path")
+budget_limit=500000
+if (( dmg_bytes < budget_limit )); then
+    budget_status="PASS ($((budget_limit - dmg_bytes)) B under 500 KB)"
+else
+    budget_status="FAIL ($((dmg_bytes - budget_limit)) B at/over 500 KB)"
+fi
+awk -v bin="$bin_bytes" -v web="$web_bytes" -v dmg="$dmg_bytes" -v status="$budget_status" 'BEGIN {
+    printf "Size ledger (macOS):\n"
+    printf "  Binary:             %d B (%.1f KB)\n", bin, bin/1000
+    printf "  Web assets:         %d B (%.1f KB)\n", web, web/1000
+    printf "  Installer (.dmg):   %d B (%.1f KB)\n", dmg, dmg/1000
+    printf "  Budget (< 500 KB):  %s\n", status
+}'
+if (( dmg_bytes >= budget_limit )); then
+    if [[ "${TAILREMOTE_ALLOW_OVER_500KB:-0}" == "1" ]]; then
+        echo "::warning::macOS DMG is ${dmg_bytes} bytes (>= ${budget_limit} B budget; allowed via TAILREMOTE_ALLOW_OVER_500KB=1)." >&2
+    else
+        echo "::error::macOS DMG is ${dmg_bytes} bytes (>= ${budget_limit} B budget)." >&2
+        exit 1
+    fi
+fi

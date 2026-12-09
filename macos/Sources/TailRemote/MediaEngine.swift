@@ -47,7 +47,7 @@ final class MediaEngine {
 
     func sessionSummaries() async -> [[String: Any]] {
         var summaries: [[String: Any]] = []
-        for (id, session) in sessions.sorted(by: { $0.key < $1.key }) {
+        for (id, session) in Array(sessions).insertionSorted(by: { $0.key < $1.key }) {
             let snap = await session.transport.snapshot()
             guard sessions[id] === session else { continue }
             var summary: [String: Any] = [

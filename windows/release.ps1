@@ -257,6 +257,30 @@ with open(dst_path, "wb") as f:
         Move-Item -LiteralPath $setupStage -Destination $setupPath -Force
         Write-Output $setupPath
     }
+
+    $binBytes = (Get-Item -LiteralPath (Join-Path $bundle 'TailRemote.exe')).Length
+    $webBytes = ((Get-ChildItem -LiteralPath (Join-Path $bundle 'Web') -File -Recurse | Measure-Object -Property Length -Sum).Sum)
+    if ($null -eq $webBytes) { $webBytes = 0 }
+    $installerBytes = if ($setupPath -and (Test-Path -LiteralPath $setupPath)) { (Get-Item -LiteralPath $setupPath).Length } else { 0 }
+    $budgetLimit = 500000
+    $budgetStatus = if ($installerBytes -lt $budgetLimit) {
+        "PASS ($($budgetLimit - $installerBytes) B under 500 KB)"
+    } else {
+        "FAIL ($($installerBytes - $budgetLimit) B at/over 500 KB)"
+    }
+    Write-Host "Size ledger (Windows):"
+    Write-Host ("  Binary:                {0} B ({1:F1} KB)" -f $binBytes, ($binBytes / 1000.0))
+    Write-Host ("  Web assets:            {0} B ({1:F1} KB)" -f $webBytes, ($webBytes / 1000.0))
+    Write-Host ("  Installer (setup.exe): {0} B ({1:F1} KB)" -f $installerBytes, ($installerBytes / 1000.0))
+    Write-Host ("  Budget (< 500 KB):     {0}" -f $budgetStatus)
+    if ($installerBytes -ge $budgetLimit) {
+        if ($env:TAILREMOTE_ALLOW_OVER_500KB -eq '1') {
+            Write-Host "::warning::Windows setup.exe is $installerBytes bytes (>= $budgetLimit B budget; allowed via TAILREMOTE_ALLOW_OVER_500KB=1)."
+        } else {
+            Write-Host "::error::Windows setup.exe is $installerBytes bytes (>= $budgetLimit B budget)."
+            exit 1
+        }
+    }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 }

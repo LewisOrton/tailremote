@@ -215,7 +215,6 @@ extension TailRTCSession {
         }
         if (status != noErr || newSession == nil),
            ProcessInfo.processInfo.environment["TAILREMOTE_ALLOW_SW_ENCODER"] == "1" {
-            lowLatencyRateControl = false
             newSession = nil
             status = VTCompressionSessionCreate(
                 allocator: nil,
@@ -315,18 +314,26 @@ extension TailRTCSession {
                 lastEncodeTimestampNs = timestampNs
             }
 
-            let is4K = Int(width) * Int(height) > 2560 * 1440
-            let (settleFps, currentBps): (Int, Int) = bitrateLock.withLock {
-                let bps = targetBitrateBps
-                if is4K {
-                    let fps = (bps < 1_800_000 || (!isHEVC && bps >= 5_000_000)) ? 6 : 8
-                    return (fps, bps)
-                }
-                if bps < 1_200_000 { return (4, bps) }
-                return (bps < 2_000_000 ? 5 : 6, bps)
-            }
             let settleMode = isPostStopSettle && !kf
-            let desiredExpectedFps = settleMode ? min(encFps, settleFps) : encFps
+            let is4K = Int(width) * Int(height) > 2560 * 1440
+            let desiredExpectedFps: Int
+            let settleActiveResult: Bool
+            if settleMode {
+                let (settleFps, currentBps): (Int, Int) = bitrateLock.withLock {
+                    let bps = targetBitrateBps
+                    if is4K {
+                        let fps = (bps < 1_800_000 || (!isHEVC && bps >= 5_000_000)) ? 6 : 8
+                        return (fps, bps)
+                    }
+                    if bps < 1_200_000 { return (4, bps) }
+                    return (bps < 2_000_000 ? 5 : 6, bps)
+                }
+                desiredExpectedFps = min(encFps, settleFps)
+                settleActiveResult = !is4K || currentBps >= 5_000_000
+            } else {
+                desiredExpectedFps = encFps
+                settleActiveResult = false
+            }
             let nextExpectedFps: Int?
             if desiredExpectedFps != appliedExpectedFps {
                 appliedExpectedFps = desiredExpectedFps
@@ -341,7 +348,7 @@ extension TailRTCSession {
             } else {
                 nextExpectedFps = nil
             }
-            return (enc, old, isLL, kf, clampedDeltaNs, nextExpectedFps, settleMode && (!is4K || currentBps >= 5_000_000))
+            return (enc, old, isLL, kf, clampedDeltaNs, nextExpectedFps, settleActiveResult)
         }
 
         if let oldEncoder {

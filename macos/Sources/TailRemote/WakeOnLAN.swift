@@ -202,7 +202,7 @@ enum WakeOnLAN {
             let isPriv = a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
             ranked.append((LANInterface(name: name, mac: mac, ip: ipStr, broadcast: formatIPv4(sub.broadcast), subnet: sub.cidr), (name.hasPrefix("en") ? 0 : 2) + (isPriv ? 0 : 1)))
         }
-        return ranked.sorted { ($0.rank, $0.iface.name, $0.iface.ip) < ($1.rank, $1.iface.name, $1.iface.ip) }.map(\.iface)
+        return ranked.insertionSorted { ($0.rank, $0.iface.name, $0.iface.ip) < ($1.rank, $1.iface.name, $1.iface.ip) }.map(\.iface)
     }
 
     // MARK: - UDP Magic Packet Transmission

@@ -75,7 +75,7 @@ enum PeerDiscovery {
     }
 
     private static func sortedPeers(_ peers: [DesktopPeer]) -> [DesktopPeer] {
-        peers.sorted {
+        peers.insertionSorted {
             if $0.available != $1.available { return $0.available }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }

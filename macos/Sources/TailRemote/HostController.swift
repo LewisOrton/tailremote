@@ -475,7 +475,7 @@ final class HostController {
                 if let dt = entry.deviceType, !dt.isEmpty { item["deviceType"] = dt }
                 return item
             }
-            .sorted {
+            .insertionSorted {
                 let lhs = ($0["name"] as? String) ?? ""
                 let rhs = ($1["name"] as? String) ?? ""
                 return lhs.localizedStandardCompare(rhs) == .orderedAscending

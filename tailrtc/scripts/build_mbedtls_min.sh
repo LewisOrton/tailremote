@@ -102,7 +102,7 @@ if [[ "$(uname -s)" == "Darwin" && -d "$APPLE_ALT_DIR" ]]; then
     cp "$APPLE_ALT_DIR"/*.h "$SRC_DIR/include/mbedtls/"
 fi
 
-C_FLAGS="-Oz -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables -fvisibility=hidden -DNDEBUG"
+C_FLAGS="-Oz -ffunction-sections -fdata-sections -fno-unwind-tables -fno-asynchronous-unwind-tables -fvisibility=hidden -DNDEBUG"
 if [[ "$(uname -s)" == "Darwin" ]]; then
     C_FLAGS+=" -flto=thin"
 fi

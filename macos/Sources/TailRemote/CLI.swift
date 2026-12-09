@@ -475,7 +475,7 @@ enum TailRemoteCLI {
             let relayedRegions = Array(Set(sessions.compactMap { sess -> String? in
                 guard let path = sess["networkPath"] as? String, path.hasPrefix("relay:") else { return nil }
                 return String(path.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-            })).sorted()
+            })).insertionSorted(by: <)
             if !relayedRegions.isEmpty {
                 let label = relayedRegions.compactMap { $0.isEmpty ? nil : $0 }.joined(separator: ", ")
                 let derp = label.isEmpty ? "DERP" : "DERP (\(label))"

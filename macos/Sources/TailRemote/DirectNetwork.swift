@@ -82,7 +82,7 @@ enum DirectNetwork {
             results.append(DirectNetworkInterface(name: name, address: ip, label: "\(kind) · \(ip)"))
         }
 
-        return results.sorted { lhs, rhs in
+        return results.insertionSorted { lhs, rhs in
             let lRank = sortRank(lhs)
             let rRank = sortRank(rhs)
             if lRank != rRank { return lRank < rRank }
