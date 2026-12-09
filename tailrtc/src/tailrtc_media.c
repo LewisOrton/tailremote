@@ -190,8 +190,10 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
                 tailrtc_bwe_on_packet_sent(&rtc->bwe, cand_twcc_seq, (int64_t)tailrtc_now_us(), (uint16_t)sent, 1);
             }
             rtc->pacer_tokens_bytes -= (double)sent;
-            if (rtc->pacer_tokens_bytes < -max_burst_bytes) {
-                rtc->pacer_tokens_bytes = -max_burst_bytes;
+            double rtx_floor = -max_burst_bytes * 0.25;
+            if (rtx_floor < -4096.0) rtx_floor = -4096.0;
+            if (rtc->pacer_tokens_bytes < rtx_floor) {
+                rtc->pacer_tokens_bytes = rtx_floor;
             }
             entry->last_rtx_ms = now_ms;
             rtx_pkts++;
@@ -424,18 +426,20 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             uint64_t now_ms = tailrtc_now_ms();
             const uint64_t stale_ms = 1000ULL;
             if (now_ms > slot->enqueue_ms && (now_ms - slot->enqueue_ms) > stale_ms) {
-                /* Pacer backlog grew truly stale (>1s): flush stale slots & request IDR */
+                /* Pacer backlog grew truly stale (>1s): flush the entire slab and reset
+                 * pacer tokens so the freshly requested IDR is not trapped behind
+                 * broken P-frames. */
                 uint64_t dropped = 0;
                 do {
                     tailrtc_slab_release_read(&rtc->tx_slab, idx);
                     rtc->has_protected_slot = 0;
                     dropped++;
-                } while ((slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) != NULL &&
-                         now_ms > slot->enqueue_ms && (now_ms - slot->enqueue_ms) > stale_ms);
+                } while ((slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) != NULL);
                 rtc->tx_mid_frame = 0;
+                rtc->pacer_tokens_bytes = max_burst_bytes;
                 atomic_fetch_add_explicit(&rtc->tx_slab.drops, dropped, memory_order_relaxed);
                 request_keyframe = 1;
-                continue;
+                break;
             }
             if (rtc->tx_mid_frame &&
                 (slot->len < 12u || rtp_header_ts(slot->data) != rtc->tx_mid_frame_ts)) {

@@ -501,10 +501,15 @@ static void aimd_update(tailrtc_bwe_t *bwe, int64_t now_us)
             ref_bps = (bwe->fast_acked_bps > floor_ref) ? bwe->fast_acked_bps : floor_ref;
         }
         int64_t since_dec_us = (bwe->last_decrease_us > 0) ? (now_us - bwe->last_decrease_us) : 1000000LL;
+        int post_cut_feedback = (!bwe->has_fb_max_send ||
+                                 bwe->last_decrease_us == 0 ||
+                                 bwe->fb_max_send_us >= bwe->last_decrease_us);
         int urgent_cut = (severe_mismatch &&
                           since_dec_us >= 120000LL &&
                           0.80 * ref_bps < 0.70 * (double)bwe->delay_target_bps);
-        if (since_dec_us >= 220000LL || urgent_cut) {
+        if ((since_dec_us >= 220000LL && post_cut_feedback) ||
+            since_dec_us >= 450000LL ||
+            urgent_cut) {
             int sustained_overuse = (since_dec_us < 1000000LL);
             int app_limited_healthy =
                 !severe_mismatch &&
@@ -767,6 +772,8 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
     int64_t recv_time_us = bwe->ref_time_base_us;
     int64_t fb_last_owd_us = 0;
     int has_fb_owd = 0;
+    int64_t fb_max_send_us = 0;
+    int has_fb_max_send = 0;
     uint32_t acked_bytes = 0u;
     uint32_t recv_cnt = 0u;
     uint32_t lost_cnt = 0u;
@@ -817,6 +824,10 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                 int64_t owd_us = pkt_recv_us - sent->send_time_us;
                 fb_last_owd_us = owd_us;
                 has_fb_owd = 1;
+                if (!has_fb_max_send || sent->send_time_us > fb_max_send_us) {
+                    fb_max_send_us = sent->send_time_us;
+                    has_fb_max_send = 1;
+                }
                 burst_add_packet(bwe, sent->send_time_us, pkt_recv_us);
             }
         } else if (st == 3u) {
@@ -838,6 +849,10 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
 
     if (has_fb_owd) {
         owd_update(bwe, now_us, fb_last_owd_us);
+    }
+    if (has_fb_max_send) {
+        bwe->fb_max_send_us = fb_max_send_us;
+        bwe->has_fb_max_send = 1;
     }
     ack_estimator_update(bwe, now_us, acked_bytes);
     aimd_update(bwe, now_us);

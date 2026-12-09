@@ -18,7 +18,7 @@ private func tailrtcVTOutputCallback(
         // Rate-control drop of an unencoded input frame does not corrupt the decoder's
         // reference picture buffer; only re-arm if this dropped frame was a requested keyframe.
         if sourceFrameRefCon != nil {
-            session.armKeyFrame()
+            session.armKeyFrameAfterDrop()
         }
         session.notifyFrameDropped()
         return
@@ -112,12 +112,26 @@ extension TailRTCSession {
         bps: Int,
         isFixed: Bool = false,
         isSettle: Bool = false,
+        isKeyFrame: Bool = false,
+        pixels: Int = 0,
         lowLatency: Bool
     ) {
         // Reserve headroom for RTP/SRTP/UDP/RTX overhead and VideoToolbox low-latency rate-control
         // overshoot so wire throughput tracks BWE cleanly under bottleneck links.
-        // Static post-stop settle frames are sparse (~10-15 fps) so they can safely use full BWE.
-        let effectiveBps = (isFixed || isSettle) ? bps : Int(Double(bps) * 0.80)
+        // Static post-stop settle frames are sparse (identical pixels) so give VT LLRC a
+        // sufficient per-frame budget to refine text edges before residuals drop to near-zero.
+        let effectiveBps: Int
+        if isFixed {
+            effectiveBps = bps
+        } else if isSettle && !isKeyFrame {
+            let floorBps = (pixels > 2560 * 1440) ? 3_500_000 : 2_000_000
+            let capBps = bitrateLock.withLock { maxBitrateCapBps }
+            effectiveBps = min(capBps, max(bps, floorBps))
+        } else if isSettle {
+            effectiveBps = bps
+        } else {
+            effectiveBps = Int(Double(bps) * 0.80)
+        }
         let clamped = max(300_000, effectiveBps)
         _ = VTSessionSetProperty(
             vtSession,
@@ -294,10 +308,10 @@ extension TailRTCSession {
         let (session, oldEncoder, lowLatency, shouldForceKF, frameDurationNs, expectedFpsUpdate, settleActive): (VTCompressionSession?, OwnedVTEncoder?, Bool, Bool, Int64, Int?, Bool) = encodeLock.withLock {
             guard !isClosed else { return (nil, nil, false, false, 0, nil, false) }
             let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height)
-            let kf = keyFrameLock.withLock { () -> Bool in
+            let (kf, kfDropped): (Bool, Bool) = keyFrameLock.withLock {
                 let result = forceKeyFrame || pendingKeyFrame
                 pendingKeyFrame = false
-                return result
+                return (result, keyFrameDropCount > 0)
             }
             guard enc != nil else { return (nil, old, false, kf, 0, nil, false) }
 
@@ -319,17 +333,28 @@ extension TailRTCSession {
             let desiredExpectedFps: Int
             let settleActiveResult: Bool
             if settleMode {
-                let (settleFps, currentBps): (Int, Int) = bitrateLock.withLock {
+                let settleFps: Int = bitrateLock.withLock {
                     let bps = targetBitrateBps
                     if is4K {
-                        let fps = (bps < 1_800_000 || (!isHEVC && bps >= 5_000_000)) ? 6 : 8
-                        return (fps, bps)
+                        if bps < 1_500_000 { return 4 }
+                        return bps < 3_000_000 ? 5 : 6
                     }
-                    if bps < 1_200_000 { return (4, bps) }
-                    return (bps < 2_000_000 ? 5 : 6, bps)
+                    if bps < 1_200_000 { return 3 }
+                    return bps < 2_000_000 ? 5 : 6
                 }
                 desiredExpectedFps = min(encFps, settleFps)
-                settleActiveResult = !is4K || currentBps >= 5_000_000
+                settleActiveResult = true
+            } else if kf {
+                let currentBps = bitrateLock.withLock { targetBitrateBps }
+                if isPostStopSettle || kfDropped || currentBps < 1_500_000 {
+                    // Give VT LLRC enough per-frame bit budget to emit a PLI/recovery IDR
+                    // at low BWE instead of dropping repeated keyframe retries in a loop.
+                    desiredExpectedFps = min(encFps, currentBps < 2_000_000 ? 6 : 12)
+                    settleActiveResult = true
+                } else {
+                    desiredExpectedFps = encFps
+                    settleActiveResult = false
+                }
             } else {
                 desiredExpectedFps = encFps
                 settleActiveResult = false
@@ -362,8 +387,9 @@ extension TailRTCSession {
             pendingBitrateBps = nil
             return b
         }
+        let framePixels = Int(width) * Int(height)
         if let newBps {
-            applyBitrateProperties(session, bps: newBps, isSettle: settleActive, lowLatency: lowLatency)
+            applyBitrateProperties(session, bps: newBps, isSettle: settleActive, isKeyFrame: shouldForceKF, pixels: framePixels, lowLatency: lowLatency)
         }
         if let expectedFpsUpdate {
             _ = VTSessionSetProperty(
@@ -522,6 +548,9 @@ extension TailRTCSession {
             return true
         }
         if sentOK {
+            if isKeyframe {
+                clearKeyFrameDropCount()
+            }
             statsLock.withLock { stats in
                 if stats.firstFrameUptimeNs == 0 {
                     stats.firstFrameUptimeNs = nowNs

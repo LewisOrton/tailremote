@@ -136,6 +136,7 @@ final class TailRTCSession: MediaTransportSession {
     var isHEVC: Bool = false
     var profileLevel: CFString = kVTProfileLevel_H264_High_5_0
     var pendingKeyFrame = false
+    var keyFrameDropCount: Int = 0
     private var cachedRttMs: Double = 0
     var contiguousScratch: [UInt8] = []
 
@@ -264,6 +265,17 @@ final class TailRTCSession: MediaTransportSession {
         keyFrameLock.withLock { pendingKeyFrame = true }
     }
 
+    func armKeyFrameAfterDrop() {
+        keyFrameLock.withLock {
+            pendingKeyFrame = true
+            keyFrameDropCount += 1
+        }
+    }
+
+    func clearKeyFrameDropCount() {
+        keyFrameLock.withLock { keyFrameDropCount = 0 }
+    }
+
     func notifyFrameDropped() {
         let callback = keyFrameLock.withLock { _onFrameDropped }
         callback?()
@@ -292,8 +304,8 @@ final class TailRTCSession: MediaTransportSession {
         // packetizeLock is already held on the VT encoder callback thread.
         let callback: (() -> Void)? = keyFrameLock.withLock {
             let minIntervalNs = max(
-                250_000_000,
-                min(800_000_000, UInt64(max(0.0, cachedRttMs) * 4.0) * 1_000_000)
+                150_000_000,
+                min(400_000_000, UInt64(max(0.0, cachedRttMs) * 1.5) * 1_000_000)
             )
             guard lastKeyframeRequestCallbackNs == 0 ||
                   nowNs &- lastKeyframeRequestCallbackNs >= minIntervalNs else { return nil }

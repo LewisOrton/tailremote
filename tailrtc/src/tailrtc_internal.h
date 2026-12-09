@@ -551,6 +551,8 @@ typedef struct tailrtc_bwe_s {
     int64_t last_rate_update_us;
     int64_t last_overuse_us;
     int64_t last_decrease_us;
+    int64_t fb_max_send_us;
+    int has_fb_max_send;
     int had_overuse;
     int was_idle_alr;
     int64_t burst_ramp_until_us;
@@ -648,7 +650,7 @@ int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 
 /* ---- Session internal state & cross-module declarations ---- */
 #define TAILRTC_STUN_TX_RING 32u
-#define TAILRTC_HISTORY_SLOTS 1024u
+#define TAILRTC_HISTORY_SLOTS 2048u
 #define TAILRTC_HISTORY_MASK  (TAILRTC_HISTORY_SLOTS - 1u)
 #define TAILRTC_AUDIO_RING_SLOTS 64u
 #define TAILRTC_AUDIO_RING_MASK  (TAILRTC_AUDIO_RING_SLOTS - 1u)

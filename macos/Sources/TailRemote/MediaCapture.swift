@@ -72,14 +72,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     // while its sender starts, and a stationary display then emits only idle ticks.
     private static let settleIntervalsMs = [25, 35, 45, 55, 65, 80, 95, 110, 120] // +25ms..+630ms after motion stops
     private static let initialDropRetryDelayMs = 30 // strictly > 16.7ms (60Hz) so retries never fire mid-scroll
-    private static let postStopDropRetryDelayMs = 8 // once motion stopped, burn VT LLRC skip slots quickly
-    private static let maxDropRetries = 36 // strictly monotonic per-capture-frame cap (breaks 1/16 LLRC decimation, never renewed by settle)
+    private static let postStopDropRetryDelayMs = 4 // once motion stopped, burn VT LLRC skip slots quickly
+    private static let maxDropRetries = 96 // strictly monotonic per-capture-frame cap (breaks 1/32->1/16->1/8 LLRC decimation for settle)
     private var awaitingFirstPicture = true
     private var forceNextKeyframe = false
     private var firstPictureBuffer: CVPixelBuffer?
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastSubmissionNs: Int64 = 0
     private var lastContentFrameNs: Int64 = 0
+    private var queueFps: Int = 60
+    private var recentMotionIntervalMs: Int = 0
     private var settleFramesRemaining = 0
     private var settleTimer: DispatchSourceTimer?
     private var dropRetriesRemaining = 0
@@ -116,10 +118,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    private func activeFrameIntervalMsLocked() -> Int {
+        let configuredMs = Int(ceil(1000.0 / Double(max(1, queueFps))))
+        return max(configuredMs, recentMotionIntervalMs)
+    }
+
     func noteFrameDropped() {
         queue.async { [weak self] in
             guard let self, self.lastPixelBuffer != nil, self.dropRetriesRemaining > 0 else { return }
-            let delayMs = self.inPostStopPhase ? Self.postStopDropRetryDelayMs : Self.initialDropRetryDelayMs
+            let initialDelayMs = max(Self.initialDropRetryDelayMs, self.activeFrameIntervalMsLocked() + 12)
+            let delayMs = self.inPostStopPhase ? Self.postStopDropRetryDelayMs : initialDelayMs
             self.dropRetriesRemaining -= 1
             // Pause settleTimer while advancing past VT LLRC frame-drop slots; re-arm
             // settle refinements once the retry fires.
@@ -171,7 +179,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         let step = Self.settleIntervalsMs.count - settleFramesRemaining
-        let delayMs = Self.settleIntervalsMs[step]
+        let delayMs = step == 0
+            ? max(Self.settleIntervalsMs[0], activeFrameIntervalMsLocked() + 12)
+            : Self.settleIntervalsMs[step]
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .milliseconds(delayMs), leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
@@ -200,6 +210,10 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func prepare(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits,
                  maxSize: (width: Int, height: Int)? = nil, showCursor: Bool = false) async throws {
         self.fps = fps
+        queue.sync {
+            self.queueFps = max(1, fps)
+            self.recentMotionIntervalMs = 0
+        }
         self.limits = limits
         self.maxSize = maxSize
         self.displayID = displayID
@@ -318,6 +332,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             try await stream.updateConfiguration(config)
             configUpdated = true
             queue.sync {
+                self.queueFps = max(1, self.fps)
+                self.recentMotionIntervalMs = 0
                 self.cancelSettleTimerLocked()
                 self.cancelDropRetryTimerLocked()
                 self.firstPictureBuffer = nil
@@ -343,6 +359,10 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         guard let stream, let config else { return }
         if let fps {
             self.fps = fps
+            queue.sync {
+                self.queueFps = max(1, fps)
+                self.recentMotionIntervalMs = 0
+            }
             applyFittedSize(to: config)
             config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         }
@@ -361,6 +381,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private func handleCapturedFrameLocked(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
         let deltaNs = lastContentFrameNs > 0 ? (timestampNs - lastContentFrameNs) : 0
         let isMotion = lastContentFrameNs > 0 && deltaNs <= 300_000_000
+        if deltaNs > 0 && deltaNs <= 60_000_000 {
+            recentMotionIntervalMs = Int((deltaNs + 999_999) / 1_000_000)
+        }
         lastContentFrameNs = timestampNs
         lastPixelBuffer = image
         cancelDropRetryTimerLocked()
