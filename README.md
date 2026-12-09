@@ -96,9 +96,9 @@ Or, if you prefer the traditional way:
 </picture>
 <br /><br />
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/size-history-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/size-history-light.svg" />
-  <img src="docs/assets/size-history-dark.svg" width="900" alt="TailRemote release binary size history chart: signed macOS .dmg and Windows setup.exe installers tracked against the 500 KB ceiling from v1.0.0 to v1.2.0" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://tailremote.com/api/size-history.svg?theme=dark" />
+  <source media="(prefers-color-scheme: light)" srcset="https://tailremote.com/api/size-history.svg?theme=light" />
+  <img src="https://tailremote.com/api/size-history.svg?theme=dark" width="900" alt="TailRemote release binary size history chart: signed macOS .dmg and Windows setup.exe installers tracked against the 500 KB ceiling from v1.0.0 to v1.2.0" />
 </picture>
 </div>
 
