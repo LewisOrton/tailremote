@@ -10,11 +10,12 @@ TailRemote is designed around peer-to-peer, end-to-end encrypted remote access:
 
 ## Supported Versions
 
-Security fixes are released for the latest minor version of TailRemote.
+Security fixes are released for the latest version of TailRemote.
 
 | Version | Supported |
 | :--- | :--- |
-| 1.0.x | Yes |
+| Latest release | Yes |
+| Older releases | No (please update to the latest release) |
 
 ## Reporting a Vulnerability
 
