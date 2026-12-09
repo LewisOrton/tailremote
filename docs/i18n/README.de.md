@@ -52,8 +52,8 @@ Oder auf dem traditionellen Weg:
 
 | Plattform | Voraussetzungen | Direkter Download |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,45 MB) · [R2-Mirror](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,57 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2-Mirror](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,47 MB) · [R2-Mirror](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,48 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2-Mirror](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 
 1. **Host installieren** - auf macOS **TailRemote.app** in `/Applications` ziehen und **Bildschirmaufnahme** sowie **Bedienungshilfen** erlauben; auf Windows den Single-File-Installer ausführen (siehe [windows/README.md](../../windows/README.md)).
 2. **HTTPS Certificates aktivieren** in deiner [Tailscale Admin Console](https://login.tailscale.com/admin/dns) - oder TailRemote in den **LAN / VPN**-Modus für lokale Netze, Headscale, NetBird, ZeroTier oder eigenes WireGuard schalten.
@@ -66,7 +66,7 @@ Oder auf dem traditionellen Weg:
 | | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Browser-Viewer (keine Client-App)** | **Ja (jeder Browser)** | Web (Konto / Cloud) | Web (Pro / Vorschau) | Nein | Nein |
-| **Host-Paketgröße** | **0,45 MB** macOS / **0,57 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
+| **Host-Paketgröße** | **0,47 MB** macOS / **0,48 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **Kein Cloud-Relay & keine Paywall** | **Ja** (AGPL-3.0, Tailscale / LAN) | Nein (Abo / Popups) | Self-Host oder Relay | Konto / Warp bezahlt | **Ja** (LAN / VPN) |
 | **Hardware-HEVC bis 120fps** | **Ja** | Nein (Office-FPS) | Teilweise | **Ja** | **Ja** |
 | **Virtuelles Display + Match Screen** | **Ja** (nativ / 1-Klick-VDD) | Begrenzt / bezahlt | Manuell | Bezahlt (Warp) | Manuell |
@@ -96,8 +96,8 @@ Oder auf dem traditionellen Weg:
 
 <br />
 
-- **Eigene reine C-WebRTC-Engine (`TailRTC`)** - Ersetzt Googles mehrere MB großes `libwebrtc` durch einen schlanken C-Stack: Dual-Stack-IPv6-ICE/STUN, minimales Mbed TLS 3.6.4 DTLS-SRTP, RFC 7798 HEVC/H.264, NACK/RTX, TWCC/GCC-Staukontrolle, SCTP/DCEP-Datenkanäle sowie Hardware-Encoding (`VideoToolbox`, NVENC, AMF, QuickSync) und Opus-Audio. Verkleinert die signierte macOS `.dmg` auf **`0,45 MB`**.
-- **Native Hosts ohne Frameworks** - 100 % reines AppKit + `Network.framework` HTTP/1.1 auf macOS (kein `SwiftUI`, kein `Combine`, keine Drittanbieter-Frameworks); reines Win32/Direct2D + Winsock2 HTTP/1.1 und LUID-abgeglichene Windows Media Foundation auf Windows (kein Electron, kein WebView, kein FFmpeg, keine externen DLLs). Der Windows-Installer ist nur **`0,57 MB`** groß.
+- **Eigene reine C-WebRTC-Engine (`TailRTC`)** - Ersetzt Googles mehrere MB großes `libwebrtc` durch einen schlanken C-Stack: Dual-Stack-IPv6-ICE/STUN, minimales Mbed TLS 3.6.4 DTLS-SRTP, RFC 7798 HEVC/H.264, NACK/RTX, TWCC/GCC-Staukontrolle, SCTP/DCEP-Datenkanäle sowie Hardware-Encoding (`VideoToolbox`, NVENC, AMF, QuickSync) und Opus-Audio. Verkleinert die signierte macOS `.dmg` auf **`0,47 MB`**.
+- **Native Hosts ohne Frameworks** - 100 % reines AppKit + `Network.framework` HTTP/1.1 auf macOS (kein `SwiftUI`, kein `Combine`, keine Drittanbieter-Frameworks); reines Win32/Direct2D + Winsock2 HTTP/1.1 und LUID-abgeglichene Windows Media Foundation auf Windows (kein Electron, kein WebView, kein FFmpeg, keine externen DLLs). Der Windows-Installer ist nur **`0,48 MB`** groß.
 - **Für Desktop und Touch gebaut** - Öffnet auf Chromium-Desktops rahmenlose Standalone-App-Fenster; auf Smartphones und Tablets rendert TailRemote einen verzögerungsfreien lokalen GPU-SVG-Cursor, ein gebogenes Mouse-Top-Dock, OS-abhängige Modifikatortasten (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`) und 3-Zonen-Drag-and-Drop (**Downloads**, **Desktop**, **Zwischenablage**).
 - **Virtuelle Displays & Remote-Entsperrung** - Native HiDPI-Retina-Displays auf Headless-Macs, 1-Klick-Installation des Open-Source-VDD auf Windows mit SHA-256-Prüfung sowie ein winziger lokaler `SMAppService`-LaunchDaemon / Windows-Dienst für Sperrbildschirm- und UAC-Eingaben.
 

@@ -52,8 +52,8 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 
 | プラットフォーム | 要件 | 直接ダウンロード |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.45 MB) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.57 MB) · [ポータブル .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.47 MB) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.48 MB) · [ポータブル .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 
 1. **ホストを導入** - macOS では **TailRemote.app** を `/Applications` にドラッグして**画面収録**と**アクセシビリティ**を許可します。Windows では単一ファイルインストーラを実行します（詳細は [windows/README.md](../../windows/README.md)）。
 2. **HTTPS Certificates を有効化** - [Tailscale 管理コンソール](https://login.tailscale.com/admin/dns) で HTTPS 証明書を有効にするか、TailRemote を **LAN / VPN** モードへ切り替えます（ローカル LAN、Headscale、NetBird、ZeroTier、カスタム WireGuard 対応）。
@@ -66,7 +66,7 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 | | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **ブラウザ操作（クライアント不要）** | **対応（任意ブラウザ）** | Web（アカウント / クラウド必須） | Web（Pro / プレビュー） | 非対応 | 非対応 |
-| **ホスト容量** | **0.45 MB** macOS / **0.57 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
+| **ホスト容量** | **0.47 MB** macOS / **0.48 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **ベンダー中継・課金壁なし** | **対応**（AGPL-3.0 / Tailscale・LAN） | 非対応（商用制限・有料） | 自前構築または中継 | アカウント / Warp 有料 | **対応**（LAN / VPN） |
 | **最大 120fps ハードウェア HEVC** | **対応** | 非対応（オフィス向け） | 一部対応 | **対応** | **対応** |
 | **仮想ディスプレイ + 解像度一致** | **対応**（ネイティブ / 1クリック VDD） | 制限あり / 有料 | 手動設定 | 有料（Warp） | 手動設定 |
@@ -96,8 +96,8 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 
 <br />
 
-- **独自の純 C WebRTC エンジン（`TailRTC`）** - 巨大な Google `libwebrtc` を置き換え、デュアルスタック IPv6 ICE/STUN、最小構成の Mbed TLS 3.6.4 DTLS-SRTP、RFC 7798 HEVC/H.264、NACK/RTX、TWCC/GCC 輻輳制御、SCTP/DCEP データチャネル、ハードウェアエンコード（`VideoToolbox`、NVENC、AMF、QuickSync）および Opus 音声を搭載。署名済み macOS `.dmg` はわずか **`0.45 MB`** です。
-- **フレームワーク非依存のネイティブホスト** - macOS は 100% 純 AppKit + `Network.framework` HTTP/1.1（`SwiftUI` / `Combine` / 外部フレームワーク不使用）、Windows は純 Win32/Direct2D + 純 Winsock2 HTTP/1.1、LUID 一致の Windows Media Foundation で構成（Electron、WebView、FFmpeg、外部 DLL なし）。Windows 単一インストーラも **`0.57 MB`** です。
+- **独自の純 C WebRTC エンジン（`TailRTC`）** - 巨大な Google `libwebrtc` を置き換え、デュアルスタック IPv6 ICE/STUN、最小構成の Mbed TLS 3.6.4 DTLS-SRTP、RFC 7798 HEVC/H.264、NACK/RTX、TWCC/GCC 輻輳制御、SCTP/DCEP データチャネル、ハードウェアエンコード（`VideoToolbox`、NVENC、AMF、QuickSync）および Opus 音声を搭載。署名済み macOS `.dmg` はわずか **`0.47 MB`** です。
+- **フレームワーク非依存のネイティブホスト** - macOS は 100% 純 AppKit + `Network.framework` HTTP/1.1（`SwiftUI` / `Combine` / 外部フレームワーク不使用）、Windows は純 Win32/Direct2D + 純 Winsock2 HTTP/1.1、LUID 一致の Windows Media Foundation で構成（Electron、WebView、FFmpeg、外部 DLL なし）。Windows 単一インストーラも **`0.48 MB`** です。
 - **デスクトップとタッチの両方に最適化** - Chromium デスクトップではフレームレスな独立アプリウィンドウで開き、スマートフォン・タブレットではゼロ遅延 GPU ローカル SVG カーソル、アーチ型マウストップドック、OS 連動修飾キー（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、3 ゾーンのドラッグ＆ドロップ転送（**ダウンロード**、**デスクトップ**、**クリップボード**）を提供します。
 - **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI Retina 仮想ディスプレイを生成し、Windows では SHA-256 検証付きでオープンソース VDD を 1 クリック導入。ロック画面・UAC 入力はローカル専用の極小 `SMAppService` LaunchDaemon / Windows サービスで安全に処理します。
 

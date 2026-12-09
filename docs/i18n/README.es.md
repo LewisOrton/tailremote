@@ -52,8 +52,8 @@ O, si prefieres el método tradicional:
 
 | Plataforma | Requisitos | Descarga directa |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,45 MB) · [Espejo R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,57 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Espejo R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,47 MB) · [Espejo R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
+| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,48 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Espejo R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 
 1. **Instala el host** en el equipo que quieres controlar - en macOS, arrastra **TailRemote.app** a `/Applications` y concede permisos de **Grabación de pantalla** y **Accesibilidad**; en Windows, ejecuta el instalador de archivo único (ver [windows/README.md](../../windows/README.md)).
 2. **Activa HTTPS Certificates** en tu [Consola de Tailscale](https://login.tailscale.com/admin/dns) - o cambia TailRemote al modo **LAN / VPN** para redes locales, Headscale, NetBird, ZeroTier o WireGuard propio.
@@ -66,7 +66,7 @@ O, si prefieres el método tradicional:
 | | **TailRemote** | TeamViewer / AnyDesk | RustDesk | Parsec | Moonlight + Sunshine |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Visor en navegador (sin instalar app)** | **Sí (cualquier navegador)** | Web (cuenta / nube) | Web (Pro / vista previa) | No | No |
-| **Tamaño del paquete host** | **0,45 MB** macOS / **0,57 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
+| **Tamaño del paquete host** | **0,47 MB** macOS / **0,48 MB** Win | ~100-200 MB+ | ~20-40 MB | ~25-70 MB | ~40-100+ MB |
 | **Sin relay ni paywall** | **Sí** (AGPL-3.0, Tailscale / LAN) | No (de pago / avisos) | Propio o relay | Cuenta / Warp de pago | **Sí** (LAN / VPN) |
 | **HEVC por hardware hasta 120fps** | **Sí** | No (FPS de oficina) | Parcial | **Sí** | **Sí** |
 | **Pantalla virtual + ajuste de pantalla** | **Sí** (nativo / VDD en 1 clic) | Limitado / de pago | Manual | De pago (Warp) | Manual |
@@ -96,8 +96,8 @@ O, si prefieres el método tradicional:
 
 <br />
 
-- **Motor WebRTC propio en C puro (`TailRTC`)** - Sustituye el pesado `libwebrtc` de Google por una pila C hecha a medida: ICE/STUN IPv6 dual-stack, Mbed TLS 3.6.4 mínimo DTLS-SRTP, HEVC/H.264 RFC 7798, NACK/RTX, control de congestión TWCC/GCC, canales SCTP/DCEP, codificación por hardware (`VideoToolbox`, NVENC, AMF, QuickSync) y audio Opus. Reduce el `.dmg` firmado de macOS a **`0,45 MB`**.
-- **Hosts nativos sin frameworks** - 100 % AppKit puro + `Network.framework` HTTP/1.1 en macOS (sin `SwiftUI`, `Combine` ni frameworks externos); Win32/Direct2D puro + Winsock2 HTTP/1.1 y Windows Media Foundation nativo en Windows (sin Electron, WebView, FFmpeg ni DLLs externas). El instalador único de Windows pesa solo **`0,57 MB`**.
+- **Motor WebRTC propio en C puro (`TailRTC`)** - Sustituye el pesado `libwebrtc` de Google por una pila C hecha a medida: ICE/STUN IPv6 dual-stack, Mbed TLS 3.6.4 mínimo DTLS-SRTP, HEVC/H.264 RFC 7798, NACK/RTX, control de congestión TWCC/GCC, canales SCTP/DCEP, codificación por hardware (`VideoToolbox`, NVENC, AMF, QuickSync) y audio Opus. Reduce el `.dmg` firmado de macOS a **`0,47 MB`**.
+- **Hosts nativos sin frameworks** - 100 % AppKit puro + `Network.framework` HTTP/1.1 en macOS (sin `SwiftUI`, `Combine` ni frameworks externos); Win32/Direct2D puro + Winsock2 HTTP/1.1 y Windows Media Foundation nativo en Windows (sin Electron, WebView, FFmpeg ni DLLs externas). El instalador único de Windows pesa solo **`0,48 MB`**.
 - **Diseñado para escritorio y táctil** - Abre ventanas independientes sin bordes en Chromium de escritorio; en móviles y tablets ofrece cursor SVG local por GPU con latencia cero, barra superior curva de ratón, modificadores según SO (`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`) y transferencia de archivos en 3 zonas (**Descargas**, **Escritorio**, **Portapapeles**).
 - **Pantallas virtuales y desbloqueo remoto** - Pantallas virtuales Retina HiDPI nativas en Mac headless, controlador VDD open source en 1 clic con verificación SHA-256 en Windows y un diminuto servicio local `SMAppService` LaunchDaemon / Windows Service para pantalla de bloqueo y UAC.
 
