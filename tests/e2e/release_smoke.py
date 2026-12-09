@@ -751,7 +751,7 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
                 btn.click();
               } else if (video) {
                 video.muted = false;
-                try { await video.play(); } catch (_) {}
+                try { await Promise.race([video.play(), new Promise(r => setTimeout(r, 1500))]); } catch (_) {}
               }
             })()""",
             session_id,
