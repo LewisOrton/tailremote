@@ -13,7 +13,6 @@ on:
       - 'CHANGELOG.md'
       - 'docs/**'
       - 'macos/**'
-      - 'scripts/render-size-chart.py'
       - 'scripts/extract-changelog.py'
       - '.github/workflows/close-prs.yml'
       - '.github/workflows/release.yml'
