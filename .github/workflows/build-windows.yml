@@ -52,7 +52,7 @@ jobs:
           $testBuild = Join-Path "${{ steps.meta.outputs.cache }}" 'build-x64-tests'
           cmake -S windows -B $testBuild -A x64 -DTAILREMOTE_BUILD_TESTS=ON
           if ($LASTEXITCODE -ne 0) { throw 'Windows unit test CMake configure failed' }
-          cmake --build $testBuild --config Release --parallel --target test_json test_encoder_selection test_hdr_tonemap test_transfer_path test_miniqr test_tailopus
+          cmake --build $testBuild --config Release --parallel --target test_json test_encoder_selection test_hdr_tonemap test_transfer_path test_miniqr test_tailopus test_wake_on_lan
           if ($LASTEXITCODE -ne 0) { throw 'Windows unit test build failed' }
           ctest --test-dir $testBuild -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { throw 'Windows unit tests failed' }
