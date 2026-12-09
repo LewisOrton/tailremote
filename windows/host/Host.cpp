@@ -6,6 +6,7 @@
 #include "VirtualDisplay.h"
 #include "WinFs.h"
 #include <iphlpapi.h>
+#include <tlhelp32.h>
 #include <winsvc.h>
 #include <algorithm>
 #include <cctype>
@@ -110,20 +111,42 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
 
     // Query SCM first: non-elevated processes can read the running Tailscale service PID,
     // whereas OpenProcessToken on NT AUTHORITY\SYSTEM's tailscaled.exe fails with ACCESS_DENIED.
+    DWORD servicePid = 0;
     if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
-        bool matchedService = false;
         if (SC_HANDLE svc = OpenServiceW(scm, L"Tailscale", SERVICE_QUERY_STATUS)) {
             SERVICE_STATUS_PROCESS ssp{};
             DWORD needed = 0;
             if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, reinterpret_cast<LPBYTE>(&ssp),
-                                     sizeof(ssp), &needed)) {
-                matchedService = (ssp.dwCurrentState == SERVICE_RUNNING &&
-                                  ssp.dwProcessId != 0 && ssp.dwProcessId == peerPid);
+                                     sizeof(ssp), &needed) &&
+                ssp.dwCurrentState == SERVICE_RUNNING && ssp.dwProcessId != 0) {
+                servicePid = ssp.dwProcessId;
             }
             CloseServiceHandle(svc);
         }
         CloseServiceHandle(scm);
-        if (matchedService) return true;
+    }
+    if (servicePid != 0) {
+        if (servicePid == peerPid) return true;
+        // Tailscale 1.104+ on Windows runs Serve in a LocalSystem `tailscaled.exe /subproc`
+        // worker child of the SCM service. CreateToolhelp32Snapshot works at Medium integrity
+        // without needing OpenProcess on LocalSystem.
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != INVALID_HANDLE_VALUE) {
+            PROCESSENTRY32W pe{};
+            pe.dwSize = sizeof(pe);
+            bool matchedSubproc = false;
+            if (Process32FirstW(snap, &pe)) {
+                do {
+                    if (pe.th32ProcessID == peerPid) {
+                        matchedSubproc = (pe.th32ParentProcessID == servicePid &&
+                                          _wcsicmp(pe.szExeFile, L"tailscaled.exe") == 0);
+                        break;
+                    }
+                } while (Process32NextW(snap, &pe));
+            }
+            CloseHandle(snap);
+            if (matchedSubproc) return true;
+        }
     }
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peerPid);
