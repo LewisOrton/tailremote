@@ -397,7 +397,7 @@ export function initOverlay({
       const prefs = getPrefs();
       const hostCodecs = Array.isArray(host?.codecs) ? host.codecs : [];
       const canH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
-      $('fallbackH264Button').hidden = !(canH264 && (prefs.codec !== 'H264' || String(prefs.maxBitrate) !== '1'));
+      $('fallbackH264Button').hidden = !(prefs && canH264 && (prefs.codec !== 'H264' || String(prefs.maxBitrate) !== '1'));
     };
     slowConnectTimer = setTimeout(() => {
       slowConnectTimer = null;

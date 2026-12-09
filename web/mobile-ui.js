@@ -58,7 +58,7 @@ export function installMobileUI({
       e.preventDefault();
       e.stopPropagation();
       btn.classList.add('held');
-      btn.setPointerCapture?.(e.pointerId);
+      try { btn.setPointerCapture?.(e.pointerId); } catch {}
       input.mouseButtonDown(code);
     });
     btn.addEventListener('pointerup', release);
@@ -103,7 +103,7 @@ export function installMobileUI({
     mouseWheel.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      mouseWheel.setPointerCapture?.(e.pointerId);
+      try { mouseWheel.setPointerCapture?.(e.pointerId); } catch {}
       mouseWheel.classList.add('held');
       const now = performance.now();
       wheelDrag = {

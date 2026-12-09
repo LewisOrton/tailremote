@@ -445,9 +445,10 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   );
 
   function hardwareKey(event) {
-    if (event.isComposing || !event.code || event.code === 'Unidentified' || event.keyCode === 229)
-      return;
+    if (!event.code || event.code === 'Unidentified') return;
     const down = event.type === 'keydown';
+    const imeBlocked = event.isComposing || (event.keyCode === 229 && event.key !== 'Dead');
+    if (imeBlocked && (down || !held.has(event.code))) return;
     if (down && !event.repeat && onBeforePaste && event.code === 'KeyV' &&
         (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       const mods = modifiers(event);

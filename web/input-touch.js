@@ -224,6 +224,7 @@ export function installTouchInput({
         pointer('move', 0, modifiers());
         if (!state.buttons) {
           holdTimer = setTimeout(() => {
+            if (!gesture) return;
             gesture.drag = true;
             pointer('down', 0, modifiers());
           }, 480);

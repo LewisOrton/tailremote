@@ -103,10 +103,14 @@ export function installPanels({
     const pct = Math.round(Math.min(1, Math.max(0, Number(update?.progress) || 0)) * 100);
     updateButton.style.setProperty('--update-progress', state === 'downloading' ? pct : 30);
     updateButton.title = t('update.buttonTitle', { version: update?.available || '' });
-    if (panel.open && activeTrigger === updateButton) renderUpdate();
+    if (panel.open && activeTrigger === updateButton) {
+      if (update) renderUpdate();
+      else closePanel();
+    }
   }
 
   function renderUpdate() {
+    if (!update) return;
     content.replaceChildren();
     const card = el('div', null, 'updateCard');
     const header = el('div', null, 'updateHeader');
@@ -153,7 +157,7 @@ export function installPanels({
   }
 
   function openPanel(title, trigger) {
-    if (!getPrefs()) return false;
+    if (!getPrefs() || !getDisplay()) return false;
     if (panel.open && activeTrigger === trigger) {
       closePanel();
       return false;
@@ -209,7 +213,7 @@ export function installPanels({
       const nodes = [el('div', t('panel.displays'), 'sectionLabel first')];
       const activeDisplay = getDisplay();
       for (const d of hostData.displays || []) {
-        const isCurrent = d.id === activeDisplay.id;
+        const isCurrent = d.id === activeDisplay?.id;
         const row = el('div', null, 'displayRow' + (isCurrent ? ' active' : ''));
         const main = el('button', null, 'displayRowMain');
         main.type = 'button';
@@ -225,7 +229,7 @@ export function installPanels({
         );
         main.append(check, info);
         main.onclick = () => {
-          if (d.id === getDisplay().id) return;
+          if (d.id === getDisplay()?.id) return;
           closePanel();
           selectDisplay(d, true);
         };
@@ -252,7 +256,7 @@ export function installPanels({
               await api('/api/displays/' + encodeURIComponent(d.id), 'DELETE');
               if (!isSelectionCurrent(removalGeneration)) return;
               closePanel();
-              if (getDisplay().id === d.id) {
+              if (getDisplay()?.id === d.id) {
                 const refreshed = await api('/api/status');
                 if (!isSelectionCurrent(removalGeneration)) return;
                 setHost(refreshed);
@@ -327,10 +331,10 @@ export function installPanels({
       modeHost.replaceChildren();
       const generation = getSelectionGeneration();
       const modeChanged = (updated, applied) => {
-        if (!isSelectionCurrent(generation) || getDisplay().id !== updated.id) return;
+        if (!isSelectionCurrent(generation) || getDisplay()?.id !== updated.id) return;
         setDisplay(updated);
         refreshBadges();
-        if (!touchViewer) zoom.setViewMode(getPrefs().view);
+        if (!touchViewer && getPrefs()) zoom.setViewMode(getPrefs().view);
         const activeMeta = listBox.querySelector('.displayRow.active .rowMeta');
         if (activeMeta) {
           const scaleText = Number((updated.pixelWidth / updated.width).toFixed(2)) + '×';
@@ -360,6 +364,7 @@ export function installPanels({
           zoom.viewMode,
           (mode) => {
             const prefs = getPrefs();
+            if (!prefs) return;
             prefs.view = mode;
             save();
             zoom.setViewMode(mode);
@@ -391,6 +396,7 @@ export function installPanels({
     }
     if (!listBox.isConnected) return;
     const prevDisplay = getDisplay();
+    if (!prevDisplay) return;
     const latestDisplay = (latestHost.displays || []).find((d) => d.id === prevDisplay.id);
     const displayChanged =
       latestDisplay &&
@@ -502,7 +508,7 @@ export function installPanels({
     const details = el('details');
     const summary = el('summary', t('panel.advanced'));
     details.append(summary);
-    const browserCodecs = RTCRtpReceiver.getCapabilities?.('video')?.codecs;
+    const browserCodecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs;
     const supported = (getHost().codecs || []).filter(
       (c) => !browserCodecs || browserCodecs.some((b) => codecName(b.mimeType) === codecName(c)),
     );
@@ -640,7 +646,7 @@ export function installPanels({
       );
       if (!inbound) return;
       const codec = report.get(inbound.codecId)?.mimeType?.split('/')[1];
-      if (codec && getPrefs().codec === 'auto')
+      if (codec && getPrefs()?.codec === 'auto')
         codecSelect.options[0].text = t('panel.automaticCodec', { codec });
       if (!details.open) return;
       const pair = report.get(report.get(inbound.transportId)?.selectedCandidatePairId);
@@ -678,7 +684,7 @@ export function installPanels({
       if (isVisible(session)) {
         for (const [i, result] of results.entries()) {
           if (result.status === 'rejected')
-            [sender, receiver][i].textContent = result.reason.message;
+            [sender, receiver][i].textContent = result.reason?.message || String(result.reason);
         }
       }
       sampling = false;

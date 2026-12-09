@@ -174,6 +174,7 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
   restore.onclick = () => apply({restore:true});
   select.onchange = () => {
     const option = select.selectedOptions[0];
+    if (!option) return;
     apply({width:Number(option.dataset.width),height:Number(option.dataset.height)});
   };
   const currentOption = new Option(sizeKey(display.pixelWidth, display.pixelHeight));

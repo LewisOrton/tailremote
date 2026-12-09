@@ -112,7 +112,10 @@ function startViewer() {
 
   const prefKey = () => 'tailremote.display.' + display.id;
   function save() {
-    localStorage.setItem(prefKey(), JSON.stringify(prefs));
+    if (!display || !prefs) return;
+    try {
+      localStorage.setItem(prefKey(), JSON.stringify(prefs));
+    } catch {}
   }
   const setLabel = (id, text) => {
     const el = $(id);
@@ -131,6 +134,7 @@ function startViewer() {
   }
 
   function refreshSound() {
+    if (!prefs) return;
     const active = prefs.audio && !video.muted;
     setLabel('sound', t('toolbar.sound'));
     $('sound').setAttribute('aria-pressed', String(active));
@@ -255,8 +259,10 @@ function startViewer() {
 
   async function load() {
     const generation = beginSelection();
+    panels?.closePanel();
     stopSession();
     display = null;
+    prefs = null;
     setSuppressAutoReconnect(true);
     try {
       const status = await api('/api/status');
@@ -329,7 +335,11 @@ function startViewer() {
     const prevSession = current;
     const prevCodec = prefs?.codec;
     display = next;
-    const saved = JSON.parse(localStorage.getItem(prefKey()) || '{}');
+    let saved = {};
+    try {
+      const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
+      if (parsed && typeof parsed === 'object') saved = parsed;
+    } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     const tiers = availableFps();
     if (!tiers.includes(prefs.fps)) prefs.fps = tiers[tiers.length - 1];
@@ -401,8 +411,10 @@ function startViewer() {
         const next = status.displays.find((d) => d.id === display.id);
         if (next) await selectDisplay(next, false, beginSelection(), false);
         else {
+          panels?.closePanel();
           stopSession();
           display = null;
+          prefs = null;
           setSuppressAutoReconnect(true);
           showConnection(t('conn.displayGone'), true);
         }
@@ -455,7 +467,7 @@ function startViewer() {
     resetStartupRecovery();
     prefs.codec = 'H264';
     prefs.maxBitrate = '1';
-    localStorage.setItem(prefKey(), JSON.stringify(prefs));
+    save();
     refreshBadges();
     connect();
   };

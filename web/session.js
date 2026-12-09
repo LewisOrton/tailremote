@@ -198,6 +198,7 @@ export function initSession({
     const host = getHost();
     const display = getDisplay();
     const prefs = getPrefs();
+    if (!display || !prefs) return;
     claimTab(display.id);
     if (hadPicture) {
       connectOverlayTimer = setTimeout(() => {
@@ -351,7 +352,7 @@ export function initSession({
       let autoplayBlocked = false;
       const ensureVideoPlaying = () => {
         if (current !== session || video.srcObject !== stream) return;
-        video.muted = !getPrefs().audio;
+        video.muted = autoplayBlocked || !getPrefs()?.audio;
         refreshSound();
         video.play().catch(() => {
           if (current === session && !video.muted) {
@@ -459,6 +460,18 @@ export function initSession({
       if (autoHEVC) request.preferredCodec = 'H265';
       if (offerMeta?.hevcLevel) request.hevcLevel = offerMeta.hevcLevel;
       if (switchDirection) request.switchDirection = true;
+      if (touchViewer) {
+        request.maxWidth = 3840;
+        request.maxHeight = 2160;
+      } else {
+        const dpr = window.devicePixelRatio || 1;
+        const maxW = Math.floor(Math.round((screen?.width || 0) * dpr) / 2) * 2;
+        const maxH = Math.floor(Math.round((screen?.height || 0) * dpr) / 2) * 2;
+        if (Number.isFinite(maxW) && Number.isFinite(maxH) && maxW >= 320 && maxH >= 320) {
+          request.maxWidth = maxW;
+          request.maxHeight = maxH;
+        }
+      }
       const answer = await api('/api/offer', 'POST', request);
       session.id = answer.sessionID;
       if (generation !== version) {
