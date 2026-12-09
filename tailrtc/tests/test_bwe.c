@@ -906,14 +906,20 @@ static void test_initial_rtt_bwe_start(void)
     tailrtc_bwe_t bwe;
     uint32_t bps = 0;
 
-    /* WAN / DERP (>= 15 ms) or unmeasured (0 ms): stay at 4 Mbps */
+    /* WAN / DERP (>= 20 ms) or unmeasured (0 ms): stay at 4 Mbps */
     tailrtc_bwe_init(&bwe, 300000u, 25000000u);
     CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 0.0, &bps) == 0);
-    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 15.0, &bps) == 0);
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 20.0, &bps) == 0);
     CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 45.0, &bps) == 0);
     CHECK(bwe.target_bps == 4000000u);
 
+    /* Home Wi-Fi (15 <= rtt < 20 ms): jump immediately to 10 Mbps */
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 15.0, &bps) == 1);
+    CHECK(bps == 10000000u);
+    CHECK(bwe.target_bps == 10000000u);
+
     /* LAN (< 15 ms): jump immediately to 12 Mbps, idempotent on second call */
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
     CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 2.5, &bps) == 1);
     CHECK(bps == 12000000u);
     CHECK(bwe.target_bps == 12000000u);

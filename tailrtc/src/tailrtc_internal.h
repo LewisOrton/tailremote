@@ -552,6 +552,8 @@ typedef struct tailrtc_bwe_s {
     int64_t last_overuse_us;
     int64_t last_decrease_us;
     int had_overuse;
+    int was_idle_alr;
+    int64_t burst_ramp_until_us;
 
     /* Acknowledged bitrate estimator (350 ms sliding window + 120 ms fast window) */
     tailrtc_bwe_ack_sample_t ack_ring[TAILRTC_BWE_ACK_WINDOW];
@@ -741,6 +743,10 @@ struct tailrtc_s {
     int protected_slot_has_twcc;
     double pacer_tokens_bytes;
     uint64_t pacer_last_us;
+    uint64_t pacer_next_wait_us;
+    double io_rtt_ms;
+    int tx_mid_frame;
+    uint32_t tx_mid_frame_ts;
     uint64_t socket_stall_since_ms;
     tailrtc_bwe_t bwe;
     tailrtc_rtp_hist_entry_t rtp_history[TAILRTC_HISTORY_SLOTS];
@@ -814,7 +820,7 @@ void tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
 
 /* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
-void tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);
+int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);
 void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len);
 void tailrtc_drain_audio_ring(tailrtc_t *rtc);
 int tailrtc_drain_tx_slab(tailrtc_t *rtc);

@@ -1,5 +1,6 @@
 #pragma once
 #include "Desktop.h"
+#include "EncoderSelection.h"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -28,7 +29,8 @@ public:
     ~Encoder();
 
     bool open(ID3D11Device* device, const std::string& backend, int width, int height, int fps, int bitrate,
-              ID3D11Device* encodeDevice = nullptr, std::string* err = nullptr);
+              ID3D11Device* encodeDevice = nullptr, std::string* err = nullptr,
+              H264Profile h264Profile = H264Profile::Baseline);
     using Packet = std::function<void(const EncodedPacket&)>;
     bool encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback, std::string* err = nullptr);
     void setBitrate(int bitrate);
@@ -72,6 +74,7 @@ private:
 std::vector<std::string> encoders(UINT vendor, VideoCodec codec = VideoCodec::H264);
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
-                                      std::string* err = nullptr);
+                                      std::string* err = nullptr,
+                                      H264Profile h264Profile = H264Profile::Baseline);
 bool supportsHardwareHEVC();
 } // namespace tv

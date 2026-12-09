@@ -33,6 +33,7 @@ public:
     VideoPipeline(Display display,
                   std::shared_ptr<StreamStats> stats,
                   VideoCodec codec,
+                  H264Profile h264Profile,
                   int initialBitrate,
                   PacketCallback onPacket,
                   std::function<void(RECT)> onBoundsChanged = {},

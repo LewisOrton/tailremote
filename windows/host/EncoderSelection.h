@@ -1,10 +1,33 @@
 #pragma once
 
 #include <algorithm>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
 namespace tv {
+
+enum class H264Profile { Baseline, Main, High };
+
+// Maps a negotiated SDP H.264 profile-level-id (e.g. "640034", "4d0032", "42e01f")
+// to the highest H.264 profile the remote decoder agreed to accept (RFC 6184 Table 5).
+inline H264Profile h264ProfileFromLevelId(std::string_view profileLevelId) {
+    if (profileLevelId.size() < 4) return H264Profile::Baseline;
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    const int pHi = hexVal(profileLevelId[0]), pLo = hexVal(profileLevelId[1]);
+    const int iHi = hexVal(profileLevelId[2]), iLo = hexVal(profileLevelId[3]);
+    if (pHi < 0 || pLo < 0 || iHi < 0 || iLo < 0) return H264Profile::Baseline;
+    const int profileIdc = (pHi << 4) | pLo;
+    const int profileIop = (iHi << 4) | iLo;
+    if (profileIdc == 0x64) return H264Profile::High;
+    if (profileIdc == 0x4D && (profileIop & 0x80) == 0) return H264Profile::Main;
+    return H264Profile::Baseline;
+}
 
 struct EncoderMetrics {
     double latencyP95Ms = 0.0;

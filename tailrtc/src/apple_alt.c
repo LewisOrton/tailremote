@@ -113,17 +113,48 @@ int mbedtls_aes_crypt_ctr(mbedtls_aes_context *ctx,
     if (n > 15u) {
         return MBEDTLS_ERR_AES_BAD_INPUT_DATA;
     }
-    while (length > 0u) {
-        if (n == 0u) {
-            int ret = mbedtls_aes_crypt_ecb(ctx, MBEDTLS_AES_ENCRYPT, nonce_counter, stream_block);
-            if (ret != 0) {
-                return ret;
-            }
-            apple_ctr_inc(nonce_counter);
-        }
+    while (length > 0u && n > 0u) {
         *output++ = (unsigned char)(*input++ ^ stream_block[n]);
         n = (n + 1u) & 0x0Fu;
         length--;
+    }
+    if (length > 0u) {
+        if (!ctx->enc) {
+            return MBEDTLS_ERR_AES_BAD_INPUT_DATA;
+        }
+        enum { k_batch_blocks = 96u, k_batch_bytes = k_batch_blocks * 16u };
+        unsigned char ctr_blocks[k_batch_bytes];
+        unsigned char keystream[k_batch_bytes];
+
+        while (length > 0u) {
+            size_t chunk_len = length < k_batch_bytes ? length : k_batch_bytes;
+            size_t num_blocks = (chunk_len + 15u) >> 4;
+            size_t ks_bytes = num_blocks << 4;
+
+            for (size_t b = 0; b < num_blocks; b++) {
+                memcpy(ctr_blocks + (b << 4), nonce_counter, 16u);
+                apple_ctr_inc(nonce_counter);
+            }
+
+            size_t moved = 0;
+            CCCryptorStatus st = CCCryptorUpdate(ctx->enc, ctr_blocks, ks_bytes,
+                                                 keystream, ks_bytes, &moved);
+            if (st != kCCSuccess || moved != ks_bytes) {
+                return MBEDTLS_ERR_AES_BAD_INPUT_DATA;
+            }
+
+            for (size_t i = 0; i < chunk_len; i++) {
+                output[i] = (unsigned char)(input[i] ^ keystream[i]);
+            }
+
+            if (chunk_len < ks_bytes) {
+                memcpy(stream_block, keystream + ks_bytes - 16u, 16u);
+                n = chunk_len & 0x0Fu;
+            }
+            input += chunk_len;
+            output += chunk_len;
+            length -= chunk_len;
+        }
     }
     *nc_off = n;
     return 0;

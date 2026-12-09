@@ -3,17 +3,18 @@
 #include <errno.h>
 #include <string.h>
 
-void tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
+int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
 {
     if (!atomic_load_explicit(&rtc->connected, memory_order_acquire) || !rtc->has_remote_addr) {
-        return;
+        return 0;
     }
 
     tailrtc_srtp_t *srtp = atomic_load_explicit(&rtc->srtp, memory_order_acquire);
     if (!srtp) {
-        return;
+        return 0;
     }
 
+    int sent_count = 0;
     _Alignas(4) uint8_t sr_buf[128];
     int sr_len = 0;
 
@@ -36,6 +37,7 @@ void tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
             tailrtc_mutex_lock(&rtc->stats_lock);
             rtc->rtcp_sr_sent++;
             tailrtc_mutex_unlock(&rtc->stats_lock);
+            sent_count++;
         }
     }
 
@@ -56,8 +58,11 @@ void tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc)
             tailrtc_mutex_lock(&rtc->stats_lock);
             rtc->rtcp_sr_sent++;
             tailrtc_mutex_unlock(&rtc->stats_lock);
+            sent_count++;
         }
     }
+
+    return sent_count;
 }
 
 static void compute_pacer_params(const tailrtc_t *rtc,
@@ -65,11 +70,13 @@ static void compute_pacer_params(const tailrtc_t *rtc,
                                  double *out_max_burst_bytes)
 {
     double target_bps = (double)(rtc->bwe.target_bps > 0 ? rtc->bwe.target_bps : 4000000u);
-    double pacing_bps = target_bps * 2.5;
-    if (pacing_bps < 2500000.0) {
-        pacing_bps = 2500000.0;
-    }
     int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
+    double pacing_mult = in_overuse ? 1.25 : (rtc->bwe.had_overuse ? 1.75 : 2.5);
+    double pacing_floor = in_overuse ? 1000000.0 : (rtc->bwe.had_overuse ? 1500000.0 : 2500000.0);
+    double pacing_bps = target_bps * pacing_mult;
+    if (pacing_bps < pacing_floor) {
+        pacing_bps = pacing_floor;
+    }
     double max_burst_bytes;
     if (in_overuse) {
         double floor_bytes = (target_bps / 8.0) * 0.060;
@@ -80,9 +87,13 @@ static void compute_pacer_params(const tailrtc_t *rtc,
             max_burst_bytes = floor_bytes;
         }
     } else if (!rtc->bwe.had_overuse) {
+        double clean_floor = (rtc->io_rtt_ms < 15.0) ? 262144.0 : 24576.0;
         max_burst_bytes = (pacing_bps / 8.0) * 0.040;
-        if (max_burst_bytes < 65536.0) {
-            max_burst_bytes = 65536.0;
+        if (max_burst_bytes < clean_floor) {
+            max_burst_bytes = clean_floor;
+        }
+        if (rtc->io_rtt_ms >= 15.0 && max_burst_bytes > 32768.0) {
+            max_burst_bytes = 32768.0;
         }
     } else {
         /* After congestion has been observed, scale burst floor with target_bps so
@@ -130,8 +141,10 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
         if (!entry->valid || entry->seq != orig_seq) {
             continue;
         }
-        /* Ignore stale packets (> 600 ms old) or recently retransmitted (< 20 ms) */
-        if (now_ms < entry->send_ms || (now_ms - entry->send_ms) > 600ULL) {
+        /* Ignore stale packets (> 2000 ms old) or recently retransmitted (< 20 ms).
+         * Keep the RTX window wide enough to outlast transient congestion queue drains
+         * (e.g. 20 -> 2 Mbps step-downs) so receivers don't stall waiting for a PLI timeout. */
+        if (now_ms < entry->send_ms || (now_ms - entry->send_ms) > 2000ULL) {
             continue;
         }
         if (entry->last_rtx_ms > 0 && now_ms >= entry->last_rtx_ms &&
@@ -215,6 +228,7 @@ void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len)
                 rtc->rtcp_rr_received++;
                 if (ev.rtt_ms > 0.0) {
                     rtc->rtt_ms = ev.rtt_ms;
+                    rtc->io_rtt_ms = ev.rtt_ms;
                 }
             }
             if (ev.got_pli) rtc->pli_count++;
@@ -326,6 +340,14 @@ void tailrtc_drain_audio_ring(tailrtc_t *rtc)
     }
 }
 
+static uint32_t rtp_header_ts(const uint8_t *hdr)
+{
+    return ((uint32_t)hdr[4] << 24) |
+           ((uint32_t)hdr[5] << 16) |
+           ((uint32_t)hdr[6] << 8)  |
+           (uint32_t)hdr[7];
+}
+
 /* Returns:
  *   0 if slab is drained (or not connected)
  *   1 if backpressured with EAGAIN/EWOULDBLOCK (caller should enable POLLOUT)
@@ -353,11 +375,14 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
         }
     }
 
+    rtc->pacer_next_wait_us = 0;
+
     if (!rtc->has_remote_addr || !atomic_load_explicit(&rtc->connected, memory_order_acquire)) {
         while (tailrtc_slab_peek_slot(&rtc->tx_slab, &idx) != NULL) {
             tailrtc_slab_release_read(&rtc->tx_slab, idx);
         }
         rtc->has_protected_slot = 0;
+        rtc->tx_mid_frame = 0;
         return 0;
     }
 
@@ -370,6 +395,8 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
     double pacing_bps = 2500000.0;
     double max_burst_bytes = 65536.0;
     compute_pacer_params(rtc, &pacing_bps, &max_burst_bytes);
+    int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
+    int clean_lan = (!rtc->bwe.had_overuse && !in_overuse && rtc->io_rtt_ms < 15.0);
 
     uint64_t now_us = tailrtc_now_us();
     if (rtc->pacer_last_us == 0) {
@@ -405,12 +432,30 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
                     dropped++;
                 } while ((slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) != NULL &&
                          now_ms > slot->enqueue_ms && (now_ms - slot->enqueue_ms) > stale_ms);
+                rtc->tx_mid_frame = 0;
                 atomic_fetch_add_explicit(&rtc->tx_slab.drops, dropped, memory_order_relaxed);
                 request_keyframe = 1;
                 continue;
             }
-            backpressure = 3;
-            break;
+            if (rtc->tx_mid_frame &&
+                (slot->len < 12u || rtp_header_ts(slot->data) != rtc->tx_mid_frame_ts)) {
+                rtc->tx_mid_frame = 0;
+            }
+            if (!(clean_lan && rtc->tx_mid_frame)) {
+                double deficit_bytes = -rtc->pacer_tokens_bytes;
+                double bytes_per_us = (pacing_bps / 8.0) / 1e6;
+                uint64_t wait_us = (bytes_per_us > 0.0)
+                    ? ((uint64_t)(deficit_bytes / bytes_per_us) + 1ULL)
+                    : 1000ULL;
+                if (wait_us < 50ULL) {
+                    wait_us = 50ULL;
+                } else if (wait_us > 15000ULL) {
+                    wait_us = 15000ULL;
+                }
+                rtc->pacer_next_wait_us = wait_us;
+                backpressure = 3;
+                break;
+            }
         }
 
         if (!rtc->has_protected_slot || rtc->protected_slot_idx != idx) {
@@ -419,6 +464,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             uint8_t twcc_off = slot->twcc_offset;
 
             if (raw_len < 12u || raw_len > TAILRTC_SLAB_SLOT_SIZE - 32u) {
+                rtc->tx_mid_frame = 0;
                 atomic_fetch_add_explicit(&rtc->tx_slab.drops, 1u, memory_order_relaxed);
                 tailrtc_slab_release_read(&rtc->tx_slab, idx);
                 continue;
@@ -447,6 +493,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             int len_io = (int)raw_len;
             int prc = tailrtc_srtp_protect_rtp(srtp, slot->data, &len_io, (int)TAILRTC_SLAB_SLOT_SIZE);
             if (prc != 0 || len_io <= 0 || len_io > (int)TAILRTC_SLAB_SLOT_SIZE) {
+                rtc->tx_mid_frame = 0;
                 atomic_fetch_add_explicit(&rtc->tx_slab.drops, 1u, memory_order_relaxed);
                 tailrtc_slab_release_read(&rtc->tx_slab, idx);
                 continue;
@@ -495,6 +542,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
                     } while ((slot = tailrtc_slab_peek_slot(&rtc->tx_slab, &idx)) != NULL &&
                              now_ms > slot->enqueue_ms && (now_ms - slot->enqueue_ms) > 150ULL);
                     rtc->socket_stall_since_ms = 0;
+                    rtc->tx_mid_frame = 0;
                     atomic_fetch_add_explicit(&rtc->tx_slab.drops, dropped, memory_order_relaxed);
                     request_keyframe = 1;
                     continue;
@@ -502,6 +550,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
                 backpressure = is_nobufs ? 2 : 1;
                 break;
             }
+            rtc->tx_mid_frame = 0;
             atomic_fetch_add_explicit(&rtc->tx_slab.drops, 1u, memory_order_relaxed);
             rtc->has_protected_slot = 0;
             tailrtc_slab_release_read(&rtc->tx_slab, idx);
@@ -516,7 +565,17 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
                                        (uint16_t)sent,
                                        0);
         }
+        /* RFC 3711 leaves the 12-byte RTP header unencrypted; M=1 marks frame end. */
+        if ((slot->data[1] & 0x80u) == 0u) {
+            rtc->tx_mid_frame = 1;
+            rtc->tx_mid_frame_ts = rtp_header_ts(slot->data);
+        } else {
+            rtc->tx_mid_frame = 0;
+        }
         rtc->pacer_tokens_bytes -= (double)sent;
+        if (rtc->pacer_tokens_bytes < -max_burst_bytes) {
+            rtc->pacer_tokens_bytes = -max_burst_bytes;
+        }
         rtc->has_protected_slot = 0;
         sent_pkts++;
         sent_bytes += (uint64_t)sent;

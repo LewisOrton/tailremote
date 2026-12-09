@@ -4,6 +4,7 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <poll.h>
+#include <sys/select.h>
 #endif
 
 #include <mbedtls/platform_util.h>
@@ -115,6 +116,7 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
         tailrtc_mutex_lock(&rtc->stats_lock);
         rtc->rtt_ms = 0.0;
         tailrtc_mutex_unlock(&rtc->stats_lock);
+        rtc->io_rtt_ms = 0.0;
     }
     return 0;
 }
@@ -376,10 +378,11 @@ static void *io_thread_main(void *arg)
 
     uint64_t last_stun_ms = 0;
     uint64_t last_dtls_tick_ms = 0;
-    uint64_t last_sr_ms = tailrtc_now_ms();
+    uint64_t last_sr_ms = 0;
     int tx_backpressure = 0;
 
     while (!atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
+        int sock_readable = 0;
 #if defined(_WIN32)
         WSAPOLLFD fds[2];
         fds[0].fd = rtc->sock;
@@ -389,7 +392,15 @@ static void *io_thread_main(void *arg)
         fds[1].events = POLLRDNORM;
         fds[1].revents = 0;
 
-        int poll_timeout_ms = (tx_backpressure == 3) ? 1 : ((tx_backpressure == 2) ? 2 : 15);
+        int poll_timeout_ms;
+        if (tx_backpressure == 3) {
+            uint64_t w = rtc->pacer_next_wait_us;
+            poll_timeout_ms = (w > 0ULL) ? (int)((w + 999ULL) / 1000ULL) : 1;
+            if (poll_timeout_ms < 1) poll_timeout_ms = 1;
+            if (poll_timeout_ms > 15) poll_timeout_ms = 15;
+        } else {
+            poll_timeout_ms = (tx_backpressure == 2) ? 2 : 15;
+        }
         int pr = WSAPoll(fds, 2, poll_timeout_ms);
         if (pr == SOCKET_ERROR && WSAGetLastError() != WSAEINTR) {
             break;
@@ -400,31 +411,57 @@ static void *io_thread_main(void *arg)
             while (recv(rtc->wake_sock, drain, sizeof(drain), 0) > 0) {
             }
         }
-
-        if (fds[0].revents & POLLRDNORM) {
+        sock_readable = (fds[0].revents & POLLRDNORM) != 0;
 #else
-        struct pollfd fds[2];
-        fds[0].fd = rtc->sock;
-        fds[0].events = (short)(POLLIN | (tx_backpressure == 1 ? POLLOUT : 0));
-        fds[0].revents = 0;
-        fds[1].fd = rtc->wake_pipe[0];
-        fds[1].events = POLLIN;
-        fds[1].revents = 0;
-
-        int poll_timeout_ms = (tx_backpressure == 3) ? 1 : ((tx_backpressure == 2) ? 2 : 15);
-        int pr = poll(fds, 2, poll_timeout_ms);
-        if (pr < 0 && errno != EINTR) {
-            break;
-        }
-
-        if (fds[1].revents & POLLIN) {
-            uint8_t drain[64];
-            while (read(rtc->wake_pipe[0], drain, sizeof(drain)) > 0) {
+        if (tx_backpressure == 3 &&
+            rtc->pacer_next_wait_us > 0ULL &&
+            rtc->pacer_next_wait_us < 15000ULL &&
+            rtc->sock >= 0 && rtc->sock < FD_SETSIZE &&
+            rtc->wake_pipe[0] >= 0 && rtc->wake_pipe[0] < FD_SETSIZE) {
+            fd_set rfds;
+            FD_ZERO(&rfds);
+            FD_SET(rtc->sock, &rfds);
+            FD_SET(rtc->wake_pipe[0], &rfds);
+            int max_fd = (rtc->sock > rtc->wake_pipe[0]) ? rtc->sock : rtc->wake_pipe[0];
+            struct timeval tv;
+            tv.tv_sec = 0;
+            tv.tv_usec = (suseconds_t)rtc->pacer_next_wait_us;
+            int sr = select(max_fd + 1, &rfds, NULL, NULL, &tv);
+            if (sr < 0 && errno != EINTR) {
+                break;
             }
-        }
+            if (sr > 0) {
+                if (FD_ISSET(rtc->wake_pipe[0], &rfds)) {
+                    uint8_t drain[64];
+                    while (read(rtc->wake_pipe[0], drain, sizeof(drain)) > 0) {
+                    }
+                }
+                sock_readable = FD_ISSET(rtc->sock, &rfds) != 0;
+            }
+        } else {
+            struct pollfd fds[2];
+            fds[0].fd = rtc->sock;
+            fds[0].events = (short)(POLLIN | (tx_backpressure == 1 ? POLLOUT : 0));
+            fds[0].revents = 0;
+            fds[1].fd = rtc->wake_pipe[0];
+            fds[1].events = POLLIN;
+            fds[1].revents = 0;
 
-        if (fds[0].revents & POLLIN) {
+            int poll_timeout_ms = (tx_backpressure == 3) ? 1 : ((tx_backpressure == 2) ? 2 : 15);
+            int pr = poll(fds, 2, poll_timeout_ms);
+            if (pr < 0 && errno != EINTR) {
+                break;
+            }
+
+            if (fds[1].revents & POLLIN) {
+                uint8_t drain[64];
+                while (read(rtc->wake_pipe[0], drain, sizeof(drain)) > 0) {
+                }
+            }
+            sock_readable = (fds[0].revents & POLLIN) != 0;
+        }
 #endif
+        if (sock_readable) {
             for (;;) {
                 if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
                     break;
@@ -544,6 +581,7 @@ static void *io_thread_main(void *arg)
                                     tailrtc_mutex_lock(&rtc->stats_lock);
                                     if (rtc->rtt_ms <= 0.0) {
                                         rtc->rtt_ms = stun_rtt_ms;
+                                        rtc->io_rtt_ms = stun_rtt_ms;
                                     }
                                     tailrtc_mutex_unlock(&rtc->stats_lock);
                                     if (atomic_load_explicit(&rtc->connected, memory_order_acquire)) {
@@ -592,6 +630,8 @@ static void *io_thread_main(void *arg)
         }
 
         tailrtc_drain_audio_ring(rtc);
+        tx_backpressure = tailrtc_drain_tx_slab(rtc);
+
         if (rtc->sctp && atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
             if (rtc->dtls) {
                 int frc = tailrtc_dtls_flush_tx(rtc->dtls);
@@ -605,8 +645,6 @@ static void *io_thread_main(void *arg)
                 tailrtc_sctp_tick(rtc->sctp, now);
             }
         }
-
-        tx_backpressure = tailrtc_drain_tx_slab(rtc);
 
         uint64_t stun_interval = (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) &&
                                   !rtc->has_pending_remote_addr) ? 5000ULL : 50ULL;
@@ -635,9 +673,10 @@ static void *io_thread_main(void *arg)
             break;
         }
 
-        if (now - last_sr_ms >= 500ULL) {
-            tailrtc_maybe_send_rtcp_sr(rtc);
-            last_sr_ms = now;
+        if (last_sr_ms == 0 || now - last_sr_ms >= 500ULL) {
+            if (tailrtc_maybe_send_rtcp_sr(rtc) > 0 || last_sr_ms != 0) {
+                last_sr_ms = now;
+            }
         }
     }
 

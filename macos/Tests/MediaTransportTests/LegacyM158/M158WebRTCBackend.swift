@@ -105,6 +105,8 @@ private final class M158WebRTCSession: NSObject, MediaTransportSession, RTCPeerC
     @MainActor var onDisconnected: (() -> Void)?
     @MainActor var onDataChannelOpen: ((String) -> Void)?
     @MainActor var onDataChannelMessage: ((Data) -> Void)?
+    var onFrameDropped: (() -> Void)?
+    var onKeyframeRequest: (() -> Void)?
 
     @MainActor private var hostIPs: [String] = []
     @MainActor private var direct = false

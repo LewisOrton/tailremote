@@ -117,11 +117,28 @@ static void testSameTierPrefersLowerLatency() {
     CHECK(!list[4].onCaptureGpu && list[4].latencyP95Ms == 20.0);
 }
 
+static void testH264ProfileFromLevelId() {
+    CHECK(h264ProfileFromLevelId("640034") == H264Profile::High);
+    CHECK(h264ProfileFromLevelId("640028") == H264Profile::High);
+    CHECK(h264ProfileFromLevelId("4d0032") == H264Profile::Main);
+    CHECK(h264ProfileFromLevelId("4d001f") == H264Profile::Main);
+    CHECK(h264ProfileFromLevelId("4d401f") == H264Profile::Main);
+    CHECK(h264ProfileFromLevelId("4D002A") == H264Profile::Main);
+    CHECK(h264ProfileFromLevelId("4d801f") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("4dc01f") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("42e01f") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("42001f") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("4d") == H264Profile::Baseline);
+    CHECK(h264ProfileFromLevelId("xx0032") == H264Profile::Baseline);
+}
+
 int main() {
     testCaptureGpuOneFrameBufferingStaysOnCaptureGpu();
     testHighRefreshRateOneFrameBuffering();
     testFallbackTriggeredWhenCaptureGpuMissingOrUnhealthy();
     testSameTierPrefersLowerLatency();
+    testH264ProfileFromLevelId();
     std::printf("PASS test_encoder_selection (%d checks)\n", g_checks);
     return 0;
 }

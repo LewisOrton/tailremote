@@ -91,7 +91,7 @@ Encoder::~Encoder() {
 }
 
 bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int h, int fps, int bitrate,
-                   ID3D11Device* encodeDevice, std::string* err) {
+                   ID3D11Device* encodeDevice, std::string* err, H264Profile h264Profile) {
     if (!requireHr(MFStartup(MF_VERSION, MFSTARTUP_LITE), "MFStartup", err)) return false;
     mfStarted_ = true;
 
@@ -223,7 +223,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR);
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
-    setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 10)));
+    setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVDefaultBPictureCount, 0);
     setU32(codecApi_.Get(), CODECAPI_AVEncMPVGOPSize, static_cast<UINT32>(hevc ? std::min(7200, fps_ * 240) : fps_ * 4));
@@ -243,12 +243,24 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     outType->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
     outType->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_sRGB);
     outType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
-    outType->SetUINT32(MF_MT_MPEG2_PROFILE, hevc ? eAVEncH265VProfile_Main_420_8 : eAVEncH264VProfile_ConstrainedBase);
-
-    HRESULT hr = mft_->SetOutputType(outStreamId_, outType.Get(), 0);
-    if (FAILED(hr) && !hevc) {
-        outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
+    HRESULT hr = E_FAIL;
+    if (hevc) {
+        outType->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8);
         hr = mft_->SetOutputType(outStreamId_, outType.Get(), 0);
+    } else {
+        static constexpr UINT32 kProfiles[] = {
+            eAVEncH264VProfile_High,
+            eAVEncH264VProfile_Main,
+            eAVEncH264VProfile_ConstrainedBase,
+            eAVEncH264VProfile_Base
+        };
+        const size_t start = (h264Profile == H264Profile::High) ? 0
+                           : (h264Profile == H264Profile::Main) ? 1 : 2;
+        for (size_t i = start; i < sizeof(kProfiles) / sizeof(kProfiles[0]); ++i) {
+            outType->SetUINT32(MF_MT_MPEG2_PROFILE, kProfiles[i]);
+            hr = mft_->SetOutputType(outStreamId_, outType.Get(), 0);
+            if (SUCCEEDED(hr)) break;
+        }
     }
     if (FAILED(hr)) {
         outType->DeleteItem(MF_MT_MPEG2_PROFILE);

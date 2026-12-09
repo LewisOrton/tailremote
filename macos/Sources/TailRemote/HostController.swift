@@ -280,6 +280,14 @@ final class HostController {
                     let preferredCodec = try JSONObject.optString(o, "preferredCodec")
                     let hevcLevel = try JSONObject.optInt(o, "hevcLevel")
                         .flatMap { CaptureLimits.hevcLevels.keys.contains($0) ? $0 : nil }
+                    let rawMaxWidth = try JSONObject.optInt(o, "maxWidth")
+                    let rawMaxHeight = try JSONObject.optInt(o, "maxHeight")
+                    let maxCaptureSize: (width: Int, height: Int)? =
+                        if let mw = rawMaxWidth, let mh = rawMaxHeight, mw > 0, mh > 0 {
+                            (width: max(320, mw), height: max(320, mh))
+                        } else {
+                            nil
+                        }
                     let trace = try JSONObject.optBool(o, "trace") == true
                     let switchDirection = try JSONObject.optBool(o, "switchDirection") == true
                     let result: (sessionID: String, sdp: String)
@@ -292,7 +300,8 @@ final class HostController {
                         }
                         result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
                             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel, audio: audio,
+                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
+                            maxCaptureSize: maxCaptureSize, audio: audio,
                             hostIPs: [hostIP], viewer: nil, direct: true,
                             switchDirection: false, trace: trace)
                     } else {
@@ -304,7 +313,8 @@ final class HostController {
                         }
                         result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
                             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel, audio: audio,
+                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
+                            maxCaptureSize: maxCaptureSize, audio: audio,
                             hostIPs: link.hostIPs, viewer: link.viewer, direct: false,
                             switchDirection: switchDirection, trace: trace)
                     }

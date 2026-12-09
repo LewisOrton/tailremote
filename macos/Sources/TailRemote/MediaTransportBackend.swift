@@ -71,6 +71,10 @@ protocol MediaTransportSession: AnyObject {
     @MainActor var onDataChannelOpen: ((String) -> Void)? { get set }
     @MainActor var onDataChannelMessage: ((Data) -> Void)? { get set }
 
+    /// Thread-safe hot-path callbacks invoked from encoder/RTCP threads.
+    var onFrameDropped: (() -> Void)? { get set }
+    var onKeyframeRequest: (() -> Void)? { get set }
+
     @MainActor func negotiateOffer(
         _ options: MediaTransportOfferOptions,
         onNegotiated: ((CaptureLimits) async throws -> Void)?
@@ -88,6 +92,14 @@ protocol MediaTransportSession: AnyObject {
 
     /// Hot-path 48 kHz stereo interleaved Int16 PCM submission for synthetic/external audio feeds.
     func pushAudioPCM(_ interleavedInt16: UnsafeBufferPointer<Int16>, hostTime: UInt64)
+
+    /// Hints whether subsequent frames are static post-stop settle refinements (low cadence)
+    /// vs live capture frames (full targetFps). Thread-safe.
+    func setPostStopSettle(_ active: Bool)
+}
+
+extension MediaTransportSession {
+    func setPostStopSettle(_ active: Bool) {}
 }
 
 protocol MediaTransportBackend: AnyObject {

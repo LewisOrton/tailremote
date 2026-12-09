@@ -70,7 +70,7 @@ private:
     static void onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len);
 
     void configureStream(int fps, int maxBitrate);
-    void startVideoLocked(VideoCodec codec);
+    void startVideoLocked(VideoCodec codec, H264Profile h264Profile);
     void syncAudioLocked(bool wantAudio);
 
     Rtc& rtc_;

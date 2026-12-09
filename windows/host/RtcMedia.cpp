@@ -9,6 +9,7 @@ namespace tv {
 VideoPipeline::VideoPipeline(Display display,
                              std::shared_ptr<StreamStats> stats,
                              VideoCodec codec,
+                             H264Profile h264Profile,
                              int initialBitrate,
                              PacketCallback onPacket,
                              std::function<void(RECT)> onBoundsChanged,
@@ -16,7 +17,7 @@ VideoPipeline::VideoPipeline(Display display,
                              std::function<void(bool)> onCursorEmbedded,
                              std::function<void(const char*)> onCursorShape)
     : targetBitrate_(std::max(300000, initialBitrate)) {
-    worker_ = std::jthread([this, display, stats = std::move(stats), codec,
+    worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile,
                             onPacket = std::move(onPacket),
                             onBoundsChanged = std::move(onBoundsChanged),
                             onFatalStop = std::move(onFatalStop),
@@ -88,7 +89,7 @@ VideoPipeline::VideoPipeline(Display display,
                     desktop = Desktop::create(*pendingSwitch, &switchErr);
                     if (desktop) {
                         encoder = selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                                initFps, initRate, implementation, failed, &switchErr);
+                                                initFps, initRate, implementation, failed, &switchErr, h264Profile);
                     }
                     if (!desktop || !encoder) {
                         {
@@ -144,8 +145,17 @@ VideoPipeline::VideoPipeline(Display display,
                     }
 
                     bool valid = false;
+                    int settleRemaining = 0;
                     auto lastSent = std::chrono::steady_clock::time_point{};
                     auto next = std::chrono::steady_clock::now();
+                    auto stillInterval = [&]() -> std::chrono::milliseconds {
+                        static constexpr int kSettleIntervalsMs[3] = {50, 70, 100};
+                        if (settleRemaining > 0) {
+                            const int idx = std::clamp(3 - settleRemaining, 0, 2);
+                            return std::chrono::milliseconds(kSettleIntervalsMs[idx]);
+                        }
+                        return std::chrono::milliseconds(250);
+                    };
 
                     while (!stop.stop_requested()) {
                         {
@@ -161,7 +171,7 @@ VideoPipeline::VideoPipeline(Display display,
                         const auto frameInterval = std::chrono::microseconds(1000000 / fps);
                         unsigned waitMs = 100;
                         if (valid) {
-                            if (kfPending || beforeCapture - lastSent >= std::chrono::milliseconds(250)) {
+                            if (kfPending || beforeCapture - lastSent >= stillInterval()) {
                                 waitMs = 0;
                             } else {
                                 const auto remMs = std::chrono::duration_cast<std::chrono::milliseconds>(next - beforeCapture).count();
@@ -196,12 +206,15 @@ VideoPipeline::VideoPipeline(Display display,
                             break;
                         }
                         const bool changed = (res == CaptureResult::Frame);
-                        if (changed) consecutiveErrors = 0;
+                        if (changed) {
+                            consecutiveErrors = 0;
+                            settleRemaining = 3;
+                        }
                         valid |= changed;
 
                         bool encoded = false;
-                        // Resend a still frame periodically for keyframe requests and initial connect.
-                        if (valid && (changed || kfPending || now - lastSent >= std::chrono::milliseconds(250))) {
+                        // Resend a still frame on a fast post-motion settle burst, then every 250 ms.
+                        if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
                             if (encoder && openedFps != fps) {
@@ -213,7 +226,7 @@ VideoPipeline::VideoPipeline(Display display,
                             bool encOk = true;
                             if (!encoder) {
                                 encoder = selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
-                                                        fps, rate, implementation, failed, &encErr);
+                                                        fps, rate, implementation, failed, &encErr, h264Profile);
                                 if (!encoder) {
                                     encOk = false;
                                 } else {
@@ -248,6 +261,7 @@ VideoPipeline::VideoPipeline(Display display,
 
                             if (encOk) {
                                 lastSent = now;
+                                if (!changed && settleRemaining > 0) --settleRemaining;
                                 encoded = true;
                             } else {
                                 {

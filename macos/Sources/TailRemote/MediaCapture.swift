@@ -61,6 +61,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var nativePixelSize = (width: 2, height: 2)
     private var fps = 60
     private var limits: CaptureLimits!
+    private var maxSize: (width: Int, height: Int)?
     private(set) var displayID: CGDirectDisplayID = 0
     #if !TAILREMOTE_RELEASE_APP
     var trace: FrameTrace?
@@ -69,11 +70,26 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     // Only the capture queue touches these. WebRTC may discard a native frame
     // while its sender starts, and a stationary display then emits only idle ticks.
+    private static let settleIntervalsMs = [25, 35, 45, 55, 65, 80, 95, 110, 120] // +25ms..+630ms after motion stops
+    private static let initialDropRetryDelayMs = 30 // strictly > 16.7ms (60Hz) so retries never fire mid-scroll
+    private static let postStopDropRetryDelayMs = 8 // once motion stopped, burn VT LLRC skip slots quickly
+    private static let maxDropRetries = 36 // strictly monotonic per-capture-frame cap (breaks 1/16 LLRC decimation, never renewed by settle)
     private var awaitingFirstPicture = true
     private var forceNextKeyframe = false
     private var firstPictureBuffer: CVPixelBuffer?
     private var lastPixelBuffer: CVPixelBuffer?
     private var lastSubmissionNs: Int64 = 0
+    private var lastContentFrameNs: Int64 = 0
+    private var settleFramesRemaining = 0
+    private var settleTimer: DispatchSourceTimer?
+    private var dropRetriesRemaining = 0
+    private var dropRetryTimer: DispatchSourceTimer?
+    private var inPostStopPhase = false
+
+    deinit {
+        settleTimer?.cancel()
+        dropRetryTimer?.cancel()
+    }
 
     func viewerHasPicture() {
         queue.async {
@@ -82,23 +98,110 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    func stop() {
+        queue.async {
+            self.cancelSettleTimerLocked()
+            self.cancelDropRetryTimerLocked()
+            self.firstPictureBuffer = nil
+            self.lastPixelBuffer = nil
+        }
+    }
+
     func requestKeyframe() {
         queue.async {
             guard let image = self.lastPixelBuffer else { return }
-            let hostNow = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
-            let stampNs = max(self.lastSubmissionNs + 1_000_000, hostNow)
-            self.lastSubmissionNs = stampNs
-            self.transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: true)
+            self.dropRetriesRemaining = max(self.dropRetriesRemaining, Self.maxDropRetries)
+            self.transport.setPostStopSettle(false)
+            self.pushFrameLocked(image, timestampNs: Self.monotonicHostNs(), forceKeyFrame: true)
         }
+    }
+
+    func noteFrameDropped() {
+        queue.async { [weak self] in
+            guard let self, self.lastPixelBuffer != nil, self.dropRetriesRemaining > 0 else { return }
+            let delayMs = self.inPostStopPhase ? Self.postStopDropRetryDelayMs : Self.initialDropRetryDelayMs
+            self.dropRetriesRemaining -= 1
+            // Pause settleTimer while advancing past VT LLRC frame-drop slots; re-arm
+            // settle refinements once the retry fires.
+            self.settleTimer?.cancel()
+            self.settleTimer = nil
+            self.dropRetryTimer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + .milliseconds(delayMs), leeway: .milliseconds(2))
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.dropRetryTimer = nil
+                self.inPostStopPhase = true
+                guard let image = self.lastPixelBuffer else { return }
+                self.transport.setPostStopSettle(true)
+                self.pushFrameLocked(image, timestampNs: Self.monotonicHostNs(), forceKeyFrame: false)
+                self.scheduleNextSettleLocked()
+            }
+            self.dropRetryTimer = timer
+            timer.resume()
+        }
+    }
+
+    private static func monotonicHostNs() -> Int64 {
+        CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
+    }
+
+    private func pushFrameLocked(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
+        let stampNs = max(lastSubmissionNs + 1_000_000, timestampNs)
+        lastSubmissionNs = stampNs
+        transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: forceKeyFrame)
+    }
+
+    private func cancelSettleTimerLocked() {
+        settleTimer?.cancel()
+        settleTimer = nil
+        settleFramesRemaining = 0
+    }
+
+    private func cancelDropRetryTimerLocked() {
+        dropRetryTimer?.cancel()
+        dropRetryTimer = nil
+    }
+
+    private func scheduleNextSettleLocked() {
+        settleTimer?.cancel()
+        settleTimer = nil
+        guard settleFramesRemaining > 0, lastPixelBuffer != nil else {
+            settleFramesRemaining = 0
+            return
+        }
+        let step = Self.settleIntervalsMs.count - settleFramesRemaining
+        let delayMs = Self.settleIntervalsMs[step]
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .milliseconds(delayMs), leeway: .milliseconds(5))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.settleTimer = nil
+            guard self.settleFramesRemaining > 0, let image = self.lastPixelBuffer else {
+                self.settleFramesRemaining = 0
+                return
+            }
+            self.settleFramesRemaining -= 1
+            self.inPostStopPhase = true
+            self.transport.setPostStopSettle(true)
+            self.pushFrameLocked(image, timestampNs: Self.monotonicHostNs(), forceKeyFrame: false)
+            if self.settleFramesRemaining > 0 {
+                self.scheduleNextSettleLocked()
+            }
+        }
+        settleTimer = timer
+        timer.resume()
     }
 
     init(transport: any MediaTransportSession) {
         self.transport = transport
     }
 
-    func prepare(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits, showCursor: Bool = false) async throws {
+    func prepare(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits,
+                 maxSize: (width: Int, height: Int)? = nil, showCursor: Bool = false) async throws {
         self.fps = fps
         self.limits = limits
+        self.maxSize = maxSize
         self.displayID = displayID
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -122,11 +225,15 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.stream = stream
     }
 
-    static func fittedPixelSize(width: Int, height: Int, fps: Int, limits: CaptureLimits) -> (Int, Int) {
+    static func fittedPixelSize(width: Int, height: Int, fps: Int, limits: CaptureLimits,
+                                maxSize: (width: Int, height: Int)? = nil) -> (Int, Int) {
         let width = max(2, width / 2 * 2), height = max(2, height / 2 * 2)
+        let maxW = (maxSize?.width ?? 0) > 0 ? maxSize!.width : Int.max
+        let maxH = (maxSize?.height ?? 0) > 0 ? maxSize!.height : Int.max
         let budget = min(limits.maxBlocksPerFrame, limits.maxBlocksPerSecond / fps)
         func fits(_ w: Int, _ h: Int) -> Bool {
-            ((w + limits.blockSize - 1) / limits.blockSize) *
+            w <= maxW && h <= maxH &&
+                ((w + limits.blockSize - 1) / limits.blockSize) *
                 ((h + limits.blockSize - 1) / limits.blockSize) <= budget
         }
         if fits(width, height) { return (width, height) }
@@ -151,7 +258,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func applyFittedSize(to config: SCStreamConfiguration) {
         let (width, height) = Self.fittedPixelSize(width: nativePixelSize.width, height: nativePixelSize.height,
-                                                  fps: fps, limits: limits)
+                                                  fps: fps, limits: limits, maxSize: maxSize)
         config.width = width
         config.height = height
     }
@@ -211,6 +318,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             try await stream.updateConfiguration(config)
             configUpdated = true
             queue.sync {
+                self.cancelSettleTimerLocked()
+                self.cancelDropRetryTimerLocked()
                 self.firstPictureBuffer = nil
                 self.lastPixelBuffer = nil
                 self.forceNextKeyframe = true
@@ -243,6 +352,32 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await stream.updateConfiguration(config)
     }
 
+    func pushCapturedFrame(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool = false) {
+        queue.async {
+            self.handleCapturedFrameLocked(image, timestampNs: timestampNs, forceKeyFrame: forceKeyFrame)
+        }
+    }
+
+    private func handleCapturedFrameLocked(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
+        let deltaNs = lastContentFrameNs > 0 ? (timestampNs - lastContentFrameNs) : 0
+        let isMotion = lastContentFrameNs > 0 && deltaNs <= 300_000_000
+        lastContentFrameNs = timestampNs
+        lastPixelBuffer = image
+        cancelDropRetryTimerLocked()
+        inPostStopPhase = false
+        transport.setPostStopSettle(false)
+        dropRetriesRemaining = Self.maxDropRetries
+        if isMotion {
+            settleFramesRemaining = Self.settleIntervalsMs.count
+            scheduleNextSettleLocked()
+        } else {
+            cancelSettleTimerLocked()
+        }
+        let keyframe = forceKeyFrame || forceNextKeyframe
+        forceNextKeyframe = false
+        pushFrameLocked(image, timestampNs: timestampNs, forceKeyFrame: keyframe)
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, sample.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
@@ -253,29 +388,36 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let displayed = trace.flatMap { _ in attachments.first?[.displayTime] as? UInt64 }
             .map { CMClockMakeHostTimeFromSystemUnits($0).seconds * 1000 } ?? 0
         #endif
-        let image: CVPixelBuffer?
         switch SCFrameStatus(rawValue: status) {
         case .complete, .started:
-            image = sample.imageBuffer
-            if let image { lastPixelBuffer = image }
+            guard let image = sample.imageBuffer else {
+                #if !TAILREMOTE_RELEASE_APP
+                trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),0,\(status),\(displayed)")
+                #endif
+                return
+            }
             if awaitingFirstPicture { firstPictureBuffer = image }
+            handleCapturedFrameLocked(image, timestampNs: stamp.value, forceKeyFrame: false)
         case .idle:
-            image = stamp.value - lastSubmissionNs >= 250_000_000 ? firstPictureBuffer : nil
+            guard stamp.value - lastSubmissionNs >= 250_000_000, let image = firstPictureBuffer else {
+                #if !TAILREMOTE_RELEASE_APP
+                trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),0,\(status),\(displayed)")
+                #endif
+                return
+            }
+            let keyframe = forceNextKeyframe
+            forceNextKeyframe = false
+            pushFrameLocked(image, timestampNs: stamp.value, forceKeyFrame: keyframe)
         default:
+            cancelSettleTimerLocked()
+            cancelDropRetryTimerLocked()
             firstPictureBuffer = nil
             lastPixelBuffer = nil
-            image = nil
-        }
-        guard let image else {
             #if !TAILREMOTE_RELEASE_APP
             trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),0,\(status),\(displayed)")
             #endif
             return
         }
-        lastSubmissionNs = stamp.value
-        let keyframe = forceNextKeyframe
-        forceNextKeyframe = false
-        transport.pushVideoFrame(image, timestampNs: stamp.value, forceKeyFrame: keyframe)
         #if !TAILREMOTE_RELEASE_APP
         trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),\(FrameTrace.nowMs),\(status),\(displayed)")
         #endif
@@ -283,6 +425,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         NSLog("Screen capture stopped: %@", error.localizedDescription)
+        stop()
         didStop?()
     }
 }

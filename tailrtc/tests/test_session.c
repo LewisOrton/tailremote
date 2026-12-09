@@ -398,7 +398,12 @@ static void run_session_scenario(int destroy_inside_callback)
         }
     }
     CHECK(rtp_received == 2);
-    tailrtc_get_stats(rtc, &st);
+    deadline = tailrtc_now_ms() + 500ULL;
+    do {
+        tailrtc_get_stats(rtc, &st);
+        if (st.packets_sent >= 2) break;
+        test_usleep(5000);
+    } while (tailrtc_now_ms() < deadline);
     CHECK(st.packets_sent == 2 && st.bytes_sent > 0 && st.frames_sent == 1 && st.keyframes_sent == 1);
 
     /* Step 3b: Send RTCP Generic NACK for first_orig_seq -> verify RFC 4588 RTX retransmission */
@@ -453,7 +458,12 @@ static void run_session_scenario(int destroy_inside_callback)
         }
     }
     CHECK(rtx_received == 1);
-    tailrtc_get_stats(rtc, &st);
+    deadline = tailrtc_now_ms() + 500ULL;
+    do {
+        tailrtc_get_stats(rtc, &st);
+        if (st.retransmitted_packets_sent >= 1u) break;
+        test_usleep(5000);
+    } while (tailrtc_now_ms() < deadline);
     CHECK(st.nack_count >= 1u && st.retransmitted_packets_sent == 1u && st.retransmitted_bytes_sent > 0u);
 
     /* Step 4: Peer sends DTLS close_notify -> on_disconnected MUST fire once BEFORE local teardown */
@@ -785,7 +795,12 @@ static void run_m3_audio_renegotiation_and_dc_scenario(void)
         }
     }
     CHECK(audio_pkts_received == 2);
-    tailrtc_get_stats(rtc, &st);
+    deadline = tailrtc_now_ms() + 500ULL;
+    do {
+        tailrtc_get_stats(rtc, &st);
+        if (st.audio_packets_sent >= 2u) break;
+        test_usleep(5000);
+    } while (tailrtc_now_ms() < deadline);
     CHECK(st.audio_packets_sent == 2u && st.audio_bytes_sent > 0u);
 
     /* Part C: Renegotiate offer to DISABLE audio -> verify audio_enabled clears & packets drop */

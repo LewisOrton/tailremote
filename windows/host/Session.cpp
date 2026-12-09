@@ -159,14 +159,14 @@ void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) 
     self->input_.receive(std::string_view(reinterpret_cast<const char*>(data), len));
 }
 
-void Session::startVideoLocked(VideoCodec codec) {
+void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile) {
     {
         std::lock_guard lock(videoMutex_);
         if (video_) return;
     }
     const int initialRate = std::min(startBitrate_, maxBitrate_);
     auto pipeline = std::make_unique<VideoPipeline>(
-        display_, stats, codec, initialRate,
+        display_, stats, codec, h264Profile, initialRate,
         [this](const EncodedPacket& p, uint32_t rtpTs90k) {
             if (!transport_ || !p.data || p.size == 0) return;
             tailrtc_video_frame_t vf{};
@@ -274,7 +274,8 @@ bool Session::answer(const std::string& offer, const std::string& ip, bool audio
         tailrtc_get_stats(transport_, &st);
         negotiatedCodec_ = st.negotiated_codec;
         const VideoCodec encCodec = (negotiatedCodec_ == TAILRTC_CODEC_H265) ? VideoCodec::H265 : VideoCodec::H264;
-        startVideoLocked(encCodec);
+        const H264Profile h264Profile = h264ProfileFromLevelId(st.negotiated_profile_level_id);
+        startVideoLocked(encCodec, h264Profile);
         syncAudioLocked(audio && st.audio_enabled != 0);
     } else {
         const std::string newUfrag = extractSdpAttr(offer, "a=ice-ufrag:");

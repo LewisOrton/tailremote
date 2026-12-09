@@ -792,6 +792,41 @@ final class HEVCLimitsTests: XCTestCase {
         XCTAssertEqual(missingSDP.maxBlocksPerFrame, CaptureLimits.hevcLevels[123]!.maxBlocksPerFrame)
         XCTAssertEqual(missingSDP.maxBlocksPerSecond, CaptureLimits.hevcLevels[123]!.maxBlocksPerSecond)
     }
+
+    func testFittedPixelSizeRespectsViewportMaxSize() {
+        let level6 = CaptureLimits.hevcLevels[183]!
+
+        // 5K HiDPI (5120x2880) downscaled to 3840x1600 ultrawide -> exact 16:9 fit 2816x1584
+        let ultrawide = MediaCapture.fittedPixelSize(width: 5120, height: 2880, fps: 60, limits: level6, maxSize: (3840, 1600))
+        XCTAssertEqual(ultrawide.0, 2816)
+        XCTAssertEqual(ultrawide.1, 1584)
+
+        // Preserves source 16:9 ratio when both viewport cap and HEVC level 5.0 (150) apply
+        let level5 = CaptureLimits.hevcLevels[150]!
+        let combined = MediaCapture.fittedPixelSize(width: 5120, height: 2880, fps: 60, limits: level5, maxSize: (3840, 1600))
+        XCTAssertEqual(combined.0, 2784)
+        XCTAssertEqual(combined.1, 1566)
+
+        // 5K HiDPI downscaled to 4K (3840x2160) -> exact 3840x2160
+        let fourK = MediaCapture.fittedPixelSize(width: 5120, height: 2880, fps: 60, limits: level6, maxSize: (3840, 2160))
+        XCTAssertEqual(fourK.0, 3840)
+        XCTAssertEqual(fourK.1, 2160)
+
+        // Exact match -> no downscale
+        let exact = MediaCapture.fittedPixelSize(width: 5120, height: 2880, fps: 60, limits: level6, maxSize: (5120, 2880))
+        XCTAssertEqual(exact.0, 5120)
+        XCTAssertEqual(exact.1, 2880)
+
+        // Smaller source -> never upscales
+        let noUpscale = MediaCapture.fittedPixelSize(width: 2560, height: 1440, fps: 60, limits: level6, maxSize: (3840, 2160))
+        XCTAssertEqual(noUpscale.0, 2560)
+        XCTAssertEqual(noUpscale.1, 1440)
+
+        // nil maxSize -> unchanged existing behavior
+        let uncapped = MediaCapture.fittedPixelSize(width: 5120, height: 2880, fps: 60, limits: level6, maxSize: nil)
+        XCTAssertEqual(uncapped.0, 5120)
+        XCTAssertEqual(uncapped.1, 2880)
+    }
 }
 
 // MARK: - WakeOnLANTests
@@ -1092,5 +1127,85 @@ final class WakeOnLANTests: XCTestCase {
 
         XCTAssertEqual(SettingsStore.loadLanguage(from: url), "ja")
         XCTAssertEqual(WakeOnLAN.loadCachedPeers(from: url)["node-1"]?.mac, "10:20:30:40:50:60")
+    }
+}
+
+// MARK: - ViewerBrowserSelectionTests
+
+final class ViewerBrowserSelectionTests: XCTestCase {
+    private let viewerURL = URL(string: "https://peer.tailnet.ts.net:7443")!
+    private let chromeURL = URL(fileURLWithPath: "/Applications/Google Chrome.app")
+    private let chromeBetaURL = URL(fileURLWithPath: "/Applications/Google Chrome Beta.app")
+    private let edgeURL = URL(fileURLWithPath: "/Applications/Microsoft Edge.app")
+    private let safariURL = URL(fileURLWithPath: "/Applications/Safari.app")
+    private let firefoxURL = URL(fileURLWithPath: "/Applications/Firefox.app")
+
+    private func bundleID(for appURL: URL) -> String? {
+        switch appURL {
+        case chromeURL: return "com.google.Chrome"
+        case chromeBetaURL: return "com.google.Chrome.beta"
+        case edgeURL: return "com.microsoft.edgemac"
+        case safariURL: return "com.apple.Safari"
+        case firefoxURL: return "org.mozilla.firefox"
+        default: return nil
+        }
+    }
+
+    func testPrioritizesChromeOverSafariDefault() {
+        let target = AppDelegate.resolveViewerAppModeTarget(
+            for: viewerURL,
+            appURLForBundleID: { $0 == "com.google.Chrome" ? self.chromeURL : nil },
+            defaultAppURL: { _ in self.safariURL },
+            bundleIDForAppURL: bundleID(for:)
+        )
+        XCTAssertEqual(target?.appURL, chromeURL)
+        XCTAssertEqual(target?.bundleID, "com.google.Chrome")
+    }
+
+    func testPrioritizesChromeOverEdgeDefault() {
+        let target = AppDelegate.resolveViewerAppModeTarget(
+            for: viewerURL,
+            appURLForBundleID: { $0 == "com.google.Chrome" ? self.chromeURL : nil },
+            defaultAppURL: { _ in self.edgeURL },
+            bundleIDForAppURL: bundleID(for:)
+        )
+        XCTAssertEqual(target?.appURL, chromeURL)
+        XCTAssertEqual(target?.bundleID, "com.google.Chrome")
+    }
+
+    func testKeepsChromeBetaWhenItIsSystemDefault() {
+        let target = AppDelegate.resolveViewerAppModeTarget(
+            for: viewerURL,
+            appURLForBundleID: {
+                if $0 == "com.google.Chrome" { return self.chromeURL }
+                if $0 == "com.google.Chrome.beta" { return self.chromeBetaURL }
+                return nil
+            },
+            defaultAppURL: { _ in self.chromeBetaURL },
+            bundleIDForAppURL: bundleID(for:)
+        )
+        XCTAssertEqual(target?.appURL, chromeBetaURL)
+        XCTAssertEqual(target?.bundleID, "com.google.Chrome.beta")
+    }
+
+    func testFallsBackToDefaultChromiumWhenChromeNotInstalled() {
+        let target = AppDelegate.resolveViewerAppModeTarget(
+            for: viewerURL,
+            appURLForBundleID: { _ in nil },
+            defaultAppURL: { _ in self.edgeURL },
+            bundleIDForAppURL: bundleID(for:)
+        )
+        XCTAssertEqual(target?.appURL, edgeURL)
+        XCTAssertEqual(target?.bundleID, "com.microsoft.edgemac")
+    }
+
+    func testReturnsNilWhenChromeNotInstalledAndDefaultIsNonChromium() {
+        let target = AppDelegate.resolveViewerAppModeTarget(
+            for: viewerURL,
+            appURLForBundleID: { _ in nil },
+            defaultAppURL: { _ in self.firefoxURL },
+            bundleIDForAppURL: bundleID(for:)
+        )
+        XCTAssertNil(target)
     }
 }

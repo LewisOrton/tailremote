@@ -16,7 +16,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 struct Candidate { std::string name, label; ComPtr<ID3D11Device> device; };
 struct Measured { Candidate candidate; EncoderMetrics metrics; };
-using CacheKey = std::tuple<LONG, DWORD, int, int, int, VideoCodec>;
+using CacheKey = std::tuple<LONG, DWORD, int, int, int, VideoCodec, H264Profile>;
 std::mutex cacheMutex;
 std::map<CacheKey, std::string> cache;
 
@@ -61,7 +61,7 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, bool onCaptureGpu, 
 
 std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, VideoCodec codec, int fps, int bitrate,
                                       std::string& implementation, const std::vector<std::string>& failed,
-                                      std::string* err) {
+                                      std::string* err, H264Profile h264Profile) {
     ComPtr<ID3D11Device> source;
     sample->GetDevice(&source);
     D3D11_TEXTURE2D_DESC desc{};
@@ -72,12 +72,12 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
     if (!setHrError(dxgi->GetAdapter(&adapter), "Identify capture adapter", err)) return nullptr;
     DXGI_ADAPTER_DESC info{};
     if (!setHrError(adapter->GetDesc(&info), "Read capture adapter", err)) return nullptr;
-    CacheKey key{info.AdapterLuid.HighPart, info.AdapterLuid.LowPart, int(desc.Width), int(desc.Height), fps, codec};
+    CacheKey key{info.AdapterLuid.HighPart, info.AdapterLuid.LowPart, int(desc.Width), int(desc.Height), fps, codec, h264Profile};
     std::string cached;
     { std::lock_guard lock(cacheMutex); if (auto i = cache.find(key); i != cache.end()) cached = i->second; }
     auto open = [&](const Candidate& choice, std::string* openErr) -> std::unique_ptr<Encoder> {
         auto enc = std::make_unique<Encoder>();
-        if (!enc->open(source.Get(), choice.name, desc.Width, desc.Height, fps, bitrate, choice.device.Get(), openErr))
+        if (!enc->open(source.Get(), choice.name, desc.Width, desc.Height, fps, bitrate, choice.device.Get(), openErr, h264Profile))
             return nullptr;
         return enc;
     };

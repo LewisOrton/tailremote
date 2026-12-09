@@ -54,6 +54,20 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor var onDataChannelOpen: ((String) -> Void)?
     @MainActor var onDataChannelMessage: ((Data) -> Void)?
 
+    private var _onFrameDropped: (() -> Void)?
+    private var _onKeyframeRequest: (() -> Void)?
+    private var lastKeyframeRequestCallbackNs: UInt64 = 0
+
+    var onFrameDropped: (() -> Void)? {
+        get { keyFrameLock.withLock { _onFrameDropped } }
+        set { keyFrameLock.withLock { _onFrameDropped = newValue } }
+    }
+
+    var onKeyframeRequest: (() -> Void)? {
+        get { keyFrameLock.withLock { _onKeyframeRequest } }
+        set { keyFrameLock.withLock { _onKeyframeRequest = newValue } }
+    }
+
     var rtc: OpaquePointer?
     private var callbackBox: TailRTCCallbackBox?
     private var callbackBoxPtr: Unmanaged<TailRTCCallbackBox>?
@@ -70,6 +84,7 @@ final class TailRTCSession: MediaTransportSession {
         let session: VTCompressionSession
         let callbackBox: TailRTCCallbackBox
         let callbackBoxRef: Unmanaged<TailRTCCallbackBox>
+        let isLowLatencyRateControl: Bool
 
         func invalidateAndRelease() {
             callbackBox.detach()
@@ -78,17 +93,30 @@ final class TailRTCSession: MediaTransportSession {
         }
     }
 
+    struct VideoStats {
+        var width: Int = 0
+        var height: Int = 0
+        var framesEncoded: Int = 0
+        var firstFrameUptimeNs: UInt64 = 0
+        var lastFrameUptimeNs: UInt64 = 0
+        var encoderDisplayName: String = "VideoToolbox Low Latency"
+    }
+
     private static let logger = Logger(subsystem: "com.reddawn.tailremote", category: "TailRTC")
     private static let maxPendingInboundDCBytes = 4 * 1024 * 1024
     private static let maxPendingInboundDCItems: Int = 256
 
     let encodeLock = NSLock()
+    let packetizeLock = NSLock()
     let audioLock = NSLock()
     private let inboundDCLock = NSLock()
     let keyFrameLock = NSLock()
     let bitrateLock = NSLock()
+    let statsLock = OSAllocatedUnfairLock(initialState: VideoStats())
     private let pacerActive = OSAllocatedUnfairLock(initialState: false)
     var isClosed = false
+    var packetizeRTC: OpaquePointer?
+    var audioRTC: OpaquePointer?
     var opusEncoder: AudioToolboxOpusEncoder?
     var audioRtpTimestamp: UInt32 = 0
     var lastAudioHostTimeNs: UInt64 = 0
@@ -99,21 +127,17 @@ final class TailRTCSession: MediaTransportSession {
     var vtHeight: Int32 = 0
     var targetFps: Int = 30
     var lastEncodeTimestampNs: Int64 = 0
-    var smoothedEncodeFps: Double = 30.0
     var appliedExpectedFps: Int = 30
+    var isPostStopSettle: Bool = false
     var targetBitrateBps: Int = 4_000_000
     var maxBitrateCapBps: Int = 25_000_000
     var fixedBenchmarkBitrateBps: Int?
     var pendingBitrateBps: Int?
     var isHEVC: Bool = false
     var profileLevel: CFString = kVTProfileLevel_H264_High_5_0
-    private var encoderDisplayName: String = "VideoToolbox Low Latency"
     var pendingKeyFrame = false
+    private var cachedRttMs: Double = 0
     var contiguousScratch: [UInt8] = []
-
-    var framesEncoded: Int = 0
-    var firstFrameUptimeNs: UInt64 = 0
-    var lastFrameUptimeNs: UInt64 = 0
 
     @MainActor
     init(useSystemAudioCapture: Bool = true) throws {
@@ -144,14 +168,13 @@ final class TailRTCSession: MediaTransportSession {
             guard let userData else { return }
             let box = Unmanaged<TailRTCCallbackBox>.fromOpaque(userData).takeUnretainedValue()
             guard let session = box.session else { return }
-            session.keyFrameLock.withLock {
-                session.pendingKeyFrame = true
-            }
+            session.handleKeyframeRequestFromC()
         }
         cfg.on_target_bitrate = { userData, bps in
             guard let userData else { return }
             let box = Unmanaged<TailRTCCallbackBox>.fromOpaque(userData).takeUnretainedValue()
             guard let session = box.session else { return }
+            session.refreshCachedRttFromIOThread()
             session.enqueueTargetBitrate(Int(bps))
         }
         cfg.on_datachannel_open = { userData, labelPtr in
@@ -204,6 +227,8 @@ final class TailRTCSession: MediaTransportSession {
             throw MediaError("Failed to initialize TailRTC engine.")
         }
         self.rtc = created
+        self.packetizeRTC = created
+        self.audioRTC = created
         pacerActive.withLock { $0 = true }
         HTTPTransferPacer.shared.sessionStarted()
     }
@@ -211,6 +236,10 @@ final class TailRTCSession: MediaTransportSession {
     deinit {
         endPacerSessionIfNeeded()
         callbackBox?.detach()
+        keyFrameLock.withLock {
+            _onFrameDropped = nil
+            _onKeyframeRequest = nil
+        }
         if let rtc {
             tailrtc_destroy(rtc)
         }
@@ -233,6 +262,46 @@ final class TailRTCSession: MediaTransportSession {
 
     func armKeyFrame() {
         keyFrameLock.withLock { pendingKeyFrame = true }
+    }
+
+    func notifyFrameDropped() {
+        let callback = keyFrameLock.withLock { _onFrameDropped }
+        callback?()
+    }
+
+    private func updateCachedRttMs(_ rttMs: Double) {
+        guard rttMs > 0 else { return }
+        keyFrameLock.withLock { cachedRttMs = rttMs }
+    }
+
+    private func refreshCachedRttFromIOThread() {
+        // Called only from on_target_bitrate (io_thread), never from tailrtc_send_video_frame_ex.
+        let rttMs: Double = packetizeLock.withLock {
+            guard let activeRTC = self.packetizeRTC else { return 0.0 }
+            var st = tailrtc_stats_t()
+            tailrtc_get_stats(activeRTC, &st)
+            return st.rtt_ms
+        }
+        updateCachedRttMs(rttMs)
+    }
+
+    private func handleKeyframeRequestFromC() {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        // Read cachedRttMs under keyFrameLock (leaf lock) ONLY — never acquire packetizeLock here,
+        // because tailrtc_send_video_frame_ex() can invoke on_request_keyframe synchronously while
+        // packetizeLock is already held on the VT encoder callback thread.
+        let callback: (() -> Void)? = keyFrameLock.withLock {
+            let minIntervalNs = max(
+                250_000_000,
+                min(800_000_000, UInt64(max(0.0, cachedRttMs) * 4.0) * 1_000_000)
+            )
+            guard lastKeyframeRequestCallbackNs == 0 ||
+                  nowNs &- lastKeyframeRequestCallbackNs >= minIntervalNs else { return nil }
+            pendingKeyFrame = true
+            lastKeyframeRequestCallbackNs = nowNs
+            return _onKeyframeRequest
+        }
+        callback?()
     }
 
     @MainActor
@@ -387,7 +456,9 @@ final class TailRTCSession: MediaTransportSession {
             self.isHEVC = negotiatedHEVC
             self.targetFps = max(1, options.fps)
             self.profileLevel = resolvedProfile
-            self.encoderDisplayName = encName
+        }
+        statsLock.withLock { stats in
+            stats.encoderDisplayName = encName
         }
         keyFrameLock.withLock {
             self.pendingKeyFrame = true
@@ -438,12 +509,11 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor
     func updateStream(maxBitrateMbps: Int?, updateBitrate: Bool, fps: Int?) -> Bool {
         guard !closed, negotiationComplete else { return false }
-        let activeRTC: OpaquePointer? = encodeLock.withLock {
-            if let fps, fps > 0 {
+        let activeRTC = rtc
+        if let fps, fps > 0 {
+            encodeLock.withLock {
                 targetFps = fps
-                smoothedEncodeFps = min(smoothedEncodeFps, Double(fps))
             }
-            return rtc
         }
         var shouldUpdateLimits = false
         var newCapBps = 0
@@ -473,9 +543,7 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor
     @discardableResult
     func sendDataChannelText(_ text: String) -> Bool {
-        guard !closed else { return false }
-        let activeRTC: OpaquePointer? = encodeLock.withLock { isClosed ? nil : rtc }
-        guard let activeRTC else { return false }
+        guard !closed, let activeRTC = rtc else { return false }
         let utf8 = Array(text.utf8)
         if utf8.isEmpty {
             return tailrtc_send_datachannel(activeRTC, "", 0) == 0
@@ -488,12 +556,12 @@ final class TailRTCSession: MediaTransportSession {
     }
 
     private func encoderSnapshot() -> (width: Int, height: Int, frames: Int, fps: Double, name: String) {
-        encodeLock.withLock {
-            let elapsedSec = lastFrameUptimeNs > firstFrameUptimeNs
-                ? Double(lastFrameUptimeNs - firstFrameUptimeNs) / 1_000_000_000.0
+        statsLock.withLock { st in
+            let elapsedSec = st.lastFrameUptimeNs > st.firstFrameUptimeNs
+                ? Double(st.lastFrameUptimeNs - st.firstFrameUptimeNs) / 1_000_000_000.0
                 : 0.0
-            let avgFps = elapsedSec > 0.05 ? Double(framesEncoded) / elapsedSec : 0.0
-            return (Int(vtWidth), Int(vtHeight), framesEncoded, avgFps, encoderDisplayName)
+            let avgFps = elapsedSec > 0.05 ? Double(st.framesEncoded) / elapsedSec : 0.0
+            return (st.width, st.height, st.framesEncoded, avgFps, st.encoderDisplayName)
         }
     }
 
@@ -512,6 +580,7 @@ final class TailRTCSession: MediaTransportSession {
         }
         var st = tailrtc_stats_t()
         tailrtc_get_stats(rtc, &st)
+        updateCachedRttMs(st.rtt_ms)
         let encSnap = encoderSnapshot()
         return MediaTransportSessionSnapshot(
             connectionState: st.connected != 0 ? "connected" : "connecting",
@@ -529,6 +598,7 @@ final class TailRTCSession: MediaTransportSession {
         guard !closed, let rtc else { return [:] }
         var st = tailrtc_stats_t()
         tailrtc_get_stats(rtc, &st)
+        updateCachedRttMs(st.rtt_ms)
         let encSnap = encoderSnapshot()
         let currentTargetBps = bitrateLock.withLock { targetBitrateBps }
 
@@ -570,16 +640,26 @@ final class TailRTCSession: MediaTransportSession {
         pendingConnectedCallback = false
         disableAudioPipeline()
 
-        let (encoderToInvalidate, activeRTC): (OwnedVTEncoder?, OpaquePointer?) = encodeLock.withLock {
+        audioLock.withLock {
+            audioRTC = nil
+        }
+        let encoderToInvalidate: OwnedVTEncoder? = encodeLock.withLock {
             isClosed = true
             let enc = vtEncoder
             vtEncoder = nil
-            let r = rtc
-            rtc = nil
-            return (enc, r)
+            return enc
         }
         encoderToInvalidate?.invalidateAndRelease()
+        packetizeLock.withLock {
+            packetizeRTC = nil
+        }
+        let activeRTC = rtc
+        rtc = nil
         callbackBox?.detach()
+        keyFrameLock.withLock {
+            _onFrameDropped = nil
+            _onKeyframeRequest = nil
+        }
         if let activeRTC {
             tailrtc_destroy(activeRTC)
         }

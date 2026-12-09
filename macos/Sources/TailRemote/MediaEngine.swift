@@ -93,7 +93,7 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hevcLevel: Int? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, switchDirection: Bool, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -148,7 +148,7 @@ final class MediaEngine {
                 fixedBenchmarkBitrateBps: fixedRateBps
             )
             let result = try await transport.negotiateOffer(options) { limits in
-                session.startPreparing(displayID: displayID, fps: fps, limits: limits, showCursor: showCursor)
+                session.startPreparing(displayID: displayID, fps: fps, limits: limits, maxSize: maxCaptureSize, showCursor: showCursor)
             }
             guard sessions[id] != nil else { throw MediaError("Session closed.") }
             return (id, result.sdp)
@@ -289,11 +289,11 @@ private final class ActiveSession {
         return try await task.value
     }
 
-    func startPreparing(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits, showCursor: Bool) {
+    func startPreparing(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits, maxSize: (width: Int, height: Int)? = nil, showCursor: Bool) {
         prepareTask = Task { @MainActor [weak self] in
             guard let self, !self.closed else { throw MediaError("Session closed.") }
             do {
-                try await self.capture.prepare(displayID: displayID, fps: fps, limits: limits, showCursor: showCursor)
+                try await self.capture.prepare(displayID: displayID, fps: fps, limits: limits, maxSize: maxSize, showCursor: showCursor)
                 guard !self.closed, let stream = self.capture.stream else { throw MediaError("Session closed.") }
                 try await stream.startCapture()
                 if self.closed {
@@ -322,6 +322,13 @@ private final class ActiveSession {
 
     func wireCallbacks() {
         capture.didStop = { [weak self] in self?.didFinish?() }
+        let capture = self.capture
+        transport.onFrameDropped = { [weak capture] in
+            capture?.noteFrameDropped()
+        }
+        transport.onKeyframeRequest = { [weak capture] in
+            capture?.requestKeyframe()
+        }
         transport.onConnected = { [weak self] in
             guard let self, !self.closed, !self.connected else { return }
             self.connected = true
@@ -363,6 +370,7 @@ private final class ActiveSession {
         cursorTask?.cancel()
         cursorTask = nil
         controls.releaseHeld()
+        capture.stop()
         transport.close()
         if captureStarted, let stream = capture.stream {
             captureStarted = false
