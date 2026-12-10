@@ -206,7 +206,7 @@ func configureAICopyButton(_ button: ModernButton, copied: Bool, lang: AppLangua
 
 // MARK: - Port Editor Popover
 
-final class PortEditorViewController: NSViewController, NSTextFieldDelegate {
+final class PortEditorViewController: NSViewController {
     private let initialPort: UInt16
     private let onApplyPort: (UInt16) async -> String?
     private let onDismiss: () -> Void
@@ -241,7 +241,9 @@ final class PortEditorViewController: NSViewController, NSTextFieldDelegate {
         textField.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
         textField.placeholderString = "7444"
         textField.stringValue = String(initialPort)
-        textField.delegate = self
+        textField.target = self
+        textField.action = #selector(submitDraftAction(_:))
+        (textField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false
         textField.pinSize(width: 96)
 
         applyButton.configure(title: lang.t("direct.portApply"))
@@ -269,12 +271,8 @@ final class PortEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            submitDraft()
-            return true
-        }
-        return false
+    @objc private func submitDraftAction(_ sender: Any?) {
+        submitDraft()
     }
 
     private func submitDraft() {

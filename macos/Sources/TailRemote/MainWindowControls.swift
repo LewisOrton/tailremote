@@ -232,7 +232,7 @@ struct IconBadge {
 // MARK: - HubActionControl & ModernButton
 
 /// Accessible, keyboard-focusable control used for all custom clickable controls in the Hub.
-class HubActionControl: NSControl, NSAccessibilityButton {
+class HubActionControl: NSControl {
     var onClick: (() -> Void)?
     var customAccessibilityRole: NSAccessibility.Role = .button
     var customAccessibilityLabel: String?

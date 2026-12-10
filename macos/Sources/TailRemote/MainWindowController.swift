@@ -40,7 +40,7 @@ private final class HubWindow: NSWindow {
 }
 
 @MainActor
-final class MainWindowController: NSObject, NSWindowDelegate {
+final class MainWindowController: NSObject {
     let model: HubViewModel
     private var window: HubWindow?
     private var pollTimer: Timer?
@@ -51,6 +51,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     init(model: HubViewModel) {
         self.model = model
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     func show(refreshPeers shouldRefresh: Bool = true) {
@@ -71,7 +75,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             win.contentMinSize = NSSize(width: HubTheme.windowWidth, height: HubTheme.minHeight)
             win.contentMaxSize = NSSize(width: HubTheme.windowWidth, height: HubTheme.maxManualHeight)
             win.center()
-            win.delegate = self
+            let nc = NotificationCenter.default
+            nc.addObserver(self, selector: #selector(windowDidResize(_:)), name: NSWindow.didResizeNotification, object: win)
+            nc.addObserver(self, selector: #selector(windowDidEndLiveResize(_:)), name: NSWindow.didEndLiveResizeNotification, object: win)
+            nc.addObserver(self, selector: #selector(windowDidBecomeKey(_:)), name: NSWindow.didBecomeKeyNotification, object: win)
+            nc.addObserver(self, selector: #selector(windowWillStartLiveResize(_:)), name: NSWindow.willStartLiveResizeNotification, object: win)
+            nc.addObserver(self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: win)
             win.repositionTrafficLights()
             window = win
             fitWindowHeight(to: controller.naturalContentHeight())
@@ -90,15 +99,15 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowDidResize(_ notification: Notification) {
+    @objc private func windowDidResize(_ notification: Notification) {
         window?.repositionTrafficLights()
     }
 
-    func windowDidEndLiveResize(_ notification: Notification) {
+    @objc private func windowDidEndLiveResize(_ notification: Notification) {
         window?.repositionTrafficLights()
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
+    @objc private func windowDidBecomeKey(_ notification: Notification) {
         model.refreshLocal()
         if suppressNextBecomeKeyRefresh {
             suppressNextBecomeKeyRefresh = false
@@ -110,7 +119,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowWillStartLiveResize(_ notification: Notification) {
+    @objc private func windowWillStartLiveResize(_ notification: Notification) {
         userResized = true
     }
 
@@ -141,7 +150,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func windowWillClose(_ notification: Notification) {
+    @objc private func windowWillClose(_ notification: Notification) {
         pollTimer?.invalidate()
         pollTimer = nil
         peerTimer?.invalidate()

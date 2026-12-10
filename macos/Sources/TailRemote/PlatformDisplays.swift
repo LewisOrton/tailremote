@@ -61,11 +61,18 @@ final class PlatformDisplays {
         file = settingsURL ?? support.appending(path: "TailRemote/settings.json")
     }
 
-    func restoreVirtual() async throws {
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
+    @inline(never)
+    private func loadSavedVirtualSpec() throws -> VirtualSpec? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
         let dict = try JSONObject.decode(Data(contentsOf: file))
         settings = Settings(dictionary: dict)
-        if let spec = settings.virtualDisplay { try await apply(spec) }
+        return settings.virtualDisplay
+    }
+
+    func restoreVirtual() async throws {
+        if let spec = try loadSavedVirtualSpec() {
+            try await apply(spec)
+        }
     }
 
     func setVirtual(width: Int, height: Int, hiDPI: Bool) async throws {
@@ -88,14 +95,18 @@ final class PlatformDisplays {
         monitor = nil
     }
 
-    private func apply(_ spec: VirtualSpec) async throws {
+    @inline(never)
+    private func prepareVirtualApply(_ spec: VirtualSpec) throws -> (
+        display: TVVirtualMonitor,
+        bounds: [CGDirectDisplayID: CGRect],
+        savedModes: [CGDirectDisplayID: CGDisplayMode],
+        origin: CGPoint
+    ) {
         let limit = spec.hiDPI ? 4096 : 8192
         guard (1...limit).contains(spec.width), (1...limit).contains(spec.height) else {
             throw PlatformError("Display dimensions must be between 1 and \(limit) pixels per side.")
         }
         guard !configuringVirtual else { throw PlatformError("A virtual display change is in progress.", status: 409) }
-        configuringVirtual = true
-        defer { configuringVirtual = false }
         let desktop = NSScreen.screens.compactMap(\.platformDisplayID).filter { $0 != monitor?.displayID }
         var bounds: [CGDirectDisplayID: CGRect] = [:]
         var savedModes: [CGDirectDisplayID: CGDisplayMode] = [:]
@@ -111,35 +122,55 @@ final class PlatformDisplays {
               display.configure(width: UInt(spec.width), height: UInt(spec.height), hiDPI: spec.hiDPI) else {
             throw PlatformError("macOS could not activate the requested virtual display mode.")
         }
-        let id = display.displayID
-        func extend() throws {
-            var config: CGDisplayConfigRef?
-            guard CGBeginDisplayConfiguration(&config) == .success else { throw PlatformError("Cannot configure displays.") }
-            // A mirrored secondary is online but absent from NSScreen.screens.
-            for other in onlineDisplays() where CGDisplayMirrorsDisplay(other) == id {
-                CGConfigureDisplayMirrorOfDisplay(config, other, kCGNullDirectDisplay)
-                if let position = bounds[other]?.origin {
-                    CGConfigureDisplayOrigin(config, other, Int32(position.x), Int32(position.y))
-                }
-            }
-            CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
-            CGConfigureDisplayOrigin(config, id, Int32(origin.x), Int32(origin.y))
-            guard CGCompleteDisplayConfiguration(config, .forSession) == .success else {
-                throw PlatformError("Could not extend the desktop onto the virtual display.")
+        return (display, bounds, savedModes, origin)
+    }
+
+    @inline(never)
+    private func extendDisplay(_ id: CGDirectDisplayID, origin: CGPoint, bounds: [CGDirectDisplayID: CGRect]) throws {
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success else { throw PlatformError("Cannot configure displays.") }
+        // A mirrored secondary is online but absent from NSScreen.screens.
+        for other in onlineDisplays() where CGDisplayMirrorsDisplay(other) == id {
+            CGConfigureDisplayMirrorOfDisplay(config, other, kCGNullDirectDisplay)
+            if let position = bounds[other]?.origin {
+                CGConfigureDisplayOrigin(config, other, Int32(position.x), Int32(position.y))
             }
         }
+        CGConfigureDisplayMirrorOfDisplay(config, id, kCGNullDirectDisplay)
+        CGConfigureDisplayOrigin(config, id, Int32(origin.x), Int32(origin.y))
+        guard CGCompleteDisplayConfiguration(config, .forSession) == .success else {
+            throw PlatformError("Could not extend the desktop onto the virtual display.")
+        }
+    }
+
+    @inline(never)
+    private func restoreSavedModes(_ savedModes: [CGDirectDisplayID: CGDisplayMode]) {
+        for (pid, savedMode) in savedModes {
+            if let current = CGDisplayCopyDisplayMode(pid),
+               current.ioDisplayModeID != savedMode.ioDisplayModeID {
+                _ = CGDisplaySetDisplayMode(pid, savedMode, nil)
+            }
+        }
+    }
+
+    private func apply(_ spec: VirtualSpec) async throws {
+        let prepared = try prepareVirtualApply(spec)
+        configuringVirtual = true
+        defer { configuringVirtual = false }
+        let display = prepared.display
+        let id = display.displayID
         // The layout transaction lets WindowServer publish the new display modes.
-        try extend()
+        try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds)
         var mode = try await publishedMode(for: spec, on: id)
         // WindowServer can restore a saved mirror relationship when the mode appears,
         // which causes CGDisplaySetDisplayMode to fail until un-mirrored.
-        if CGDisplayIsInMirrorSet(id) != 0 { try extend() }
+        if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
         if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != mode.ioDisplayModeID {
             var lastResult: CGError = .success
             for attempt in 0..<5 {
                 if attempt > 0 {
                     try await Task.sleep(nanoseconds: 100_000_000)
-                    if CGDisplayIsInMirrorSet(id) != 0 { try extend() }
+                    if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
                     mode = try await publishedMode(for: spec, on: id)
                     if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID == mode.ioDisplayModeID {
                         lastResult = .success
@@ -154,15 +185,10 @@ final class PlatformDisplays {
             }
         }
         // WindowServer can restore a saved mirror relationship when the mode appears.
-        if CGDisplayIsInMirrorSet(id) != 0 { try extend() }
+        if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
         // WindowServer remembers display modes per display-set combination and can revert
         // a physical display's custom resolution when the virtual display comes online.
-        for (pid, savedMode) in savedModes {
-            if let current = CGDisplayCopyDisplayMode(pid),
-               current.ioDisplayModeID != savedMode.ioDisplayModeID {
-                _ = CGDisplaySetDisplayMode(pid, savedMode, nil)
-            }
-        }
+        restoreSavedModes(prepared.savedModes)
         monitor = display
     }
 

@@ -281,6 +281,7 @@ final class AppUpdater {
         }
     }
 
+    @inline(never)
     private func release(from manifest: UpdateManifest) -> UpdateRelease? {
         guard SemVer.isNewer(manifest.version, than: currentVersion),
               let asset = manifest.assetForCurrentMac(),
@@ -312,25 +313,17 @@ final class AppUpdater {
                 defer { try? FileManager.default.removeItem(at: zipURL) }
 
                 self.state = .verifying
-                try await Task.detached(priority: .userInitiated) {
-                    try Self.verifySHA256(fileURL: zipURL, expectedHex: release.sha256)
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256)
                 }.value
-
-                let stageDir = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
                 var helperLaunched = false
                 defer {
-                    if !helperLaunched { try? FileManager.default.removeItem(at: stageDir) }
+                    if !helperLaunched { try? FileManager.default.removeItem(at: staged.stageDir) }
                 }
-
-                let extractedApp = try await Task.detached(priority: .userInitiated) {
-                    try Self.extractAndVerifyApp(zipURL: zipURL, into: stageDir)
-                }.value
 
                 try Self.checkInstallWritable()
                 self.state = .installing
-                try Self.launchSwapHelper(newAppURL: extractedApp, stageDir: stageDir)
+                try Self.launchSwapHelper(newAppURL: staged.extractedApp, stageDir: staged.stageDir)
                 helperLaunched = true
                 try await Task.sleep(for: .milliseconds(150))
                 NSApp.terminate(nil)
@@ -345,6 +338,7 @@ final class AppUpdater {
 
     // MARK: - Alerts
 
+    @inline(never)
     private func showInfoAlert(title: String, body: String) {
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -355,30 +349,23 @@ final class AppUpdater {
         NonModalAlert.present(alert, tag: "update-info")
     }
 
+    @inline(never)
     private func showErrorAlert(title: String, summary: String, rawError: String, context: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = summary
-        let okButton = alert.addButton(withTitle: AppLanguage.t("update.ok"))
-        okButton.keyEquivalent = "\r"
-        alert.addButton(withTitle: AppLanguage.t("ai.copy"))
-        let status = "currentVersion=\(currentVersion), manifestURL=\(Self.manifestURL.absoluteString)"
-        NonModalAlert.present(alert, tag: "update-error", onButton: { response, button in
-            guard response == .alertSecondButtonReturn else { return false }
-            AITroubleshoot.copyPrompt(context: context, error: rawError, status: status)
-            alert.informativeText = AppLanguage.t("ai.copied")
-            button.title = AppLanguage.t("share.copied")
-            button.isEnabled = false
-            return true
-        })
+        NonModalAlert.presentError(
+            tag: "update-error",
+            title: title,
+            summary: summary,
+            context: context,
+            rawError: rawError,
+            status: "currentVersion=\(currentVersion), manifestURL=\(Self.manifestURL.absoluteString)"
+        )
     }
 }
 
 /// Presents an `NSAlert` without calling `runModal()`, avoiding nested modal run-loops
 /// that freeze Swift Concurrency's `@MainActor` executor (and thus HTTP / stats / CLI).
 @MainActor
-final class NonModalAlert: NSObject, NSWindowDelegate {
+final class NonModalAlert: NSObject {
     private static var active: [NonModalAlert] = []
     private let alert: NSAlert
     private let tag: String?
@@ -397,6 +384,32 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
         self.onButton = onButton
         self.onResponse = onResponse
         super.init()
+    }
+
+    @inline(never)
+    static func presentError(
+        tag: String,
+        title: String,
+        summary: String,
+        context: String,
+        rawError: String,
+        status: String
+    ) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = summary
+        let okButton = alert.addButton(withTitle: AppLanguage.t("update.ok"))
+        okButton.keyEquivalent = "\r"
+        alert.addButton(withTitle: AppLanguage.t("ai.copy"))
+        present(alert, tag: tag, onButton: { response, button in
+            guard response == .alertSecondButtonReturn else { return false }
+            AITroubleshoot.copyPrompt(context: context, error: rawError, status: status)
+            alert.informativeText = AppLanguage.t("ai.copied")
+            button.title = AppLanguage.t("share.copied")
+            button.isEnabled = false
+            return true
+        })
     }
 
     static func present(
@@ -424,7 +437,12 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
             button.tag = index < responses.count ? responses[index].rawValue : (1000 + index)
         }
         let window = alert.window
-        window.delegate = controller
+        NotificationCenter.default.addObserver(
+            controller,
+            selector: #selector(windowWillClose(_:)),
+            name: NSWindow.willCloseNotification,
+            object: window
+        )
         window.level = .floating
         window.center()
         NSApp.activate(ignoringOtherApps: true)
@@ -440,17 +458,21 @@ final class NonModalAlert: NSObject, NSWindowDelegate {
         finish(response)
     }
 
-    func windowWillClose(_ notification: Notification) {
+    @objc private func windowWillClose(_ notification: Notification) {
         finish(.cancel)
     }
 
     private func finish(_ response: NSApplication.ModalResponse) {
         guard !completed else { return }
         completed = true
-        alert.window.delegate = nil
+        NotificationCenter.default.removeObserver(self)
         alert.window.close()
         Self.active.removeAll { $0 === self }
         onResponse(response)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 }
 
@@ -499,84 +521,81 @@ extension AppUpdater {
         url: URL,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> URL {
-        final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-            private let lock = NSLock()
-            private var continuation: CheckedContinuation<URL, Error>?
-            private let onProgress: @Sendable (Double) -> Void
-            private var lastReport = Date.distantPast
-            private var movedURL: URL?
-
-            init(continuation: CheckedContinuation<URL, Error>, onProgress: @escaping @Sendable (Double) -> Void) {
-                self.continuation = continuation
-                self.onProgress = onProgress
-            }
-
-            private func finish(_ result: Result<URL, Error>) {
-                let cont: CheckedContinuation<URL, Error>? = lock.withLock {
-                    defer { continuation = nil }
-                    return continuation
-                }
-                cont?.resume(with: result)
-            }
-
-            func urlSession(
-                _ session: URLSession,
-                downloadTask: URLSessionDownloadTask,
-                didWriteData bytesWritten: Int64,
-                totalBytesWritten: Int64,
-                totalBytesExpectedToWrite: Int64
-            ) {
-                guard totalBytesExpectedToWrite > 0 else { return }
-                let now = Date()
-                let shouldReport = lock.withLock { () -> Bool in
-                    guard now.timeIntervalSince(lastReport) >= 0.12 else { return false }
-                    lastReport = now
-                    return true
-                }
-                if shouldReport {
-                    onProgress(min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-                }
-            }
-
-            func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-                if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                    finish(.failure(NSError(domain: "TailRemoteUpdater", code: 3, userInfo: [
-                        NSLocalizedDescriptionKey: "Download failed with HTTP status \(http.statusCode)."
-                    ])))
-                    return
-                }
-                let dest = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("TailRemote-download-\(UUID().uuidString).zip")
-                do {
-                    try FileManager.default.moveItem(at: location, to: dest)
-                    lock.withLock { movedURL = dest }
-                    onProgress(1.0)
-                    finish(.success(dest))
-                } catch {
-                    finish(.failure(error))
-                }
-            }
-
-            func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-                if let error {
-                    finish(.failure(error))
-                } else if lock.withLock({ movedURL == nil }) {
-                    finish(.failure(NSError(domain: "TailRemoteUpdater", code: 3, userInfo: [
-                        NSLocalizedDescriptionKey: "Download did not produce a file."
-                    ])))
-                }
-            }
+        final class ProgressState: @unchecked Sendable {
+            let lock = NSLock()
+            var lastReport = Date.distantPast
+            var observation: NSKeyValueObservation?
         }
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 300
         return try await withCheckedThrowingContinuation { continuation in
-            let delegate = DownloadDelegate(continuation: continuation, onProgress: onProgress)
-            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-            let task = session.downloadTask(with: url)
+            let session = URLSession(configuration: config)
+            let state = ProgressState()
+            let task = session.downloadTask(with: url) { location, response, error in
+                state.lock.withLock {
+                    state.observation?.invalidate()
+                    state.observation = nil
+                }
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    continuation.resume(throwing: NSError(domain: "TailRemoteUpdater", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "Download failed with HTTP status \(http.statusCode)."
+                    ]))
+                    return
+                }
+                guard let location else {
+                    continuation.resume(throwing: NSError(domain: "TailRemoteUpdater", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "Download did not produce a file."
+                    ]))
+                    return
+                }
+                let dest = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("TailRemote-download-\(UUID().uuidString).zip")
+                do {
+                    try FileManager.default.moveItem(at: location, to: dest)
+                    onProgress(1.0)
+                    continuation.resume(returning: dest)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+            let obs = task.progress.observe(\.fractionCompleted) { progress, _ in
+                guard progress.totalUnitCount > 0 else { return }
+                let now = Date()
+                let shouldReport = state.lock.withLock { () -> Bool in
+                    guard now.timeIntervalSince(state.lastReport) >= 0.12 else { return false }
+                    state.lastReport = now
+                    return true
+                }
+                if shouldReport {
+                    onProgress(min(1.0, progress.fractionCompleted))
+                }
+            }
+            state.lock.withLock { state.observation = obs }
             task.resume()
             session.finishTasksAndInvalidate()
+        }
+    }
+
+    @inline(never)
+    private nonisolated static func verifyAndStageUpdate(
+        zipURL: URL, expectedHex: String
+    ) throws -> (stageDir: URL, extractedApp: URL) {
+        try verifySHA256(fileURL: zipURL, expectedHex: expectedHex)
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        do {
+            let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir)
+            return (stageDir, extractedApp)
+        } catch {
+            try? FileManager.default.removeItem(at: stageDir)
+            throw error
         }
     }
 
