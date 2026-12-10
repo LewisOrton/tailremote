@@ -1,7 +1,8 @@
 #include "DisplayModes.h"
+#include "SmallContainers.h"
 #include "VirtualDisplay.h"
 #include <algorithm>
-#include <set>
+#include <functional>
 
 namespace tv::modes {
 namespace {
@@ -83,8 +84,11 @@ void writeRow(MutJsonVal out, const Display& d) {
 bool writeChoices(MutJsonVal outArr, const Display& d, std::string* err) {
     DEVMODEW active{};
     if (!current(d, active, err)) return false;
-    std::set<std::pair<int, int>, std::greater<>> sizes;
-    enumerate(d, [&](auto& m) { if (compatible(m, active)) sizes.emplace(m.dmPelsWidth, m.dmPelsHeight); });
+    std::vector<std::pair<int, int>> sizes;
+    enumerate(d, [&](auto& m) {
+        if (compatible(m, active)) insertUnique(sizes, std::pair<int, int>{int(m.dmPelsWidth), int(m.dmPelsHeight)});
+    });
+    insertionSort(sizes.begin(), sizes.end(), std::greater<>{});
     for (auto [w, h] : sizes) outArr.pushObj().set("width", w).set("height", h);
     return true;
 }

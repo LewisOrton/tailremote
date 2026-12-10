@@ -14,6 +14,7 @@
 #include "I18n.h"
 #include "Json.h"
 #include "SettingsStore.h"
+#include "SmallContainers.h"
 #include "Tailnet.h"
 #else
 #include <arpa/inet.h>
@@ -284,7 +285,7 @@ std::vector<LanInterface> activeLanInterfaces() {
             items.push_back({LanInterface{friendly, mac, std::move(ipStr), formatIPv4(bcast), std::move(cidr)}, rank});
         }
     }
-    std::sort(items.begin(), items.end(), [](const Ranked& x, const Ranked& y) {
+    tv::insertionSort(items.begin(), items.end(), [](const Ranked& x, const Ranked& y) {
         if (x.rank != y.rank) return x.rank < y.rank;
         return x.iface.name != y.iface.name ? x.iface.name < y.iface.name : x.iface.ip < y.iface.ip;
     });

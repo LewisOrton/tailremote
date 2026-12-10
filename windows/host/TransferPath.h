@@ -3,11 +3,9 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
-#include <list>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace tv::transfer_path {
@@ -207,10 +205,12 @@ public:
         Clock::time_point now = Clock::now()) {
         pruneExpired(now);
         const std::string key = destination + '\x1f' + transferId + '\x1f' + requestedTopDir;
-        if (auto it = index_.find(key); it != index_.end()) {
-            it->second->lastUsed = now;
-            lru_.splice(lru_.begin(), lru_, it->second);
-            return it->second->resolved;
+        for (auto& entry : entries_) {
+            if (entry.key == key) {
+                entry.lastUsed = now;
+                entry.seq = ++seq_;
+                return entry.resolved;
+            }
         }
         const DirReserveResult first = tryCreate(requestedTopDir);
         if (first == DirReserveResult::Created) {
@@ -231,33 +231,35 @@ public:
         return std::nullopt;
     }
 
-    size_t size() const { return index_.size(); }
+    size_t size() const { return entries_.size(); }
 
 private:
     struct Entry {
         std::string key;
         std::string resolved;
         Clock::time_point lastUsed;
+        uint64_t seq;
     };
 
     void pruneExpired(Clock::time_point now) {
-        while (!lru_.empty() && (now - lru_.back().lastUsed) > kTtl) {
-            index_.erase(lru_.back().key);
-            lru_.pop_back();
-        }
+        std::erase_if(entries_, [&](const Entry& e) { return (now - e.lastUsed) > kTtl; });
     }
 
     void store(const std::string& key, const std::string& resolved, Clock::time_point now) {
-        while (lru_.size() >= kMaxEntries) {
-            index_.erase(lru_.back().key);
-            lru_.pop_back();
+        const uint64_t nextSeq = ++seq_;
+        if (entries_.size() >= kMaxEntries) {
+            size_t oldest = 0;
+            for (size_t i = 1; i < entries_.size(); ++i) {
+                if (entries_[i].seq < entries_[oldest].seq) oldest = i;
+            }
+            entries_[oldest] = Entry{key, resolved, now, nextSeq};
+            return;
         }
-        lru_.push_front(Entry{key, resolved, now});
-        index_[key] = lru_.begin();
+        entries_.push_back(Entry{key, resolved, now, nextSeq});
     }
 
-    std::list<Entry> lru_;
-    std::unordered_map<std::string, std::list<Entry>::iterator> index_;
+    std::vector<Entry> entries_;
+    uint64_t seq_ = 0;
 };
 
 } // namespace tv::transfer_path

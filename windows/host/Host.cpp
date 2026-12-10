@@ -224,10 +224,10 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
     std::atomic_bool directBindPending{false};
     std::unique_ptr<http::Server> directServer;
     std::thread directThread;
-    std::map<std::string, std::vector<std::chrono::steady_clock::time_point>> authFailures;
+    tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> authFailures;
     Rtc rtc;
     Transfer transfer(options ? options->transferDirectory : std::wstring{});
-    std::map<std::string, Active> sessions;
+    SessionMap sessions;
     auto refresh = [&] {
         bool wasConnected = false;
         {

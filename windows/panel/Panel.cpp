@@ -31,9 +31,9 @@ bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = f
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
 std::vector<Peer> peers;
-std::unordered_map<std::wstring, ULONGLONG> connectingPeers;
-std::unordered_map<std::wstring, bool> wakingPeers;
-std::unordered_map<std::wstring, PeerWakeFeedback> peerWakeFeedback;
+tv::FlatMap<std::wstring, ULONGLONG> connectingPeers;
+tv::FlatMap<std::wstring, bool> wakingPeers;
+tv::FlatMap<std::wstring, PeerWakeFeedback> peerWakeFeedback;
 
 bool isPeerConnecting(const std::wstring &dns) {
     auto it = connectingPeers.find(dns);

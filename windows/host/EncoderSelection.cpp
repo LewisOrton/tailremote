@@ -1,11 +1,11 @@
 #include "Encoder.h"
 #include "EncoderSelection.h"
+#include "SmallContainers.h"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <chrono>
 #include <cstdio>
-#include <map>
 #include <mutex>
 #include <tuple>
 #include <d3d10.h>
@@ -18,11 +18,11 @@ struct Candidate { std::string name, label; ComPtr<ID3D11Device> device; };
 struct Measured { Candidate candidate; EncoderMetrics metrics; };
 using CacheKey = std::tuple<LONG, DWORD, int, int, int, VideoCodec, H264Profile>;
 std::mutex cacheMutex;
-std::map<CacheKey, std::string> cache;
+FlatMap<CacheKey, std::string> cache;
 
 bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, bool onCaptureGpu, EncoderMetrics& out, std::string* err) {
     constexpr int kProbeFrames = 16;
-    std::map<int64_t, Clock::time_point> submits;
+    FlatMap<int64_t, Clock::time_point> submits;
     std::vector<double> latency;
     std::vector<double> bufferedFrames;
     bool key = false;
@@ -49,8 +49,8 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, bool onCaptureGpu, 
         if (err) *err = "No usable low-delay stream";
         return false;
     }
-    std::sort(latency.begin(), latency.end());
-    std::sort(bufferedFrames.begin(), bufferedFrames.end());
+    insertionSort(latency.begin(), latency.end());
+    insertionSort(bufferedFrames.begin(), bufferedFrames.end());
     out.latencyP95Ms = latency[size_t(std::ceil(.95 * latency.size())) - 1];
     out.bufferedFramesP95 = bufferedFrames[size_t(std::ceil(.95 * bufferedFrames.size())) - 1];
     out.avgFrameMs = totalMs / kProbeFrames;
@@ -129,7 +129,7 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
             }
         }
     }
-    std::sort(ranked.begin(), ranked.end(), [fps](const Measured& a, const Measured& b) {
+    insertionSort(ranked.begin(), ranked.end(), [fps](const Measured& a, const Measured& b) {
         return encoderCandidateBetter(a.metrics, b.metrics, fps);
     });
     for (auto& m : ranked) {

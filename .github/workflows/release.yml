@@ -154,6 +154,22 @@ jobs:
           path: tailrtc/.deps/mbedtls-min
           key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
 
+      - name: Install esbuild for AST web minification
+        shell: pwsh
+        run: |
+          npm install -g esbuild
+          $npmRoot = (npm root -g).Trim()
+          foreach ($cand in @(
+            (Join-Path $npmRoot 'esbuild\node_modules\@esbuild\win32-x64\esbuild.exe'),
+            (Join-Path $npmRoot '@esbuild\win32-x64\esbuild.exe')
+          )) {
+            if (Test-Path -LiteralPath $cand) {
+              "ESBUILD_PATH=$cand" >> $env:GITHUB_ENV
+              break
+            }
+          }
+          esbuild --version
+
       - name: Build and package Windows x64
         shell: pwsh
         run: |

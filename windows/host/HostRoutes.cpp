@@ -169,7 +169,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                           const std::function<std::vector<Display>()>& available,
                           std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
                           updater::RemoteManager& updaterMgr,
-                          std::map<std::string, Active>& sessions, DirectConfig& directCfg,
+                          SessionMap& sessions, DirectConfig& directCfg,
                           std::string& directError, std::string& lastSessionError,
                           uint64_t& lastSessionErrorAtMs, bool& restorePending,
                           std::optional<std::chrono::steady_clock::time_point>& idleSince) {
@@ -308,7 +308,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                     }
                 }
                 if (!wakeable.empty()) {
-                    std::sort(wakeable.begin(), wakeable.end(), [](const WakeableRow& a, const WakeableRow& b) {
+                    tv::insertionSort(wakeable.begin(), wakeable.end(), [](const WakeableRow& a, const WakeableRow& b) {
                         return a.name < b.name;
                     });
                     auto arr = payload.addArr("wakeablePeers");

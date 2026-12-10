@@ -1,6 +1,7 @@
 #include "DirectNetwork.h"
 #include "I18n.h"
 #include "SettingsStore.h"
+#include "SmallContainers.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -9,7 +10,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
-#include <set>
 
 namespace tv {
 namespace {
@@ -141,7 +141,7 @@ std::vector<DirectInterface> listDirectInterfaces() {
         int rank;
     };
     std::vector<Ranked> items;
-    std::set<std::string> seen;
+    std::vector<std::string> seen;
 
     for (auto* adapter = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
          adapter != nullptr;
@@ -159,7 +159,7 @@ std::vector<DirectInterface> listDirectInterfaces() {
             std::array<int, 4> octets{};
             if (ip.starts_with("127.") || ip.starts_with("169.254.") ||
                 (parseIPv4(ip, octets) && octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)) ||
-                !seen.insert(ip).second) continue;
+                !insertUnique(seen, ip)) continue;
 
             std::string kind = classifyInterface(ip, friendly, adapter->IfType);
             DirectInterface entry{friendly.empty() ? ip : friendly, ip, kind + " \xC2\xB7 " + ip};
@@ -168,7 +168,7 @@ std::vector<DirectInterface> listDirectInterfaces() {
         }
     }
 
-    std::sort(items.begin(), items.end(), [](const Ranked& a, const Ranked& b) {
+    insertionSort(items.begin(), items.end(), [](const Ranked& a, const Ranked& b) {
         if (a.rank != b.rank) return a.rank < b.rank;
         if (a.iface.name != b.iface.name) return a.iface.name < b.iface.name;
         return a.iface.address < b.iface.address;

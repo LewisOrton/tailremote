@@ -1,6 +1,7 @@
 #include "InstallerInternal.h"
 #include "I18n.h"
 #include "LzmaBcj.h"
+#include "SmallContainers.h"
 #include "WinFs.h"
 #include <windows.h>
 #include <aclapi.h>
@@ -12,7 +13,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <vector>
 
 namespace installer {
@@ -742,26 +742,26 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
             std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return wchar_t(towlower(c)); });
             return s;
         };
-        std::set<std::wstring> currentSet;
+        std::vector<std::wstring> currentSet;
+        currentSet.reserve(installedRelPaths.size());
         for (const auto &rel : installedRelPaths) {
-            currentSet.insert(lowerW(fs::normalize(rel)));
+            tv::insertUnique(currentSet, lowerW(fs::normalize(rel)));
         }
-        std::set<std::wstring> candidateDirs;
+        std::vector<std::wstring> candidateDirs;
         for (const auto &oldRel : previousRelPaths) {
             if (!fs::isSafeRelative(oldRel)) continue;
             auto normRel = fs::normalize(oldRel);
-            if (currentSet.count(lowerW(normRel)) != 0) continue;
+            if (tv::containsValue(currentSet, lowerW(normRel))) continue;
             auto full = fs::normalize(fs::join(targetDir, normRel));
             fs::removePath(full);
             for (auto p = fs::parentPath(full); _wcsicmp(p.c_str(), targetDir.c_str()) != 0 && p != fs::parentPath(p);
                  p = fs::parentPath(p)) {
-                candidateDirs.insert(p);
+                tv::insertUnique(candidateDirs, p);
             }
         }
-        std::vector<std::wstring> sortedDirs(candidateDirs.begin(), candidateDirs.end());
-        std::sort(sortedDirs.begin(), sortedDirs.end(),
-                  [](const auto &a, const auto &b) { return a.size() > b.size(); });
-        for (const auto &d : sortedDirs) {
+        tv::insertionSort(candidateDirs.begin(), candidateDirs.end(),
+                          [](const auto &a, const auto &b) { return a.size() > b.size(); });
+        for (const auto &d : candidateDirs) {
             fs::removePath(d);
         }
     }
@@ -887,7 +887,7 @@ bool performUninstall(std::wstring &errOut) {
             }
         }
 
-        std::set<std::wstring> candidateDirs;
+        std::vector<std::wstring> candidateDirs;
         auto selfNorm = fs::normalize(selfPath());
         for (const auto &rel : relFiles) {
             if (!fs::isSafeRelative(rel)) continue;
@@ -896,16 +896,15 @@ bool performUninstall(std::wstring &errOut) {
             fs::removePath(full);
             for (auto p = fs::parentPath(full); _wcsicmp(p.c_str(), targetDir.c_str()) != 0 && p != fs::parentPath(p);
                  p = fs::parentPath(p)) {
-                candidateDirs.insert(p);
+                tv::insertUnique(candidateDirs, p);
             }
         }
         fs::removePath(manifestPath);
 
         // Remove empty subdirectories bottom-up (deepest first; removePath refuses non-empty dirs)
-        std::vector<std::wstring> sortedDirs(candidateDirs.begin(), candidateDirs.end());
-        std::sort(sortedDirs.begin(), sortedDirs.end(),
-                  [](const auto &a, const auto &b) { return a.size() > b.size(); });
-        for (const auto &d : sortedDirs) {
+        tv::insertionSort(candidateDirs.begin(), candidateDirs.end(),
+                          [](const auto &a, const auto &b) { return a.size() > b.size(); });
+        for (const auto &d : candidateDirs) {
             fs::removePath(d);
         }
 

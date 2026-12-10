@@ -1,13 +1,13 @@
 #pragma once
+#include "SmallContainers.h"
 #include <winsock2.h>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <mutex>
-#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tv::http {
@@ -43,7 +43,7 @@ private:
 
 TransferPacer& globalTransferPacer();
 
-using Fields = std::map<std::string, std::string>;
+using Fields = tv::FlatMap<std::string, std::string>;
 struct Request {
     std::string method, path, segment, body, remote_addr;
     int remote_port{};
@@ -100,6 +100,6 @@ private:
     std::atomic<bool> stopping_{false};
     std::mutex mutex;
     std::condition_variable done;
-    std::set<SOCKET> workers;
+    std::vector<SOCKET> workers;
 };
 } // namespace tv::http

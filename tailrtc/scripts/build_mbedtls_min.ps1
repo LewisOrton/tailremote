@@ -87,7 +87,7 @@ foreach ($alt in $altFiles) {
     Copy-Item -LiteralPath $alt.FullName -Destination (Join-Path $srcDir "include\mbedtls\$($alt.Name)") -Force
 }
 
-$cFlags = '/O1 /Ob1 /Gy /Gw /GL /DNDEBUG'
+$cFlags = '/O1 /Ob0 /Gy /Gw /GL /DNDEBUG'
 Write-Output "Configuring minimal Mbed TLS $mbedVersion ($Architecture)..."
 & cmake -S $srcDir -B $buildDir -A $Architecture `
     "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW" `

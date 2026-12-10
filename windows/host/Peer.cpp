@@ -1,3 +1,4 @@
+#include "SmallContainers.h"
 #include "Tailnet.h"
 #include <windows.h>
 #include <winhttp.h>
@@ -8,7 +9,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <unordered_map>
 namespace tv {
 namespace {
 struct Internet { HINTERNET value; ~Internet(){if(value) WinHttpCloseHandle(value);} };
@@ -67,7 +67,7 @@ void sortPeersByName(std::vector<TailnetPeer>& list) {
         }
         return a.size() < b.size();
     };
-    std::sort(list.begin(), list.end(), [&](const TailnetPeer& a, const TailnetPeer& b) {
+    insertionSort(list.begin(), list.end(), [&](const TailnetPeer& a, const TailnetPeer& b) {
         if (a.available != b.available) return a.available;
         if (lessIgnoreCase(a.name, b.name)) return true;
         if (lessIgnoreCase(b.name, a.name)) return false;
@@ -175,7 +175,7 @@ std::vector<TailnetPeer> availableDesktops(
     if (!found.empty()) {
         auto latestRes = readTailnet();
         if (latestRes.ok()) {
-            std::unordered_map<std::string, std::string> pathById, pathByDns;
+            FlatMap<std::string, std::string> pathById, pathByDns;
             for (const auto& node : latestRes.net.peers) {
                 auto path = node.activeNetworkPath();
                 if (path.empty()) continue;
@@ -196,14 +196,16 @@ std::vector<TailnetPeer> availableDesktops(
     // Merge offline desktop peers that have a cached WoL MAC so the UI can wake them.
     auto cached = wol::loadCachedPeers();
     if (!cached.empty()) {
-        std::unordered_map<std::string, bool> onlineKeys;
+        std::vector<std::string> onlineKeys;
+        onlineKeys.reserve(found.size() * 2);
         for (const auto& p : found) {
-            if (!p.id.empty()) onlineKeys[p.id] = true;
-            if (!p.dns.empty()) onlineKeys[p.dns] = true;
+            if (!p.id.empty()) onlineKeys.push_back(p.id);
+            if (!p.dns.empty()) onlineKeys.push_back(p.dns);
         }
         for (const auto& c : cached) {
             if (c.lan.empty()) continue;
-            if ((!c.id.empty() && onlineKeys.count(c.id)) || (!c.dns.empty() && onlineKeys.count(c.dns))) {
+            if ((!c.id.empty() && containsValue(onlineKeys, c.id)) ||
+                (!c.dns.empty() && containsValue(onlineKeys, c.dns))) {
                 continue;
             }
             TailnetPeer offline;

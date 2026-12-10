@@ -565,7 +565,7 @@ void Server::listen_after_bind() {
             closesocket(s);
             continue;
         }
-        workers.insert(s);
+        insertUnique(workers, s);
         std::thread([this, s, addr, len]{
             char host[NI_MAXHOST], port[NI_MAXSERV];
             if (!getnameinfo(reinterpret_cast<const sockaddr*>(&addr), len, host, sizeof(host),
@@ -573,7 +573,7 @@ void Server::listen_after_bind() {
                 serve(s, host, std::atoi(port));
             std::lock_guard finished(mutex);
             closesocket(s);
-            workers.erase(s);
+            std::erase(workers, s);
             done.notify_all();
         }).detach();
     }

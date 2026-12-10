@@ -201,22 +201,45 @@ public static class TailRemoteResEmbed {
 }
 "@
         }
-        $tarPath=Join-Path $stage 'payload.tar'
-        & tar.exe -cf $tarPath -C $stage TailRemote
-        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tarPath)) {
-            throw "Failed to create solid tar payload for setup.exe"
-        }
         if (-not $pythonExe) {
-            throw "Python is required to compress setup.exe payload with BCJ x86 + LZMA1."
+            throw "Python is required to build and compress the setup.exe payload with BCJ x86 + LZMA1."
         }
         $lzmaPath=Join-Path $stage 'payload.trl1'
         $lzmaScript = @'
-import lzma, struct, sys
+import io, lzma, os, struct, sys, tarfile
 
-src_path, dst_path = sys.argv[1], sys.argv[2]
-with open(src_path, "rb") as f:
-    raw = f.read()
+bundle_dir, dst_path = sys.argv[1], sys.argv[2]
+base_dir = os.path.dirname(bundle_dir)
 
+files = []
+for dp, _, fs in os.walk(bundle_dir):
+    for fn in fs:
+        full = os.path.join(dp, fn)
+        arc = os.path.relpath(full, base_dir).replace("\\", "/")
+        if len(arc.encode("utf-8")) >= 100:
+            raise RuntimeError(f"Staged tar path exceeds ustar 99-byte limit: {arc!r}")
+        ext = os.path.splitext(fn)[1].lower()
+        is_pe = ext in (".exe", ".com", ".dll")
+        files.append((0 if is_pe else 1, ext, arc, full))
+
+files.sort(key=lambda item: (item[0], item[1], item[2]))
+
+tar_buf = io.BytesIO()
+with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+    for _, _, arc, full in files:
+        with open(full, "rb") as f:
+            data = f.read()
+        ti = tarfile.TarInfo(name=arc)
+        ti.size = len(data)
+        ti.mode = 0o644
+        ti.uid = 0
+        ti.gid = 0
+        ti.uname = ""
+        ti.gname = ""
+        ti.mtime = 0
+        tf.addfile(ti, io.BytesIO(data))
+
+raw = tar_buf.getvalue()
 if not raw or len(raw) > 128 * 1024 * 1024:
     raise RuntimeError(f"Invalid payload.tar size: {len(raw)}")
 
@@ -236,9 +259,9 @@ with open(dst_path, "wb") as f:
     f.write(header)
     f.write(comp)
 '@
-        & $pythonExe @pythonArgs -c $lzmaScript $tarPath $lzmaPath
+        & $pythonExe @pythonArgs -c $lzmaScript $bundle $lzmaPath
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $lzmaPath)) {
-            throw "Failed to compress solid tar payload with BCJ x86 + LZMA1"
+            throw "Failed to build and compress solid tar payload with BCJ x86 + LZMA1"
         }
         $payloadBytes=[System.IO.File]::ReadAllBytes($lzmaPath)
         $hUpd=[TailRemoteResEmbed]::BeginUpdateResourceW($setupStage, $false)

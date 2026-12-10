@@ -1,8 +1,8 @@
 #pragma once
 
 #include "PanelInternal.h"
+#include "SmallContainers.h"
 #include <thread>
-#include <unordered_map>
 
 namespace panel_ui {
 
@@ -41,7 +41,7 @@ extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
 extern std::vector<Peer> peers;
-extern std::unordered_map<std::wstring, ULONGLONG> connectingPeers;
+extern tv::FlatMap<std::wstring, ULONGLONG> connectingPeers;
 bool isPeerConnecting(const std::wstring &dns);
 struct PeerWakeFeedback {
     std::wstring text;
@@ -53,8 +53,8 @@ struct WakeDonePayload {
     bool ok = false;
     std::wstring text;
 };
-extern std::unordered_map<std::wstring, bool> wakingPeers;
-extern std::unordered_map<std::wstring, PeerWakeFeedback> peerWakeFeedback;
+extern tv::FlatMap<std::wstring, bool> wakingPeers;
+extern tv::FlatMap<std::wstring, PeerWakeFeedback> peerWakeFeedback;
 inline std::wstring peerFeedbackKey(const Peer &p) {
     return !p.dns.empty() ? p.dns : tv::i18n::toWide(p.id);
 }

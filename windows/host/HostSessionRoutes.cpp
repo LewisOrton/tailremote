@@ -40,7 +40,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
                            const std::function<bool(const Req&)>& local,
                            const std::function<std::vector<Display>()>& available,
                            std::mutex& mutex, Tailnet& net, Rtc& rtc, Transfer& transfer,
-                           std::map<std::string, Active>& sessions, DirectConfig& directCfg,
+                           SessionMap& sessions, DirectConfig& directCfg,
                            std::string& lastSessionError, uint64_t& lastSessionErrorAtMs,
                            std::optional<std::chrono::steady_clock::time_point>& idleSince) {
     auto ownerOf = [isDirect](const Req& r) { return isDirect ? directPeerIP(r) : peerIP(r); };

@@ -25,14 +25,13 @@ if(MSVC)
   foreach(_flag_var CMAKE_C_FLAGS_RELEASE CMAKE_CXX_FLAGS_RELEASE)
     string(REGEX REPLACE "(^| )[/-]Ob[0-9]" "" ${_flag_var} "${${_flag_var}}")
   endforeach()
-  set(_tv_is_cold_target "$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,host>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>")
+  set(_tv_is_mixed_target "$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,media>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,rtc>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,tailrtc>>")
   add_compile_options(
     $<$<CONFIG:Release>:/O1>
-    $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_cold_target}>>:/Ob1>
-    $<$<AND:$<CONFIG:Release>,${_tv_is_cold_target}>:/Ob0>
+    $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_mixed_target}>>:/Ob0>
     $<$<CONFIG:Release>:/Gy>
     $<$<CONFIG:Release>:/Gw>
-    $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>>:/GL>
+    $<$<CONFIG:Release>:/GL>
     $<$<CONFIG:Release>:/Zc:inline>
     $<$<COMPILE_LANGUAGE:CXX>:/GR->
     $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->
@@ -44,8 +43,12 @@ if(MSVC)
   )
   add_link_options(
     $<$<CONFIG:Release>:/OPT:REF>
-    $<$<CONFIG:Release>:/OPT:ICF>
-    $<$<AND:$<CONFIG:Release>,$<NOT:$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>>>:/LTCG>
+    $<$<CONFIG:Release>:/OPT:ICF=10>
+    $<$<CONFIG:Release>:/LTCG>
+    $<$<CONFIG:Release>:/INCREMENTAL:NO>
+    $<$<CONFIG:Release>:/DEBUG:NONE>
+    $<$<CONFIG:Release>:/EMITTOOLVERSIONINFO:NO>
+    $<$<CONFIG:Release>:/Brepro>
     $<$<CONFIG:Release>:/NOCOFFGRPINFO>
   )
   set(CMAKE_STATIC_LINKER_FLAGS_RELEASE "${CMAKE_STATIC_LINKER_FLAGS_RELEASE} /LTCG")
@@ -73,6 +76,34 @@ target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
 target_compile_options(rtc PUBLIC /utf-8)
 target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm)
+
+if(MSVC)
+  # Keep /Ob1 on hot per-frame / per-packet TUs; compile cold control-plane TUs with /Ob0 for size.
+  set(_tv_hot_tus
+    Desktop.cpp Encoder.cpp TailOpus.c
+    srtp_wrap.c rtp_rtcp.c bwe.c tailrtc_media.c tailrtc_transport.c sctp_data.c
+  )
+  foreach(_tgt media rtc tailrtc)
+    get_target_property(_src_dir ${_tgt} SOURCE_DIR)
+    get_target_property(_srcs ${_tgt} SOURCES)
+    foreach(_src IN LISTS _srcs)
+      if(_src MATCHES "^\\$<")
+        continue()
+      endif()
+      if(IS_ABSOLUTE "${_src}")
+        set(_src_path "${_src}")
+      else()
+        set(_src_path "${_src_dir}/${_src}")
+      endif()
+      get_filename_component(_name "${_src_path}" NAME)
+      if(_name IN_LIST _tv_hot_tus)
+        set_source_files_properties("${_src_path}" TARGET_DIRECTORY ${_tgt} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/Ob1>")
+      else()
+        set_source_files_properties("${_src_path}" TARGET_DIRECTORY ${_tgt} PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:/Ob0>")
+      endif()
+    endforeach()
+  endforeach()
+endif()
 
 add_library(host STATIC host/DisplayModes.cpp host/Host.cpp host/HostRoutes.cpp host/HostSessionRoutes.cpp host/HttpServer.cpp host/Tailnet.cpp host/SettingsStore.cpp host/HttpClient.cpp host/Preferences.cpp host/Peer.cpp host/Service.cpp host/Cli.cpp host/Transfer.cpp host/DirectNetwork.cpp host/WakeOnLAN.cpp host/I18n.cpp host/Updater.cpp host/UpdaterApply.cpp host/VirtualDisplay.cpp)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi newdev windowscodecs powrprof)
@@ -105,7 +136,7 @@ add_executable(TailRemote.Setup WIN32 Packaging/Icon.rc installer/SetupBootstrap
 tv_add_version_rc(TailRemote.Setup "TailRemote Setup" "TailRemote.Setup" "TailRemote-Setup.exe")
 target_compile_options(TailRemote.Setup PRIVATE /O1 /GS- /utf-8)
 target_compile_definitions(TailRemote.Setup PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF)
+target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF=10 /INCREMENTAL:NO)
 target_link_libraries(TailRemote.Setup PRIVATE kernel32 user32)
 
 if(TAILREMOTE_E2E)
