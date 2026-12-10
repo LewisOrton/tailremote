@@ -26,12 +26,13 @@ if(MSVC)
     string(REGEX REPLACE "(^| )[/-]Ob[0-9]" "" ${_flag_var} "${${_flag_var}}")
   endforeach()
   set(_tv_is_mixed_target "$<OR:$<STREQUAL:$<TARGET_PROPERTY:NAME>,media>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,rtc>,$<STREQUAL:$<TARGET_PROPERTY:NAME>,tailrtc>>")
+  set(_tv_is_setup_target "$<STREQUAL:$<TARGET_PROPERTY:NAME>,TailRemote.Setup>")
   add_compile_options(
     $<$<CONFIG:Release>:/O1>
     $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_mixed_target}>>:/Ob0>
     $<$<CONFIG:Release>:/Gy>
     $<$<CONFIG:Release>:/Gw>
-    $<$<CONFIG:Release>:/GL>
+    $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_setup_target}>>:/GL>
     $<$<CONFIG:Release>:/Zc:inline>
     $<$<COMPILE_LANGUAGE:CXX>:/GR->
     $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->
@@ -44,7 +45,7 @@ if(MSVC)
   add_link_options(
     $<$<CONFIG:Release>:/OPT:REF>
     $<$<CONFIG:Release>:/OPT:ICF=10>
-    $<$<CONFIG:Release>:/LTCG>
+    $<$<AND:$<CONFIG:Release>,$<NOT:${_tv_is_setup_target}>>:/LTCG>
     $<$<CONFIG:Release>:/INCREMENTAL:NO>
     $<$<CONFIG:Release>:/DEBUG:NONE>
     $<$<CONFIG:Release>:/EMITTOOLVERSIONINFO:NO>
