@@ -270,7 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         "com.google.Chrome.canary"
     ]
 
-    nonisolated static let chromiumAppModeBundleIDs: Set<String> = [
+    nonisolated static let chromiumAppModeBundleIDs: [String] = [
         "com.google.Chrome",
         "com.google.Chrome.beta",
         "com.google.Chrome.canary",
@@ -309,56 +309,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
-    private static let windowMenuTitles: Set<String> = [
+    private static let windowMenuTitles = [
         "Window", "窗口", "視窗", "ウィンドウ", "윈도우",
         "Fenster", "Fenêtre", "Ventana", "Finestra", "Janela",
         "Окно", "Okno", "Venster", "Fönster", "Vindue", "Ikkuna", "Pencere"
     ]
 
-    private static func matchesViewerTitle(_ title: String, targets: [String]) -> Bool {
-        let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard lower.contains("tailremote") else { return false }
-        return targets.contains { raw in
-            let target = raw.lowercased()
-            return lower.hasPrefix(target + " \u{00B7} ") || lower.hasPrefix(target + " \u{00B7}")
-        }
+    private static func axString(_ el: AXUIElement, _ attr: String) -> String? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success else { return nil }
+        return ref as? String
     }
 
-    private func focusViewerWindowViaWindowMenu(axApp: AXUIElement, app: NSRunningApplication, targets: [String]) -> Bool {
+    private static func axElements(_ el: AXUIElement, _ attr: String) -> [AXUIElement]? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success else { return nil }
+        return ref as? [AXUIElement]
+    }
+
+    private static func matchesViewerTitle(_ title: String, prefixes: [String]) -> Bool {
+        let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard lower.contains("tailremote") else { return false }
+        return prefixes.contains { lower.hasPrefix($0) }
+    }
+
+    private func focusViewerWindowViaWindowMenu(axApp: AXUIElement, app: NSRunningApplication, prefixes: [String]) -> Bool {
         var menuBarRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
-              let menuBarRef else { return false }
-        let menuBar = menuBarRef as! AXUIElement
-        var barItemsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(menuBar, kAXChildrenAttribute as CFString, &barItemsRef) == .success,
-              let barItems = barItemsRef as? [AXUIElement], !barItems.isEmpty else { return false }
+              let menuBarRef,
+              let barItems = Self.axElements(menuBarRef as! AXUIElement, kAXChildrenAttribute),
+              !barItems.isEmpty else { return false }
 
         let windowBarItem = barItems.first { item in
-            var titleRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(item, kAXTitleAttribute as CFString, &titleRef) == .success,
-                  let title = titleRef as? String else { return false }
-            return Self.windowMenuTitles.contains(title)
+            Self.axString(item, kAXTitleAttribute).map { Self.windowMenuTitles.contains($0) } ?? false
         } ?? (barItems.count >= 2 ? barItems[barItems.count - 2] : nil)
-        guard let windowBarItem else { return false }
-
-        var submenusRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(windowBarItem, kAXChildrenAttribute as CFString, &submenusRef) == .success,
-              let submenus = submenusRef as? [AXUIElement], let windowMenu = submenus.first else { return false }
-
-        var menuItemsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(windowMenu, kAXChildrenAttribute as CFString, &menuItemsRef) == .success,
-              let menuItems = menuItemsRef as? [AXUIElement] else { return false }
+        guard let windowBarItem,
+              let windowMenu = Self.axElements(windowBarItem, kAXChildrenAttribute)?.first,
+              let menuItems = Self.axElements(windowMenu, kAXChildrenAttribute) else { return false }
 
         for item in menuItems {
-            var titleRef: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(item, kAXTitleAttribute as CFString, &titleRef) == .success,
-                  let title = titleRef as? String,
-                  Self.matchesViewerTitle(title, targets: targets) else { continue }
-            var childrenRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-               let children = childrenRef as? [AXUIElement], !children.isEmpty {
-                continue
-            }
+            guard let title = Self.axString(item, kAXTitleAttribute),
+                  Self.matchesViewerTitle(title, prefixes: prefixes) else { continue }
+            if let children = Self.axElements(item, kAXChildrenAttribute), !children.isEmpty { continue }
             if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success {
                 app.activate(options: [.activateIgnoringOtherApps])
                 return true
@@ -369,24 +361,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func focusExistingViewerWindow(peerName: String, host: String?) -> Bool {
         guard AXIsProcessTrusted() else { return false }
-        let targets = [peerName, host].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        guard !targets.isEmpty else { return false }
-        var bundleIDs = Self.chromiumAppModeBundleIDs
-        bundleIDs.insert("com.apple.Safari")
+        let prefixes = [peerName, host]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { $0.lowercased() + " \u{00B7}" }
+        guard !prefixes.isEmpty else { return false }
+        let bundleIDs = Self.chromiumAppModeBundleIDs + ["com.apple.Safari"]
         for app in NSWorkspace.shared.runningApplications {
             guard let bid = app.bundleIdentifier, bundleIDs.contains(bid) else { continue }
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            var windowsRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-               let windows = windowsRef as? [AXUIElement] {
+            if let windows = Self.axElements(axApp, kAXWindowsAttribute) {
                 for window in windows {
-                    var titleRef: CFTypeRef?
-                    guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
-                          let title = titleRef as? String,
-                          Self.matchesViewerTitle(title, targets: targets) else { continue }
+                    guard let title = Self.axString(window, kAXTitleAttribute),
+                          Self.matchesViewerTitle(title, prefixes: prefixes) else { continue }
                     var minRef: CFTypeRef?
                     if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minRef) == .success,
-                       let minimized = minRef as? Bool, minimized {
+                       (minRef as? Bool) == true {
                         _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
                     }
                     _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
@@ -396,14 +386,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             // Windows in native macOS fullscreen Spaces are omitted from kAXWindowsAttribute,
             // but remain listed in the app's Window menu across all Spaces.
-            if focusViewerWindowViaWindowMenu(axApp: axApp, app: app, targets: targets) {
+            if focusViewerWindowViaWindowMenu(axApp: axApp, app: app, prefixes: prefixes) {
                 return true
             }
         }
         return false
     }
 
-    private var openingPeerIDs: Set<String> = [] {
+    private var openingPeerIDs: [String] = [] {
         didSet { hubModel?.connectingPeerIDs = openingPeerIDs }
     }
     private weak var hubModel: HubViewModel?
@@ -443,8 +433,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func openPeer(id: String, fallbackTitle: String) async {
         guard !openingPeerIDs.contains(id) else { return }
-        openingPeerIDs.insert(id)
-        defer { openingPeerIDs.remove(id) }
+        openingPeerIDs.append(id)
+        defer { openingPeerIDs.removeAll { $0 == id } }
         do {
             let nodes = try await TSAccess.peers()
             guard let node = nodes.first(where: { $0.ID == id && $0.Online }),

@@ -532,7 +532,7 @@ actor HostHTTPServer {
         script += ";</script>"
         var inlined = html
         inlined.insert(contentsOf: script, at: range.lowerBound)
-        return Data(inlined.utf8)
+        return inlined.data(using: .utf8)!
     }
 
     private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {

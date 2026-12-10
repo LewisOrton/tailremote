@@ -130,6 +130,8 @@ final class HostController {
         return payload
     }
 
+    private static let supportedFrameRates = [30, 60, 90, 120]
+
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
             let response: Any
@@ -173,65 +175,46 @@ final class HostController {
                 ]
                 if !req.direct {
                     let wakeable = wakeablePeersPayload(localLANs: localLANs)
-                    if !wakeable.isEmpty {
-                        status["wakeablePeers"] = wakeable
-                    }
+                    if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
                 }
                 if let error = media.lastSessionError { status["lastSessionError"] = error }
                 response = status
             case ("POST", "/api/wake"):
-                guard !req.direct else {
-                    return .error("Tailnet access required.", status: 403)
-                }
+                guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
                 let body = try JSONObject.decode(req.body)
+                let result: WakeResult
                 if req.local, let peerQuery = try JSONObject.optString(body, "peer"), !peerQuery.isEmpty {
                     let cached = WakeOnLAN.findCachedPeer(matching: peerQuery)
                     let targetInterfaces = WakeOnLAN.resolveInterfaces(for: peerQuery, cached: cached)
                     if !targetInterfaces.isEmpty {
                         let localLANs = WakeOnLAN.activeLANInterfaces()
-                        let hasLocalMatch = targetInterfaces.contains {
-                            WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
+                        var hasLocalMatch = false
+                        for iface in targetInterfaces {
+                            if WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: iface.subnet, ip: iface.ip) {
+                                hasLocalMatch = true
+                                break
+                            }
                         }
                         let discovered = hasLocalMatch ? [] : ((try? await PeerDiscovery.discover(recent: [:], nodes: access?.peers)) ?? [])
-                        let result = try await WakeOnLAN.wakeInterfaces(
-                            targetInterfaces,
-                            onlinePeers: discovered,
-                            localDeviceName: deviceName,
-                            localLANs: localLANs
+                        result = try await WakeOnLAN.wakeInterfaces(
+                            targetInterfaces, onlinePeers: discovered, localDeviceName: deviceName, localLANs: localLANs
                         )
-                        response = [
-                            "ok": true,
-                            "mac": result.mac,
-                            "via": result.via,
-                            "relayed": result.relayed
-                        ]
                     } else if let mac = WakeOnLAN.normalizeMAC(peerQuery) {
                         try WakeOnLAN.sendMagicPacket(mac: mac, broadcast: nil)
-                        response = [
-                            "ok": true,
-                            "mac": mac,
-                            "via": deviceName,
-                            "relayed": false
-                        ]
+                        result = WakeResult(mac: mac, via: deviceName, relayed: false)
                     } else {
-                        return .error("No cached MAC address found for '\(peerQuery)'.", status: 404)
+                        throw PlatformError("No cached MAC address found for '\(peerQuery)'.", status: 404)
                     }
                 } else {
-                    guard let rawMAC = body["mac"] as? String,
-                          let mac = WakeOnLAN.normalizeMAC(rawMAC) else {
-                        return .error("Invalid MAC address. Expected XX:XX:XX:XX:XX:XX.", status: 400)
+                    guard let rawMAC = body["mac"] as? String, let mac = WakeOnLAN.normalizeMAC(rawMAC) else {
+                        throw PlatformError("Invalid MAC address. Expected XX:XX:XX:XX:XX:XX.", status: 400)
                     }
-                    let broadcast = try JSONObject.optString(body, "broadcast")
-                    try WakeOnLAN.sendMagicPacket(mac: mac, broadcast: broadcast)
-                    response = [
-                        "ok": true,
-                        "mac": mac,
-                        "via": deviceName,
-                        "relayed": false
-                    ]
+                    try WakeOnLAN.sendMagicPacket(mac: mac, broadcast: try JSONObject.optString(body, "broadcast"))
+                    result = WakeResult(mac: mac, via: deviceName, relayed: false)
                 }
+                response = ["ok": true, "mac": result.mac, "via": result.via, "relayed": result.relayed]
             case ("POST", "/api/update/check"):
-                guard req.local else { return .error("Local access required.", status: 403) }
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
                 let checkError = await AppUpdater.shared.checkForUpdates(manual: true, showAlerts: false)
                 var payload: [String: Any] = [
                     "ok": checkError == nil,
@@ -241,22 +224,20 @@ final class HostController {
                 response = payload
             case ("POST", "/api/update/install"):
                 guard AppUpdater.shared.installAvailableForRemote() else {
-                    return .error("No update available.", status: 409)
+                    throw PlatformError("No update available.", status: 409)
                 }
                 response = ["update": AppUpdater.shared.remoteStatusPayload()]
             case ("POST", "/api/direct"):
-                guard req.local else { return .error("Local access required.", status: 403) }
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
                 let body = try JSONObject.decode(req.body)
                 let enabled = try JSONObject.optBool(body, "enabled")
                 let rotateToken = try JSONObject.optBool(body, "rotateToken") == true
-                let portValue: UInt16?
+                var portValue: UInt16?
                 if let p = try JSONObject.optInt(body, "port") {
                     guard (1024...65535).contains(p) else {
-                        return .error("Direct port must be between 1024 and 65535.", status: 400)
+                        throw PlatformError("Direct port must be between 1024 and 65535.", status: 400)
                     }
                     portValue = UInt16(p)
-                } else {
-                    portValue = nil
                 }
                 _ = try await updateDirect(enabled: enabled, port: portValue, rotateToken: rotateToken)
                 response = directStatusPayload(includeToken: true)
@@ -273,7 +254,9 @@ final class HostController {
                     guard let display = displays.resolve(displayID) else {
                         throw PlatformError("This display is unavailable.", status: 404)
                     }
-                    guard [30, 60, 90, 120].contains(fps) else { throw PlatformError("Unsupported frame rate.", status: 400) }
+                    guard Self.supportedFrameRates.contains(fps) else {
+                        throw PlatformError("Unsupported frame rate.", status: 400)
+                    }
                     let maxBitrateMbps = try JSONObject.optInt(o, "maxBitrateMbps")
                     let showCursor = try JSONObject.optBool(o, "showCursor") == true
                     let codec = try JSONObject.optString(o, "codec")
@@ -289,8 +272,9 @@ final class HostController {
                             nil
                         }
                     let trace = try JSONObject.optBool(o, "trace") == true
-                    let switchDirection = try JSONObject.optBool(o, "switchDirection") == true
-                    let result: (sessionID: String, sdp: String)
+                    let switchDirection = (try JSONObject.optBool(o, "switchDirection") == true) && !req.direct
+                    let hostIPs: [String]
+                    let viewer: TSAccess.Node?
                     if req.direct {
                         guard directConfig.enabled, req.directToken == directConfig.token else {
                             throw PlatformError("Direct access has expired.", status: 401)
@@ -298,12 +282,8 @@ final class HostController {
                         guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
                             throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                         }
-                        result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
-                            maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
-                            maxCaptureSize: maxCaptureSize, audio: audio,
-                            hostIPs: [hostIP], viewer: nil, direct: true,
-                            switchDirection: false, trace: trace)
+                        hostIPs = [hostIP]
+                        viewer = nil
                     } else {
                         let link: TSAccess.Link
                         if let cached = try access?.cachedLink(from: req.clientIP) {
@@ -311,78 +291,76 @@ final class HostController {
                         } else {
                             link = try await TSAccess.link(from: req.clientIP)
                         }
-                        result = try await media.answer(sdp: sdp, displayID: display, fps: fps,
-                            maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
-                            codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
-                            maxCaptureSize: maxCaptureSize, audio: audio,
-                            hostIPs: link.hostIPs, viewer: link.viewer, direct: false,
-                            switchDirection: switchDirection, trace: trace)
+                        hostIPs = link.hostIPs
+                        viewer = link.viewer
                     }
+                    let result = try await media.answer(
+                        sdp: sdp, displayID: display, fps: fps,
+                        maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
+                        codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
+                        maxCaptureSize: maxCaptureSize, audio: audio,
+                        hostIPs: hostIPs, viewer: viewer, direct: req.direct,
+                        switchDirection: switchDirection, trace: trace
+                    )
                     response = ["sessionID": result.sessionID, "sdp": result.sdp]
                 } catch {
                     media.lastSessionError = error.localizedDescription
                     throw error
                 }
-            case ("POST", let p) where p.hasPrefix("/api/sessions/") && p.hasSuffix("/stream"):
-                let path = p.split(separator: "/")
-                guard path.count == 4 else { return .error("Session closed.", status: 404) }
+            case ("POST", let p) where p.hasPrefix("/api/sessions/"):
+                let parts = p.split(separator: "/")
+                guard parts.count == 4 else { throw PlatformError("Unknown endpoint.", status: 404) }
+                let sessionID = String(parts[2])
+                let action = parts[3]
                 let body = try JSONObject.decode(req.body)
-                let maxBitrateMbps = try JSONObject.optInt(body, "maxBitrateMbps")
-                let updateBitrate = try JSONObject.optBool(body, "updateBitrate") == true
-                let fps = try JSONObject.optInt(body, "fps")
-                let showCursor = try JSONObject.optBool(body, "showCursor")
-                if let fps {
-                    guard [30, 60, 90, 120].contains(fps) else { return .error("Unsupported frame rate.", status: 400) }
+                if action == "audio" {
+                    guard let sdp = body["sdp"] as? String else {
+                        throw PlatformError("Invalid audio offer.", status: 400)
+                    }
+                    guard let answer = try await media.enableAudio(sessionID: sessionID, sdp: sdp) else {
+                        throw PlatformError("Session closed.", status: 404)
+                    }
+                    response = ["sdp": answer]
+                } else if action == "stream" || action == "display" {
+                    let targetDisplay: CGDirectDisplayID?
+                    if action == "display" {
+                        guard let requested = try JSONObject.optString(body, "displayId"),
+                              let resolved = displays.resolve(requested) else {
+                            throw PlatformError("Display not found.", status: 404)
+                        }
+                        targetDisplay = resolved
+                    } else {
+                        targetDisplay = nil
+                    }
+                    let maxBitrateMbps = try JSONObject.optInt(body, "maxBitrateMbps")
+                    let updateBitrate = try JSONObject.optBool(body, "updateBitrate") == true
+                    let fps = try JSONObject.optInt(body, "fps")
+                    let showCursor = try JSONObject.optBool(body, "showCursor")
+                    if let fps, !Self.supportedFrameRates.contains(fps) {
+                        throw PlatformError("Unsupported frame rate.", status: 400)
+                    }
+                    let ok: Bool
+                    if let targetDisplay {
+                        ok = try await media.switchDisplay(
+                            sessionID: sessionID, displayID: targetDisplay,
+                            maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate,
+                            fps: fps, showCursor: showCursor
+                        )
+                    } else {
+                        ok = try await media.updateStream(
+                            sessionID: sessionID, maxBitrateMbps: maxBitrateMbps,
+                            updateBitrate: updateBitrate, fps: fps, showCursor: showCursor
+                        )
+                    }
+                    guard ok else { throw PlatformError("Session closed.", status: 404) }
+                    response = [:] as [String: String]
+                } else {
+                    throw PlatformError("Unknown endpoint.", status: 404)
                 }
-                let ok = try await media.updateStream(
-                    sessionID: String(path[2]),
-                    maxBitrateMbps: maxBitrateMbps,
-                    updateBitrate: updateBitrate,
-                    fps: fps,
-                    showCursor: showCursor
-                )
-                guard ok else { return .error("Session closed.", status: 404) }
-                response = [:] as [String: String]
-            case ("POST", let p) where p.hasPrefix("/api/sessions/") && p.hasSuffix("/display"):
-                let path = p.split(separator: "/")
-                guard path.count == 4 else { return .error("Session closed.", status: 404) }
-                let body = try JSONObject.decode(req.body)
-                guard let requestedDisplay = try JSONObject.optString(body, "displayId"),
-                      let targetDisplay = displays.resolve(requestedDisplay) else {
-                    return .error("Display not found.", status: 404)
-                }
-                let maxBitrateMbps = try JSONObject.optInt(body, "maxBitrateMbps")
-                let updateBitrate = try JSONObject.optBool(body, "updateBitrate") == true
-                let fps = try JSONObject.optInt(body, "fps")
-                let showCursor = try JSONObject.optBool(body, "showCursor")
-                if let fps {
-                    guard [30, 60, 90, 120].contains(fps) else { return .error("Unsupported frame rate.", status: 400) }
-                }
-                let ok = try await media.switchDisplay(
-                    sessionID: String(path[2]),
-                    displayID: targetDisplay,
-                    maxBitrateMbps: maxBitrateMbps,
-                    updateBitrate: updateBitrate,
-                    fps: fps,
-                    showCursor: showCursor
-                )
-                guard ok else { return .error("Session closed.", status: 404) }
-                response = [:] as [String: String]
-            case ("POST", let p) where p.hasPrefix("/api/sessions/") && p.hasSuffix("/audio"):
-                let path = p.split(separator: "/")
-                guard path.count == 4 else { return .error("Session closed.", status: 404) }
-                let body = try JSONObject.decode(req.body)
-                guard let sdp = body["sdp"] as? String else {
-                    return .error("Invalid audio offer.", status: 400)
-                }
-                guard let answer = try await media.enableAudio(sessionID: String(path[2]), sdp: sdp) else {
-                    return .error("Session closed.", status: 404)
-                }
-                response = ["sdp": answer]
             case ("GET", let p) where p.hasPrefix("/api/sessions/") && p.hasSuffix("/stats"):
                 let path = p.split(separator: "/")
                 guard path.count == 4, let stats = await media.stats(sessionID: String(path[2])) else {
-                    return .error("Session closed.", status: 404)
+                    throw PlatformError("Session closed.", status: 404)
                 }
                 response = stats
             case ("DELETE", let p) where p.hasPrefix("/api/sessions/"):
@@ -399,7 +377,7 @@ final class HostController {
                 } else if let files = payload["files"] as? [String] {
                     try transfer.setClipboardFiles(files)
                 } else {
-                    return .error("Expected clipboard text, html, or files.", status: 400)
+                    throw PlatformError("Expected clipboard text, html, or files.", status: 400)
                 }
                 response = [:] as [String: String]
             case ("POST", "/api/displays"):
@@ -407,42 +385,41 @@ final class HostController {
                 guard let width = JSONObject.int(v, "width"),
                       let height = JSONObject.int(v, "height"),
                       let hiDPI = JSONObject.bool(v, "hiDPI") else {
-                    return .error("Supply width, height and hiDPI.", status: 400)
+                    throw PlatformError("Supply width, height and hiDPI.", status: 400)
                 }
                 try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI)
                 displayError = nil
                 guard let id = displays.resolve("virtual"), let row = displays.row(id) else {
-                    return .error("The virtual display is unavailable.", status: 500)
+                    throw PlatformError("The virtual display is unavailable.", status: 500)
                 }
                 response = row
             case ("POST", let p) where p.hasPrefix("/api/displays/") && p.hasSuffix("/mode"):
                 let path = p.split(separator: "/")
                 guard path.count == 4, let id = displays.resolve(String(path[2])) else {
-                    return .error("This display is unavailable.", status: 404)
+                    throw PlatformError("This display is unavailable.", status: 404)
                 }
                 let mode = try JSONObject.decode(req.body)
-                let restore = try JSONObject.optBool(mode, "restore") == true
-                let width = try JSONObject.optInt(mode, "width")
-                let height = try JSONObject.optInt(mode, "height")
-                let hiDPI = try JSONObject.optBool(mode, "hiDPI")
-                if restore {
+                if try JSONObject.optBool(mode, "restore") == true {
                     try await displays.restoreMode(id)
-                } else if let width, let height, let hiDPI {
+                } else if let width = try JSONObject.optInt(mode, "width"),
+                          let height = try JSONObject.optInt(mode, "height"),
+                          let hiDPI = try JSONObject.optBool(mode, "hiDPI") {
                     try await displays.match(id, width: width, height: height, hiDPI: hiDPI)
                 } else {
-                    return .error("Supply width, height and hiDPI, or request restore.", status: 400)
+                    throw PlatformError("Supply width, height and hiDPI, or request restore.", status: 400)
                 }
                 await media.refreshDisplayGeometry(displayID: id)
-                guard let row = displays.row(id) else { return .error("This display is unavailable.", status: 404) }
+                guard let row = displays.row(id) else { throw PlatformError("This display is unavailable.", status: 404) }
                 response = row
             case ("DELETE", let p) where p.hasPrefix("/api/displays/"):
                 let id = String(p.dropFirst("/api/displays/".count))
-                guard displays.list().contains(where: { $0["isVirtual"] as? Bool == true && $0["id"] as? String == id })
-                else { return .error("Virtual display not found.", status: 404) }
+                guard displays.list().contains(where: { $0["isVirtual"] as? Bool == true && $0["id"] as? String == id }) else {
+                    throw PlatformError("Virtual display not found.", status: 404)
+                }
                 try displays.removeVirtual()
                 response = [:] as [String: String]
             default:
-                return .error("Unknown endpoint.", status: 404)
+                throw PlatformError("Unknown endpoint.", status: 404)
             }
             return try .json(response)
         } catch is ReverseControlActive {
@@ -458,7 +435,7 @@ final class HostController {
         guard !localLANs.isEmpty else { return [] }
         let cached = WakeOnLAN.loadCachedPeers()
         guard !cached.isEmpty else { return [] }
-        let onlineIDs = Set((access?.peers ?? []).filter(\.Online).map(\.ID))
+        let onlineIDs = (access?.peers ?? []).filter(\.Online).map(\.ID)
         return cached.values
             .compactMap { entry -> [String: Any]? in
                 guard !onlineIDs.contains(entry.id) else { return nil }

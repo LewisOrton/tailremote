@@ -97,11 +97,15 @@ final class PlatformDisplays {
         configuringVirtual = true
         defer { configuringVirtual = false }
         let desktop = NSScreen.screens.compactMap(\.platformDisplayID).filter { $0 != monitor?.displayID }
-        let bounds = Dictionary(uniqueKeysWithValues: desktop.map { ($0, CGDisplayBounds($0)) })
-        let savedModes = Dictionary(uniqueKeysWithValues: desktop.compactMap { pid in
-            CGDisplayCopyDisplayMode(pid).map { (pid, $0) }
-        })
-        let rightEdge = bounds.values.map(\.maxX).max() ?? 0
+        var bounds: [CGDirectDisplayID: CGRect] = [:]
+        var savedModes: [CGDirectDisplayID: CGDisplayMode] = [:]
+        var rightEdge: CGFloat = 0
+        for pid in desktop {
+            let rect = CGDisplayBounds(pid)
+            bounds[pid] = rect
+            if rect.maxX > rightEdge { rightEdge = rect.maxX }
+            if let m = CGDisplayCopyDisplayMode(pid) { savedModes[pid] = m }
+        }
         let origin = monitor.map { CGDisplayBounds($0.displayID).origin } ?? CGPoint(x: rightEdge, y: 0)
         guard let display = monitor ?? TVVirtualMonitor(name: "TailRemote Display"),
               display.configure(width: UInt(spec.width), height: UInt(spec.height), hiDPI: spec.hiDPI) else {

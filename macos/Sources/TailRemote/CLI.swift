@@ -4,7 +4,7 @@ import Foundation
 /// Agent- and script-friendly CLI entrypoint embedded inside the TailRemote binary.
 /// Invoked when the executable receives a known subcommand (e.g. `tailremote status`).
 enum TailRemoteCLI {
-    private static let subcommands: Set<String> = [
+    private static let subcommands = [
         "start", "stop", "url", "status", "update", "display", "direct", "wake", "help", "--help", "-h"
     ]
 
@@ -65,7 +65,7 @@ enum TailRemoteCLI {
     }
 
     private static func printHelp() {
-        print("""
+        out("""
         TailRemote - Remote desktop over Tailscale
 
         Usage:
@@ -134,7 +134,7 @@ enum TailRemoteCLI {
         for app in running where app.processIdentifier != myPID {
             if app.terminate() { stopped += 1 }
         }
-        print(stopped > 0 ? "Stopped TailRemote." : "TailRemote is not running.")
+        out(stopped > 0 ? "Stopped TailRemote." : "TailRemote is not running.")
         return 0
     }
 
@@ -146,7 +146,7 @@ enum TailRemoteCLI {
             let reason = (status["networkError"] as? String) ?? "Tailscale HTTPS URL is not ready yet."
             return fail(reason)
         }
-        print(url)
+        out(url)
         return 0
     }
 
@@ -159,10 +159,7 @@ enum TailRemoteCLI {
             } else if peers.lines.isEmpty {
                 fputs("Peers:    none\n", stderr)
             } else {
-                fputs("Peers:\n", stderr)
-                for line in peers.lines {
-                    fputs("  - \(line)\n", stderr)
-                }
+                printSection("Peers:", peers.lines, stream: stderr)
             }
             fputs("\nAction required:\n  - TailRemote is not running. Run `tailremote start`.\n", stderr)
             return 1
@@ -191,7 +188,7 @@ enum TailRemoteCLI {
             let available = (update?["available"] as? String) ?? ""
             let state = (update?["state"] as? String) ?? "idle"
             if available.isEmpty || available == current || state == "idle" {
-                print(current.isEmpty ? "Up to date." : "Up to date (\(current)).")
+                out(current.isEmpty ? "Up to date." : "Up to date (\(current)).")
                 return 0
             }
 
@@ -205,7 +202,7 @@ enum TailRemoteCLI {
                 guard installCode == 200 else {
                     return fail(extractError(installData) ?? "Could not start update.")
                 }
-                print("Updating \(current) -> \(available)...")
+                out("Updating \(current) -> \(available)...")
                 return 0
             }
         }
@@ -219,7 +216,8 @@ enum TailRemoteCLI {
             do {
                 let nodes = try await TSAccess.peers()
                 let peers = try await PeerDiscovery.discover(recent: [:])
-                let byID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.ID, $0) })
+                var byID: [String: TSAccess.Node] = [:]
+                for n in nodes { byID[n.ID] = n }
                 lines = peers.compactMap { peer -> String? in
                     let node = byID[peer.id]
                     let url = node?.url?.absoluteString ?? ""
@@ -265,7 +263,7 @@ enum TailRemoteCLI {
             let h = obj["height"] as? Int ?? height
             let pw = obj["pixelWidth"] as? Int ?? w
             let ph = obj["pixelHeight"] as? Int ?? h
-            print("Display:  \(w)x\(h) (\(pw)x\(ph) px)")
+            out("Display:  \(w)x\(h) (\(pw)x\(ph) px)")
             return 0
 
         case "remove":
@@ -281,7 +279,7 @@ enum TailRemoteCLI {
                 if case .response(_, let data) = result, let err = extractError(data) { return fail(err) }
                 return fail("Could not remove virtual display.")
             }
-            print("Display:  removed")
+            out("Display:  removed")
             return 0
 
         default:
@@ -330,11 +328,8 @@ enum TailRemoteCLI {
             }
             let ifaces = DirectNetwork.interfaces()
             let urls = ifaces.map { DirectNetwork.shareURL(ip: $0.address, port: cfg.port, token: cfg.token) }
-            print("Direct:   \(cfg.enabled ? "enabled" : "disabled") (port \(cfg.port); starts on next `tailremote start`)")
-            if cfg.enabled, !urls.isEmpty {
-                print("URLs:")
-                for u in urls { print("  - \(u)") }
-            }
+            out("Direct:   \(cfg.enabled ? "enabled" : "disabled") (port \(cfg.port); starts on next `tailremote start`)")
+            if cfg.enabled, !urls.isEmpty { printSection("URLs:", urls) }
             return 0
         case .transportError(let message):
             return fail(message)
@@ -345,11 +340,8 @@ enum TailRemoteCLI {
             }
             let enabled = (obj["enabled"] as? Bool) == true
             let port = obj["port"] as? Int ?? Int(DirectNetworkConfig.defaultPort)
-            print("Direct:   \(enabled ? "enabled" : "disabled") (port \(port))")
-            if enabled, let urls = obj["urls"] as? [String], !urls.isEmpty {
-                print("URLs:")
-                for u in urls { print("  - \(u)") }
-            }
+            out("Direct:   \(enabled ? "enabled" : "disabled") (port \(port))")
+            if enabled, let urls = obj["urls"] as? [String], !urls.isEmpty { printSection("URLs:", urls) }
             return 0
         }
     }
@@ -367,7 +359,7 @@ enum TailRemoteCLI {
                 broadcastOverride = args[i + 1]
                 i += 2
             } else if arg == "--help" || arg == "-h" {
-                print("Usage: tailremote wake <peer|mac> [--broadcast <ip>]")
+                out("Usage: tailremote wake <peer|mac> [--broadcast <ip>]")
                 return 0
             } else if arg.hasPrefix("-") {
                 return fail("Unknown flag: \(arg)")
@@ -394,7 +386,7 @@ enum TailRemoteCLI {
             if let rawMAC {
                 do {
                     try WakeOnLAN.sendMagicPacket(mac: rawMAC, broadcast: broadcastOverride)
-                    print("Wake packet sent via \(localName) (\(rawMAC)).")
+                    out("Wake packet sent via \(localName) (\(rawMAC)).")
                     return 0
                 } catch {
                     return fail(error.localizedDescription)
@@ -431,7 +423,7 @@ enum TailRemoteCLI {
             return fail(wakeError)
         }
         if let wakeResult {
-            print("Wake packet sent via \(wakeResult.via) (\(wakeResult.mac)).")
+            out("Wake packet sent via \(wakeResult.via) (\(wakeResult.mac)).")
             return 0
         }
         return fail("Could not send Wake-on-LAN packet.")
@@ -472,10 +464,13 @@ enum TailRemoteCLI {
         let ready = actions.isEmpty
         var hints: [String] = []
         if let sessions = status["sessions"] as? [[String: Any]] {
-            let relayedRegions = Array(Set(sessions.compactMap { sess -> String? in
-                guard let path = sess["networkPath"] as? String, path.hasPrefix("relay:") else { return nil }
-                return String(path.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
-            })).insertionSorted(by: <)
+            var relayedRegions: [String] = []
+            for sess in sessions {
+                guard let path = sess["networkPath"] as? String, path.hasPrefix("relay:") else { continue }
+                let region = String(path.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !relayedRegions.contains(region) { relayedRegions.append(region) }
+            }
+            relayedRegions = relayedRegions.insertionSorted(by: <)
             if !relayedRegions.isEmpty {
                 let label = relayedRegions.compactMap { $0.isEmpty ? nil : $0 }.joined(separator: ", ")
                 let derp = label.isEmpty ? "DERP" : "DERP (\(label))"
@@ -484,159 +479,109 @@ enum TailRemoteCLI {
         }
 
         let name = status["name"] as? String ?? "Mac"
-        print("Device:   \(name)")
+        out("Device:   \(name)")
         if let version, !version.isEmpty {
             if let availableVersion, !availableVersion.isEmpty, availableVersion != version {
-                print("Version:  \(version) (\(availableVersion) available; run `tailremote update`)")
+                out("Version:  \(version) (\(availableVersion) available; run `tailremote update`)")
             } else {
-                print("Version:  \(version)")
+                out("Version:  \(version)")
             }
         }
-        print("Status:   \(ready ? "Ready" : "Action required")")
-        print("URL:      \(url ?? "(unavailable)")")
+        out("Status:   \(ready ? "Ready" : "Action required")")
+        out("URL:      \(url ?? "(unavailable)")")
         if directEnabled {
-            print("Direct:   enabled (port \(directPort))")
-            for u in directURLs {
-                print("  - \(u)")
-            }
+            printSection("Direct:   enabled (port \(directPort))", directURLs)
         } else {
-            print("Direct:   disabled")
+            out("Direct:   disabled")
         }
         if displays.isEmpty {
-            print("Displays: none")
+            out("Displays: none")
         } else {
-            print("Displays:")
-            for d in displays {
-                print("  - \(formatDisplayLine(d))")
-            }
+            printSection("Displays:", displays.map(formatDisplayLine))
         }
         let sessions = status["sessions"] as? [[String: Any]] ?? []
         let connections = status["connections"] as? Int ?? 0
         if !sessions.isEmpty {
-            print("Sessions:")
-            for sess in sessions {
-                print("  - \(formatSessionLine(sess))")
-            }
+            printSection("Sessions:", sessions.map(formatSessionLine))
         } else if connections > 0 {
-            print("Sessions: \(connections)")
+            out("Sessions: \(connections)")
         } else {
-            print("Sessions: none")
+            out("Sessions: none")
         }
         if includePeers {
             let peers = discoverPeerLines()
             if let error = peers.error, !error.isEmpty {
-                print("Peers:    unavailable (\(error))")
+                out("Peers:    unavailable (\(error))")
             } else if peers.lines.isEmpty {
-                print("Peers:    none")
+                out("Peers:    none")
             } else {
-                print("Peers:")
-                for line in peers.lines {
-                    print("  - \(line)")
-                }
+                printSection("Peers:", peers.lines)
             }
         }
-        if !actions.isEmpty {
-            print("\nAction required:")
-            for item in actions {
-                print("  - \(item)")
-            }
-        }
-        if !hints.isEmpty {
-            print("\nHints:")
-            for item in hints {
-                print("  - \(item)")
-            }
-        }
+        if !actions.isEmpty { printSection("\nAction required:", actions) }
+        if !hints.isEmpty { printSection("\nHints:", hints) }
         if !actions.isEmpty || !hints.isEmpty {
-            print("\nHelp:     https://tailremote.com/SKILL.md")
+            out("\nHelp:     https://tailremote.com/SKILL.md")
         }
         return 0
     }
 
+    @inline(never)
+    private static func str(_ dict: [String: Any], _ key: String) -> String? {
+        guard let raw = (dict[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    @inline(never)
+    private static func intVal(_ dict: [String: Any], _ key: String) -> Int {
+        (dict[key] as? Int) ?? (dict[key] as? Double).map { Int($0.rounded()) } ?? 0
+    }
+
+    @inline(never)
+    private static func out(_ line: String) {
+        fputs("\(line)\n", stdout)
+    }
+
+    @inline(never)
+    private static func printSection(_ header: String, _ items: [String], stream: UnsafeMutablePointer<FILE> = stdout) {
+        fputs("\(header)\n", stream)
+        for item in items { fputs("  - \(item)\n", stream) }
+    }
+
     private static func formatDisplayLine(_ display: [String: Any]) -> String {
-        let rawName = (display["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallbackID = (display["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = (rawName?.isEmpty == false ? rawName! : (fallbackID?.isEmpty == false ? fallbackID! : "Display"))
-
-        let width = (display["width"] as? Int) ?? (display["width"] as? Double).map(Int.init) ?? 0
-        let height = (display["height"] as? Int) ?? (display["height"] as? Double).map(Int.init) ?? 0
-        let pixelWidth = (display["pixelWidth"] as? Int) ?? (display["pixelWidth"] as? Double).map(Int.init) ?? 0
-        let pixelHeight = (display["pixelHeight"] as? Int) ?? (display["pixelHeight"] as? Double).map(Int.init) ?? 0
-
-        let rate: Double
-        if let r = display["refreshRate"] as? Double {
-            rate = r
-        } else if let r = display["refreshRate"] as? Int {
-            rate = Double(r)
-        } else {
-            rate = 0
-        }
-        let hz = Int(rate.rounded())
+        let name = str(display, "name") ?? str(display, "id") ?? "Display"
+        let width = intVal(display, "width"), height = intVal(display, "height")
+        let pixelWidth = intVal(display, "pixelWidth"), pixelHeight = intVal(display, "pixelHeight")
+        let hz = intVal(display, "refreshRate")
 
         var meta: [String] = []
-        if width > 0 && height > 0 {
-            meta.append("\(width)x\(height)")
-        }
+        if width > 0 && height > 0 { meta.append("\(width)x\(height)") }
         if pixelWidth > 0 && pixelHeight > 0 && (pixelWidth != width || pixelHeight != height) {
             meta.append("\(pixelWidth)x\(pixelHeight) px")
         }
-        if hz > 0 {
-            meta.append("\(hz)Hz")
-        }
+        if hz > 0 { meta.append("\(hz)Hz") }
         if (display["primary"] as? Bool) == true { meta.append("primary") }
         if (display["isVirtual"] as? Bool) == true { meta.append("virtual") }
         if (display["hdr"] as? Bool) == true { meta.append("HDR") }
-        if let gpu = (display["gpu"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !gpu.isEmpty {
-            meta.append(gpu)
-        }
+        if let gpu = str(display, "gpu") { meta.append(gpu) }
         return meta.isEmpty ? name : "\(name) (\(meta.joined(separator: ", ")))"
     }
 
     private static func formatSessionLine(_ session: [String: Any]) -> String {
-        let width = (session["width"] as? Int) ?? (session["width"] as? Double).map(Int.init) ?? 0
-        let height = (session["height"] as? Int) ?? (session["height"] as? Double).map(Int.init) ?? 0
-        let fpsVal: Double
-        if let f = session["fps"] as? Double {
-            fpsVal = f
-        } else if let f = session["fps"] as? Int {
-            fpsVal = Double(f)
-        } else {
-            fpsVal = 0
-        }
-        let fps = Int(fpsVal.rounded())
-        let encoder = (session["encoder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let codec = (session["codec"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let networkPath = (session["networkPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let width = intVal(session, "width"), height = intVal(session, "height")
+        let fps = intVal(session, "fps")
         let isDirect = (session["direct"] as? Bool) == true
-        let connectionState = (session["connectionState"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var meta: [String] = []
-        if width > 0 && height > 0 {
-            meta.append("\(width)x\(height)")
-        }
-        if fps > 0 {
-            meta.append("\(fps)fps")
-        }
-        if let encoder, !encoder.isEmpty {
-            meta.append(encoder)
-        } else if let codec, !codec.isEmpty {
-            meta.append(codec)
-        }
-        if let networkPath, !networkPath.isEmpty {
-            meta.append(networkPath)
-        } else if isDirect {
-            meta.append("direct")
-        }
-        if let connectionState, !connectionState.isEmpty {
-            meta.append(connectionState)
-        }
-        if !meta.isEmpty {
-            return meta.joined(separator: ", ")
-        }
-        if let id = (session["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
-            return id
-        }
-        return "active"
+        if width > 0 && height > 0 { meta.append("\(width)x\(height)") }
+        if fps > 0 { meta.append("\(fps)fps") }
+        if let enc = str(session, "encoder") ?? str(session, "codec") { meta.append(enc) }
+        if let path = str(session, "networkPath") { meta.append(path) }
+        else if isDirect { meta.append("direct") }
+        if let state = str(session, "connectionState") { meta.append(state) }
+        if !meta.isEmpty { return meta.joined(separator: ", ") }
+        return str(session, "id") ?? "active"
     }
 
     private enum LocalRequestResult {

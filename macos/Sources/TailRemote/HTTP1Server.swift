@@ -294,9 +294,9 @@ actor HTTP1Server {
 
 /// Each connection has one task and one pull consumer; buffered bytes survive request boundaries.
 final class HTTP1Connection: @unchecked Sendable {
-    private static let crlf = Data("\r\n".utf8)
-    private static let headerEnd = Data("\r\n\r\n".utf8)
-    private static let continueResponse = Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)
+    private static let crlf = "\r\n".data(using: .utf8)!
+    private static let headerEnd = "\r\n\r\n".data(using: .utf8)!
+    private static let continueResponse = "HTTP/1.1 100 Continue\r\n\r\n".data(using: .utf8)!
 
     private let connection: NWConnection
     private let timeout: TimeInterval

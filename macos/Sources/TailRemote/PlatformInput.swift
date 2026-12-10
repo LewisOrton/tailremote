@@ -82,8 +82,8 @@ final class PlatformInputSession: NSObject {
     private let sessionID = UUID().uuidString
     private var display: CGDirectDisplayID
     private var bounds: CGRect
-    private var keysDown: Set<CGKeyCode> = []
-    private var buttonsDown: Set<CGMouseButton> = []
+    private var keysDown: [CGKeyCode] = []
+    private var buttonsDown: [CGMouseButton] = []
     private var pinchLocation: CGPoint?
     private var forwardedToDaemon = false
     private var lastPointerSeq: UInt32 = 0
@@ -196,7 +196,11 @@ final class PlatformInputSession: NSObject {
             }
             guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
             if action != "move" {
-                if action == "down" { buttonsDown.insert(button) } else { buttonsDown.remove(button) }
+                if action == "down" {
+                    if !buttonsDown.contains(button) { buttonsDown.append(button) }
+                } else {
+                    buttonsDown.removeAll { $0 == button }
+                }
                 event.setIntegerValueField(.mouseEventClickState, value: Int64(message["clickCount"] as? Int ?? 1))
             }
             event.flags = flags(from: message)
@@ -302,9 +306,9 @@ final class PlatformInputSession: NSObject {
                 lastClickButton = buttonCode
                 lastClickTime = now
                 lastClickPoint = point
-                buttonsDown.insert(button)
+                if !buttonsDown.contains(button) { buttonsDown.append(button) }
             } else {
-                buttonsDown.remove(button)
+                buttonsDown.removeAll { $0 == button }
             }
             guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else { return }
             event.setIntegerValueField(.mouseEventClickState, value: lastClickCount)
@@ -337,7 +341,11 @@ final class PlatformInputSession: NSObject {
     private func postKey(code: String, down: Bool, modifiers: Int, isRepeat: Bool) {
         guard let key = Self.keyCodes[code],
               let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down) else { return }
-        if down { keysDown.insert(key) } else { keysDown.remove(key) }
+        if down {
+            if !keysDown.contains(key) { keysDown.append(key) }
+        } else {
+            keysDown.removeAll { $0 == key }
+        }
         if Self.modifierKeys.contains(key) { event.type = .flagsChanged }
         var eventFlags = flags(fromBits: modifiers)
         if let classification = Self.keyClassificationFlags[key] {
@@ -394,7 +402,7 @@ final class PlatformInputSession: NSObject {
     }
 
     private static let fnKeyCode: CGKeyCode = 0x3F
-    private static let modifierKeys: Set<CGKeyCode> = Set(0x36...0x3F)
+    private static let modifierKeys: ClosedRange<CGKeyCode> = 0x36...0x3F
     private static let nativeKeyClassificationFlags: CGEventFlags = [
         .maskNumericPad,
         .maskHelp,
@@ -403,7 +411,7 @@ final class PlatformInputSession: NSObject {
     private static let keyClassificationFlags: [CGKeyCode: CGEventFlags] = {
         let source = CGEventSource(stateID: .privateState)
         var map: [CGKeyCode: CGEventFlags] = [:]
-        for key in Set(keyCodes.values) where !modifierKeys.contains(key) {
+        for key in keyCodes.values where !modifierKeys.contains(key) && map[key] == nil {
             if let flags = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)?
                 .flags.intersection(nativeKeyClassificationFlags),
                !flags.isEmpty {

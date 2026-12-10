@@ -9,7 +9,7 @@ enum QRCodeImage {
 
     static func make(from string: String) -> NSImage? {
         let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data(string.utf8)
+        filter.message = string.data(using: .utf8)!
         filter.correctionLevel = "L"
         guard let output = filter.outputImage else { return nil }
         let extent = output.extent.integral

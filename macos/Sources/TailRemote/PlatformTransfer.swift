@@ -24,12 +24,12 @@ final class PlatformTransfer {
     private var downloadOrder: [String] = []
     private struct DirReservationEntry {
         let resolved: String
-        var lastUsed: Date
+        var lastUsed: TimeInterval
     }
-    private struct DirReservationState {
-        var entries: [String: DirReservationEntry] = [:]
+    private struct CacheState {
+        var dirReservations: [String: DirReservationEntry] = [:]
     }
-    private let dirReservationLock = OSAllocatedUnfairLock(initialState: DirReservationState())
+    private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
     private nonisolated static let maxDirReservations = 4096
     private nonisolated static let dirReservationTTL: TimeInterval = 60 * 60
     var onClipboardEvent: ((String) -> Void)?
@@ -201,29 +201,34 @@ final class PlatformTransfer {
         requestedTopDir: String
     ) throws -> String {
         let key = "\(destination)\u{1F}\(transferId)\u{1F}\(requestedTopDir)"
-        let now = Date()
-        return try dirReservationLock.withLock { state in
-            if var existing = state.entries[key] {
-                if now.timeIntervalSince(existing.lastUsed) <= Self.dirReservationTTL {
+        let now = CFAbsoluteTimeGetCurrent()
+        return try cacheLock.withLock { state in
+            if var existing = state.dirReservations[key] {
+                if now - existing.lastUsed <= Self.dirReservationTTL {
                     existing.lastUsed = now
-                    state.entries[key] = existing
+                    state.dirReservations[key] = existing
                     return existing.resolved
                 }
-                state.entries.removeValue(forKey: key)
+                state.dirReservations.removeValue(forKey: key)
             }
             func pruneAndStore(_ resolved: String) -> String {
-                if state.entries.count >= Self.maxDirReservations {
-                    let cutoff = now.addingTimeInterval(-Self.dirReservationTTL)
-                    state.entries = state.entries.filter { $0.value.lastUsed >= cutoff }
-                }
-                while state.entries.count >= Self.maxDirReservations {
-                    if let oldestKey = state.entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key {
-                        state.entries.removeValue(forKey: oldestKey)
-                    } else {
-                        break
+                if state.dirReservations.count >= Self.maxDirReservations {
+                    let cutoff = now - Self.dirReservationTTL
+                    for (k, v) in state.dirReservations where v.lastUsed < cutoff {
+                        state.dirReservations.removeValue(forKey: k)
                     }
                 }
-                state.entries[key] = DirReservationEntry(resolved: resolved, lastUsed: now)
+                while state.dirReservations.count >= Self.maxDirReservations {
+                    var oldestKey: String?
+                    var oldestTime = Double.infinity
+                    for (k, v) in state.dirReservations where v.lastUsed < oldestTime {
+                        oldestKey = k
+                        oldestTime = v.lastUsed
+                    }
+                    guard let oldest = oldestKey else { break }
+                    state.dirReservations.removeValue(forKey: oldest)
+                }
+                state.dirReservations[key] = DirReservationEntry(resolved: resolved, lastUsed: now)
                 return resolved
             }
             func tryReserve(_ name: String) throws -> Bool {

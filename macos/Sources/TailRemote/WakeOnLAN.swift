@@ -87,10 +87,10 @@ enum WakeOnLAN {
 
     static func magicPacket(macBytes: [UInt8]) -> Data? {
         guard macBytes.count == 6 else { return nil }
-        var packet = Data(capacity: magicPacketLength)
-        packet.append(contentsOf: repeatElement(UInt8(0xFF), count: 6))
-        for _ in 0..<16 { packet.append(contentsOf: macBytes) }
-        return packet
+        var bytes = [UInt8](repeating: 0xFF, count: 6)
+        bytes.reserveCapacity(magicPacketLength)
+        for _ in 0..<16 { bytes.append(contentsOf: macBytes) }
+        return Data(bytes)
     }
 
     static func magicPacket(mac: String) -> Data? { parseMAC(mac).flatMap(magicPacket(macBytes:)) }
@@ -182,7 +182,7 @@ enum WakeOnLAN {
             macByName[name] = formatMAC(raw)
         }
 
-        var seen = Set<String>(), ranked: [(iface: LANInterface, rank: Int)] = []
+        var seen: [String] = [], ranked: [(iface: LANInterface, rank: Int)] = []
         cursor = first
         while let cur = cursor {
             defer { cursor = cur.pointee.ifa_next }
@@ -198,7 +198,9 @@ enum WakeOnLAN {
             let excluded = a == 0 || a == 127 || (a == 169 && b == 254) || (a == 100 && (64...127).contains(b)) || (a == 198 && (b == 18 || b == 19))
             guard !excluded, let sub = computeSubnet(ip: ipVal, mask: maskVal) else { continue }
             let ipStr = formatIPv4(ipVal)
-            guard seen.insert("\(mac)|\(ipStr)").inserted else { continue }
+            let key = "\(mac)|\(ipStr)"
+            guard !seen.contains(key) else { continue }
+            seen.append(key)
             let isPriv = a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168)
             ranked.append((LANInterface(name: name, mac: mac, ip: ipStr, broadcast: formatIPv4(sub.broadcast), subnet: sub.cidr), (name.hasPrefix("en") ? 0 : 2) + (isPriv ? 0 : 1)))
         }
@@ -274,8 +276,8 @@ enum WakeOnLAN {
     static func wake(
         mac: String, broadcast: String?, subnet: String?, targetIP: String? = nil,
         onlinePeers: [DesktopPeer], localDeviceName: String, localLANs: [LANInterface]? = nil,
-        localSender: (_ mac: String, _ broadcast: String?) throws -> Void = { try sendMagicPacket(mac: $0, broadcast: $1) },
-        relaySender: RelaySender = { try await relayWake(to: $0, mac: $1, broadcast: $2) }
+        localSender: ((_ mac: String, _ broadcast: String?) throws -> Void)? = nil,
+        relaySender: RelaySender? = nil
     ) async throws -> WakeResult {
         guard let normalized = normalizeMAC(mac) else {
             throw PlatformError("Invalid MAC address. Expected XX:XX:XX:XX:XX:XX.", status: 400)
@@ -285,33 +287,52 @@ enum WakeOnLAN {
                                         localDeviceName: localDeviceName, localLANs: localLANs, localSender: localSender, relaySender: relaySender)
     }
 
-    static func wakeInterfaces(
-        _ interfaces: [LANInterface], broadcastOverride: String? = nil,
-        onlinePeers: [DesktopPeer], localDeviceName: String, localLANs: [LANInterface]? = nil,
-        localSender: (_ mac: String, _ broadcast: String?) throws -> Void = { try sendMagicPacket(mac: $0, broadcast: $1) },
-        relaySender: RelaySender = { try await relayWake(to: $0, mac: $1, broadcast: $2) }
-    ) async throws -> WakeResult {
+    private static func effectiveBroadcast(_ override: String?, for iface: LANInterface) -> String? {
+        if let override, !override.isEmpty { return override }
+        return iface.broadcast.isEmpty ? nil : iface.broadcast
+    }
+
+    @inline(never)
+    private static func tryLocalWake(
+        _ interfaces: [LANInterface], broadcastOverride: String?,
+        localDeviceName: String, localLANs: [LANInterface]?,
+        localSender: ((_ mac: String, _ broadcast: String?) throws -> Void)?
+    ) throws -> WakeResult? {
         guard !interfaces.isEmpty else { throw PlatformError("No cached LAN interfaces available for Wake-on-LAN.", status: 404) }
         if let broadcastOverride, !broadcastOverride.isEmpty, !isValidBroadcastIPv4(broadcastOverride) {
             throw PlatformError("Invalid broadcast IPv4 address.", status: 400)
         }
         let currentLANs = localLANs ?? activeLANInterfaces()
-        let pickBroadcast: (LANInterface) -> String? = {
-            (broadcastOverride?.isEmpty == false) ? broadcastOverride : ($0.broadcast.isEmpty ? nil : $0.broadcast)
-        }
         for iface in interfaces {
             if (iface.subnet.isEmpty && iface.ip.isEmpty) || matchesSubnet(interfaces: currentLANs, subnet: iface.subnet, ip: iface.ip) {
-                try localSender(iface.mac, pickBroadcast(iface))
+                let bcast = effectiveBroadcast(broadcastOverride, for: iface)
+                if let localSender { try localSender(iface.mac, bcast) }
+                else { try sendMagicPacket(mac: iface.mac, broadcast: bcast) }
                 return WakeResult(mac: iface.mac, via: localDeviceName, relayed: false)
             }
         }
+        return nil
+    }
+
+    static func wakeInterfaces(
+        _ interfaces: [LANInterface], broadcastOverride: String? = nil,
+        onlinePeers: [DesktopPeer], localDeviceName: String, localLANs: [LANInterface]? = nil,
+        localSender: ((_ mac: String, _ broadcast: String?) throws -> Void)? = nil,
+        relaySender: RelaySender? = nil
+    ) async throws -> WakeResult {
+        if let local = try tryLocalWake(interfaces, broadcastOverride: broadcastOverride,
+                                        localDeviceName: localDeviceName, localLANs: localLANs,
+                                        localSender: localSender) {
+            return local
+        }
+        let sendRelay = relaySender ?? relayWake
         var lastRelayError: Error?
         for iface in interfaces {
-            let bcast = pickBroadcast(iface)
-            for peer in onlinePeers where peer.available && peer.url != nil && matchesSubnet(interfaces: peer.lan, subnet: iface.subnet, ip: iface.ip) {
+            let bcast = effectiveBroadcast(broadcastOverride, for: iface)
+            for peer in onlinePeers where peer.available && matchesSubnet(interfaces: peer.lan, subnet: iface.subnet, ip: iface.ip) {
                 guard let url = peer.url else { continue }
                 do {
-                    let via = try await relaySender(url, iface.mac, bcast)
+                    let via = try await sendRelay(url, iface.mac, bcast)
                     return WakeResult(mac: iface.mac, via: via.isEmpty ? peer.name : via, relayed: true)
                 } catch { lastRelayError = error }
             }

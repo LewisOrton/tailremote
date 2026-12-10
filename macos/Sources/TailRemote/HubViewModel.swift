@@ -43,10 +43,10 @@ final class HubViewModel {
     var peers: [DesktopPeer] = [] {
         didSet { if peers != oldValue { notifyChange() } }
     }
-    var connectingPeerIDs: Set<String> = [] {
+    var connectingPeerIDs: [String] = [] {
         didSet { if connectingPeerIDs != oldValue { notifyChange() } }
     }
-    var wakingPeerIDs: Set<String> = [] {
+    var wakingPeerIDs: [String] = [] {
         didSet { if wakingPeerIDs != oldValue { notifyChange() } }
     }
     struct WakeFeedback: Equatable {
@@ -412,12 +412,12 @@ final class HubViewModel {
         let targetLANs = peer.lan
         let onlineSnapshot = peers
         let localName = deviceName
-        wakingPeerIDs.insert(peerID)
+        wakingPeerIDs.append(peerID)
         peerWakeFeedback[peerID] = nil
         wakeFeedbackTasks[peerID]?.cancel()
         Task { [weak self] in
             guard let self else { return }
-            defer { self.wakingPeerIDs.remove(peerID) }
+            defer { self.wakingPeerIDs.removeAll { $0 == peerID } }
             do {
                 let result = try await WakeOnLAN.wakeInterfaces(
                     targetLANs,

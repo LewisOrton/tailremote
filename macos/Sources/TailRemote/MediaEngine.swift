@@ -80,7 +80,8 @@ final class MediaEngine {
     }
 
     func endDirectViewers() {
-        let ids = sessions.filter { $0.value.direct }.map { $0.key }
+        var ids: [String] = []
+        for (id, session) in sessions where session.direct { ids.append(id) }
         for id in ids { close(sessionID: id) }
     }
 
@@ -241,8 +242,8 @@ final class MediaEngine {
 
 @MainActor
 private final class ActiveSession {
-    private static let pictureReady = Data("video-ready".utf8)
-    private static let requestKeyframe = Data("request-keyframe".utf8)
+    private static let pictureReady = "video-ready".data(using: .utf8)!
+    private static let requestKeyframe = "request-keyframe".data(using: .utf8)!
 
     let transport: any MediaTransportSession
     let capture: MediaCapture

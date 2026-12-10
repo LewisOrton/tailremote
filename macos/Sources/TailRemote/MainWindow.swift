@@ -512,8 +512,9 @@ final class HubViewController: NSViewController {
         let newIDs = model.peers.map(\.id)
 
         if newIDs != renderedPeerIDs {
-            let newIDSet = Set(newIDs)
-            peerRowsByID = peerRowsByID.filter { newIDSet.contains($0.key) }
+            for id in Array(peerRowsByID.keys) where !newIDs.contains(id) {
+                peerRowsByID.removeValue(forKey: id)
+            }
             removeAllPeerStackSubviews()
 
             for (index, peer) in model.peers.enumerated() {

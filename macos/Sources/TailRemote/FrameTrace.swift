@@ -33,7 +33,7 @@ final class FrameTrace {
     }
 
     private func enqueue() {
-        let data = Data(pending.utf8)
+        let data = pending.data(using: .utf8)!
         writer.async { [handle] in try? handle.write(contentsOf: data) }
         pending = ""
         count = 0

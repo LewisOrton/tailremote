@@ -48,7 +48,7 @@ enum LanguagePreference: String, CaseIterable, Sendable {
             }
             return "zh-Hans"
         }
-        let base = lower.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? lower
+        let base = lower.replacingOccurrences(of: "_", with: "-").split(separator: "-").first.map(String.init) ?? lower
         switch base {
         case "en", "ja", "ko", "de", "fr", "es", "pt":
             return base

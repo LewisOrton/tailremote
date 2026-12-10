@@ -58,7 +58,7 @@ enum DirectNetwork {
         guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
         defer { freeifaddrs(first) }
 
-        var seen = Set<String>()
+        var seen: [String] = []
         var results: [DirectNetworkInterface] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let current = cursor {
@@ -75,7 +75,8 @@ enum DirectNetwork {
                               &hostBuffer, socklen_t(hostBuffer.count),
                               nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let ip = String(cString: hostBuffer)
-            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), seen.insert(ip).inserted else { continue }
+            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), !seen.contains(ip) else { continue }
+            seen.append(ip)
 
             let name = String(cString: current.pointee.ifa_name)
             let kind = classify(ip: ip, interfaceName: name)

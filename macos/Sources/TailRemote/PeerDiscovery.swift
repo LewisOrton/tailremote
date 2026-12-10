@@ -141,12 +141,14 @@ enum PeerDiscovery {
             return peers
         }
         // Re-read Tailscale status once after probing so Active/CurAddr/Relay reflect the fresh traffic.
-        let latestByID: [String: TSAccess.Node]
+        let latestNodes: [TSAccess.Node]
         if probed.contains(where: \.available), let latest = try? await TSAccess.peers() {
-            latestByID = Dictionary(uniqueKeysWithValues: latest.map { ($0.ID, $0) })
+            latestNodes = latest
         } else {
-            latestByID = Dictionary(uniqueKeysWithValues: nodes.map { ($0.ID, $0) })
+            latestNodes = nodes
         }
+        var latestByID: [String: TSAccess.Node] = [:]
+        for n in latestNodes { latestByID[n.ID] = n }
         let finalPeers = sortedPeers(probed.map { peer in
             guard peer.available, let node = latestByID[peer.id] else { return peer }
             return DesktopPeer(id: peer.id, name: peer.name, available: true,

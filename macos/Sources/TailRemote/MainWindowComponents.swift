@@ -584,43 +584,38 @@ final class PeerRow {
         nameButton.toolTip = peer.url?.absoluteString
         nameButton.customAccessibilityLabel = peer.name
 
+        enum SubtitleMode { case status, relay, direct }
+        let mode: SubtitleMode
         if copiedURL {
             statusDot.style = .fill(HubTheme.successGreen)
             statusLabel.textColor = HubTheme.successGreen
             statusLabel.stringValue = lang.t("share.copied")
-            statusSubtitleStack.isHidden = false
-            relaySubtitleButton.isHidden = true
-            directSubtitleStack.isHidden = true
+            mode = .status
         } else if !peer.available, let wakeFeedback {
             let color: NSColor = wakeFeedback.isError ? .systemOrange : HubTheme.successGreen
             statusDot.style = .fill(color)
             statusLabel.textColor = color
             statusLabel.stringValue = wakeFeedback.message
-            statusSubtitleStack.isHidden = false
-            relaySubtitleButton.isHidden = true
-            directSubtitleStack.isHidden = true
+            mode = .status
         } else if incoming || !peer.available {
             statusDot.style = .fill(incoming ? .systemBlue : NSColor.secondaryLabelColor.withAlphaComponent(0.45))
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.stringValue = baseSubtitle
-            statusSubtitleStack.isHidden = false
-            relaySubtitleButton.isHidden = true
-            directSubtitleStack.isHidden = true
+            mode = .status
         } else if isRelayed {
             relayBars.content = .signalBars(active: signalBarCount(isRelayed: true, latencyMs: peer.latencyMs), isRelayed: true)
             relayLabel.stringValue = relayText
             relaySubtitleButton.customAccessibilityLabel = relayText
-            statusSubtitleStack.isHidden = true
-            relaySubtitleButton.isHidden = false
-            directSubtitleStack.isHidden = true
+            mode = .relay
         } else {
             directBars.content = .signalBars(active: signalBarCount(isRelayed: false, latencyMs: peer.latencyMs), isRelayed: false)
             directLabel.textColor = isViewing ? HubTheme.successGreen : .secondaryLabelColor
             directLabel.stringValue = baseSubtitle
-            statusSubtitleStack.isHidden = true
-            relaySubtitleButton.isHidden = true
-            directSubtitleStack.isHidden = false
+            mode = .direct
         }
+        statusSubtitleStack.isHidden = mode != .status
+        relaySubtitleButton.isHidden = mode != .relay
+        directSubtitleStack.isHidden = mode != .direct
 
         let showWake = !peer.available && peer.canWake
         connectButton.isHidden = !peer.available
