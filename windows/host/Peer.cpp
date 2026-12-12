@@ -55,7 +55,7 @@ bool isDesktopOs(const std::string& os) {
     std::string low;
     low.reserve(os.size());
     for (unsigned char c : os) low.push_back(static_cast<char>(std::tolower(c)));
-    return low == "macos" || low == "windows";
+    return low == "macos" || low == "windows" || low == "linux";
 }
 void sortPeersByName(std::vector<TailnetPeer>& list) {
     auto lessIgnoreCase = [](const std::string& a, const std::string& b) {
@@ -81,7 +81,7 @@ std::vector<TailnetPeer> availableDesktops(
     std::vector<TailnetPeer> desktopPeers;
     desktopPeers.reserve(peers.size());
     for (const auto& p : peers) {
-        if (isDesktopOs(p.os) && validDns(p.dns)) {
+        if (p.online && isDesktopOs(p.os) && validDns(p.dns)) {
             desktopPeers.push_back(p);
         }
     }
@@ -214,8 +214,15 @@ std::vector<TailnetPeer> availableDesktops(
             offline.dns = c.dns;
             offline.url = c.dns.empty() ? std::string() : ("https://" + c.dns + ":7443");
             offline.deviceType = c.deviceType.empty() ? "laptop" : c.deviceType;
+            offline.online = false;
             offline.available = false;
             offline.lan = c.lan;
+            for (const auto& p : peers) {
+                if ((!c.id.empty() && p.id == c.id) || (!c.dns.empty() && p.dns == c.dns)) {
+                    offline.lastSeen = p.lastSeen;
+                    break;
+                }
+            }
             found.push_back(std::move(offline));
         }
     }

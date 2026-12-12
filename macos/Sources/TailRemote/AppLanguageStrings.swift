@@ -1,9 +1,7 @@
 import Foundation
 
 extension AppLanguage {
-    // Stored as compact newline-delimited UTF-8 tables (one key list + one value
-    // block per language) so Swift compiles a handful of static strings instead of
-    // ~1,300 Dictionary literal insertions in __text.
+    // Newline-delimited UTF-8 localization tables (one key list and one value block per language).
     static let strings: [String: [String: String]] = {
         let keys = rawKeys.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var result: [String: [String: String]] = [:]
@@ -35,12 +33,9 @@ extension AppLanguage {
         "ai.directFailed": "Direct network couldn’t start on this port.",
         "ai.tailscaleFailed": "Tailscale connection hit an unexpected issue.",
         "ai.updateFailed": "Couldn’t complete the update.",
-        "devices.wakeFailed": "Could not wake device",
     ]
 
     private static let rawKeys = """
-    lang.system
-    lang.tooltip
     menu.local
     menu.connected
     menu.looking
@@ -107,12 +102,16 @@ extension AppLanguage {
     ai.copied
     devices.wake
     devices.wakeSentVia
+    devices.wakeNoRelay
+    devices.wakeFailed
+    time.justNow
+    time.minAgo
+    time.hourAgo
+    time.dayAgo
     """
 
     private static let rawTables: [(String, String)] = [
         ("en", """
-        System Default
-        App & remote control language
         TailRemote · Local
         TailRemote · {count} connected
         Looking for desktops…
@@ -179,10 +178,14 @@ extension AppLanguage {
         Copied · Paste to AI
         Wake
         Wake packet sent via {host}
+        No LAN relay
+        Wake failed
+        just now
+        {n}m ago
+        {n}h ago
+        {n}d ago
         """),
         ("zh-Hans", """
-        跟随系统
-        应用与远程控制界面语言
         TailRemote · 仅本地
         TailRemote · {count} 个已连接
         正在查找设备…
@@ -249,10 +252,14 @@ extension AppLanguage {
         已复制 · 粘贴给 AI
         唤醒
         已通过 {host} 发送唤醒包
+        无同网段中继
+        唤醒失败
+        刚刚
+        {n} 分钟前
+        {n} 小时前
+        {n} 天前
         """),
         ("zh-Hant", """
-        跟隨系統
-        應用程式與遠端控制介面語言
         TailRemote · 僅本機
         TailRemote · {count} 個已連線
         正在搜尋裝置…
@@ -319,10 +326,14 @@ extension AppLanguage {
         已複製 · 貼給 AI
         喚醒
         已透過 {host} 傳送喚醒封包
+        無同網段中繼
+        喚醒失敗
+        剛剛
+        {n} 分鐘前
+        {n} 小時前
+        {n} 天前
         """),
         ("ja", """
-        システムに従う
-        アプリおよびリモート操作 UI の言語
         TailRemote · ローカル
         TailRemote · {count} 件接続中
         デバイスを検索中…
@@ -389,10 +400,14 @@ extension AppLanguage {
         コピー済み · AI に貼り付け
         スリープ解除
         {host} 経由でウェイクパケットを送信しました
+        同一LANに中継なし
+        ウェイク失敗
+        たった今
+        {n}分前
+        {n}時間前
+        {n}日前
         """),
         ("ko", """
-        시스템 기본값
-        앱 및 원격 제어 언어
         TailRemote · 로컬
         TailRemote · {count}개 연결됨
         데스크톱 검색 중…
@@ -459,10 +474,14 @@ extension AppLanguage {
         복사됨 · AI에 붙여넣기
         깨우기
         {host}을(를) 통해 깨우기 패킷을 보냈습니다
+        같은 LAN 릴레이 없음
+        깨우기 실패
+        방금 전
+        {n}분 전
+        {n}시간 전
+        {n}일 전
         """),
         ("de", """
-        Systemstandard
-        Sprache für App & Fernsteuerung
         TailRemote · Lokal
         TailRemote · {count} verbunden
         Suche Desktops…
@@ -529,10 +548,14 @@ extension AppLanguage {
         Kopiert · In KI einfügen
         Aufwecken
         Wake-Paket über {host} gesendet
+        Kein LAN-Relay
+        Aufwecken fehlgeschlagen
+        gerade eben
+        vor {n} Min.
+        vor {n} Std.
+        vor {n} T.
         """),
         ("fr", """
-        Langue du système
-        Langue de l’app et du contrôle distant
         TailRemote · Local
         TailRemote · {count} connecté(s)
         Recherche d’appareils…
@@ -599,10 +622,14 @@ extension AppLanguage {
         Copié · Coller dans l’IA
         Réveiller
         Paquet d’éveil envoyé via {host}
+        Aucun relais LAN
+        Échec du réveil
+        à l’instant
+        il y a {n} min
+        il y a {n} h
+        il y a {n} j
         """),
         ("es", """
-        Idioma del sistema
-        Idioma de la app y del control remoto
         TailRemote · Local
         TailRemote · {count} conectado(s)
         Buscando equipos…
@@ -669,10 +696,14 @@ extension AppLanguage {
         Copiado · Pegar en IA
         Despertar
         Paquete de activación enviado mediante {host}
+        Sin relé LAN
+        Error al despertar
+        ahora mismo
+        hace {n} min
+        hace {n} h
+        hace {n} d
         """),
         ("pt", """
-        Padrão do sistema
-        Idioma do app e do controle remoto
         TailRemote · Local
         TailRemote · {count} conectado(s)
         Procurando computadores…
@@ -739,6 +770,12 @@ extension AppLanguage {
         Copiado · Colar na IA
         Acordar
         Pacote de ativação enviado via {host}
+        Sem relé LAN
+        Falha ao acordar
+        agora
+        há {n} min
+        há {n} h
+        há {n} d
         """),
     ]
 }

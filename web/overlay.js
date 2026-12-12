@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { getLanguage, setHostLanguage, t } from './i18n.js';
+import { getLanguage, t } from './i18n.js';
 import { formatNetworkPath } from './panels.js';
 
 export const $ = (id) => document.getElementById(id);
@@ -98,6 +98,9 @@ export function initOverlay({
   getTransfer,
   getCurrent,
   getConnStates,
+  getRtcStats,
+  refreshRtcStats,
+  recordRtcStats,
   clearConnectOverlay,
   reveal,
   load,
@@ -243,6 +246,7 @@ export function initOverlay({
       try {
         const report = await session.pc.getStats();
         if (session !== getCurrent()) return;
+        recordRtcStats?.(report, session.pc);
         let videoIn, codec, pair;
         for (const s of report.values()) {
           if (s.type === 'inbound-rtp' && s.kind === 'video') videoIn = s;
@@ -299,7 +303,7 @@ export function initOverlay({
     hudTimer = setInterval(sampleHud, 1000);
   };
 
-  function buildAIPrompt(diag) {
+  function buildAIPrompt(diag, rtcStats = null) {
     const lang = getLanguage();
     const isZh = lang === 'zh-Hans' || lang === 'zh-Hant';
     const host = getHost();
@@ -316,8 +320,9 @@ export function initOverlay({
       `ice=${session?.pc?.iceConnectionState || ice}`,
       `conn=${session?.pc?.connectionState || conn}`,
     ];
-    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, bitrate=${prefs.maxBitrate}`);
+    if (prefs) statusParts.push(`codec=${prefs.codec}, fps=${prefs.fps}, mode=${prefs.dataSaver ? 'dataSaver' : 'auto'}`);
     if (host?.networkPath) statusParts.push(`path=${host.networkPath}`);
+    if (rtcStats) statusParts.push(rtcStats);
     const status = redactToken(statusParts.join(', '));
     if (isZh) {
       return `参考 https://tailremote.com/SKILL.md 排查以下问题：\n平台: ${platform}\n版本: ${version}\n场景: ${ctx}\n错误: ${err}\n状态: ${status}`;
@@ -347,6 +352,7 @@ export function initOverlay({
     if (failed && aiDiag) {
       lastAIDiag = aiDiag;
       copyBtn.hidden = false;
+      void refreshRtcStats?.();
     } else {
       lastAIDiag = null;
       copyBtn.hidden = true;
@@ -375,6 +381,7 @@ export function initOverlay({
       let decoded = 0;
       try {
         const report = await session.pc.getStats();
+        recordRtcStats?.(report, session.pc);
         for (const s of report.values()) {
           if (s.type === 'inbound-rtp' && s.kind === 'video') {
             pkts = s.packetsReceived || 0;
@@ -397,7 +404,7 @@ export function initOverlay({
       const prefs = getPrefs();
       const hostCodecs = Array.isArray(host?.codecs) ? host.codecs : [];
       const canH264 = hostCodecs.length === 0 || hostCodecs.includes('H264');
-      $('fallbackH264Button').hidden = !(prefs && canH264 && (prefs.codec !== 'H264' || String(prefs.maxBitrate) !== '1'));
+      $('fallbackH264Button').hidden = !(prefs && canH264 && (prefs.codec !== 'H264' || !prefs.dataSaver));
     };
     slowConnectTimer = setTimeout(() => {
       slowConnectTimer = null;
@@ -447,14 +454,15 @@ export function initOverlay({
       showConnection(t('conn.connecting'));
       await load();
     } catch (error) {
-      if (error.language) setHostLanguage(error.language);
       showAuth(error.message || t('conn.badToken'));
     }
   };
 
   $('copyForAI').onclick = async () => {
-    if (!lastAIDiag) return;
-    const ok = await copyTextToClipboard(buildAIPrompt(lastAIDiag));
+    const diag = lastAIDiag;
+    if (!diag) return;
+    const prompt = buildAIPrompt(diag, getRtcStats?.());
+    const ok = await copyTextToClipboard(prompt);
     if (!ok) return;
     const btn = $('copyForAI');
     btn.textContent = t('ai.copied');

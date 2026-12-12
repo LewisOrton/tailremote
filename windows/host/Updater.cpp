@@ -163,26 +163,23 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
 
     auto doc = JsonDoc::parse(body);
     auto j = doc.root();
-    if (!j.isObject() || !j["version"].isString()) {
+    if (!j.isObject()) {
         res.error = "Invalid update manifest";
-        return res;
-    }
-
-    res.ok = true;
-    std::string remoteVer = j.str("version");
-    if (!isNewerVersion(remoteVer, res.currentVersion)) {
-        return res;
-    }
-    if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
         return res;
     }
 
     auto platforms = j["platforms"];
     if (!platforms.isObject()) {
-        res.ok = false;
         res.error = "Manifest missing platforms section";
         return res;
     }
+
+    auto trimWS = [](std::string s) {
+        const auto first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return std::string{};
+        return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+    };
+    const std::string topVer = trimWS(j.str("version"));
 
     const std::string baseKey = archKeyBase();
     const std::string setupKey = baseKey + "-setup";
@@ -200,7 +197,26 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
         plat = platforms[setupKey];
         chosenSetup = true;
     } else {
-        // No package published for this Windows architecture
+        if (topVer.empty()) {
+            res.error = "Invalid update manifest";
+            return res;
+        }
+        res.ok = true;
+        return res;
+    }
+
+    std::string remoteVer = trimWS(plat.str("version"));
+    if (remoteVer.empty()) remoteVer = topVer;
+    if (remoteVer.empty()) {
+        res.error = "Invalid update manifest";
+        return res;
+    }
+
+    res.ok = true;
+    if (!isNewerVersion(remoteVer, res.currentVersion)) {
+        return res;
+    }
+    if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
         return res;
     }
 

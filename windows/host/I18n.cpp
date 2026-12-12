@@ -108,6 +108,12 @@ constexpr Table kEn = {
     "Offline",
     "Wake",
     "Wake packet sent via {host}",
+    "No LAN relay",
+    "Wake failed",
+    "just now",
+    "{n}m ago",
+    "{n}h ago",
+    "{n}d ago",
 
     // English-only technical errors
     "Enabled, but no active IPv4 network interface was found.",
@@ -122,8 +128,7 @@ constexpr Table kEn = {
     "Virtual Display Error",
     "Could not set up virtual display: {error}",
     "Direct network couldn’t start on this port.",
-    "Tailscale connection hit an unexpected issue.",
-    "Could not wake device"
+    "Tailscale connection hit an unexpected issue."
 };
 
 constexpr Table kZhHans = {
@@ -205,7 +210,13 @@ constexpr Table kZhHans = {
     "已复制 · 粘贴给 AI",
     "离线",
     "唤醒",
-    "已通过 {host} 发送唤醒包"
+    "已通过 {host} 发送唤醒包",
+    "无同网段中继",
+    "唤醒失败",
+    "刚刚",
+    "{n} 分钟前",
+    "{n} 小时前",
+    "{n} 天前"
 };
 
 constexpr Table kZhHant = {
@@ -287,7 +298,13 @@ constexpr Table kZhHant = {
     "已複製 · 貼給 AI",
     "離線",
     "喚醒",
-    "已透過 {host} 傳送喚醒封包"
+    "已透過 {host} 傳送喚醒封包",
+    "無同網段中繼",
+    "喚醒失敗",
+    "剛剛",
+    "{n} 分鐘前",
+    "{n} 小時前",
+    "{n} 天前"
 };
 
 constexpr Table kJa = {
@@ -369,7 +386,13 @@ constexpr Table kJa = {
     "コピー済み · AI に貼り付け",
     "オフライン",
     "スリープ解除",
-    "{host} 経由でウェイクパケットを送信しました"
+    "{host} 経由でウェイクパケットを送信しました",
+    "同一LANに中継なし",
+    "ウェイク失敗",
+    "たった今",
+    "{n}分前",
+    "{n}時間前",
+    "{n}日前"
 };
 
 constexpr Table kKo = {
@@ -451,7 +474,13 @@ constexpr Table kKo = {
     "복사됨 · AI에 붙여넣기",
     "오프라인",
     "깨우기",
-    "{host}을(를) 통해 깨우기 패킷을 보냈습니다"
+    "{host}을(를) 통해 깨우기 패킷을 보냈습니다",
+    "같은 LAN 릴레이 없음",
+    "깨우기 실패",
+    "방금 전",
+    "{n}분 전",
+    "{n}시간 전",
+    "{n}일 전"
 };
 
 constexpr Table kDe = {
@@ -533,7 +562,13 @@ constexpr Table kDe = {
     "Kopiert · In KI einfügen",
     "Offline",
     "Aufwecken",
-    "Wake-Paket über {host} gesendet"
+    "Wake-Paket über {host} gesendet",
+    "Kein LAN-Relay",
+    "Aufwecken fehlgeschlagen",
+    "gerade eben",
+    "vor {n} Min.",
+    "vor {n} Std.",
+    "vor {n} T."
 };
 
 constexpr Table kFr = {
@@ -615,7 +650,13 @@ constexpr Table kFr = {
     "Copié · Coller dans l’IA",
     "Hors ligne",
     "Réveiller",
-    "Paquet d’éveil envoyé via {host}"
+    "Paquet d’éveil envoyé via {host}",
+    "Aucun relais LAN",
+    "Échec du réveil",
+    "à l’instant",
+    "il y a {n} min",
+    "il y a {n} h",
+    "il y a {n} j"
 };
 
 constexpr Table kEs = {
@@ -697,7 +738,13 @@ constexpr Table kEs = {
     "Copiado · Pegar en IA",
     "Sin conexión",
     "Despertar",
-    "Paquete de activación enviado mediante {host}"
+    "Paquete de activación enviado mediante {host}",
+    "Sin relé LAN",
+    "Error al despertar",
+    "ahora mismo",
+    "hace {n} min",
+    "hace {n} h",
+    "hace {n} d"
 };
 
 constexpr Table kPt = {
@@ -779,7 +826,13 @@ constexpr Table kPt = {
     "Copiado · Colar na IA",
     "Offline",
     "Acordar",
-    "Pacote de ativação enviado via {host}"
+    "Pacote de ativação enviado via {host}",
+    "Sem relé LAN",
+    "Falha ao acordar",
+    "agora",
+    "há {n} min",
+    "há {n} h",
+    "há {n} d"
 };
 
 static_assert(kEn[static_cast<size_t>(Key::Count) - 1] != nullptr, "kEn must cover all keys");

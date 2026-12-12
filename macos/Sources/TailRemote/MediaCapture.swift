@@ -56,8 +56,8 @@ struct H264HighLevel {
 final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let transport: any MediaTransportSession
     private let queue = DispatchQueue(label: "TailRemote.capture", qos: .userInteractive)
-    private(set) var stream: SCStream?
-    private var config: SCStreamConfiguration?
+    @MainActor private(set) var stream: SCStream?
+    @MainActor private var config: SCStreamConfiguration?
     private var nativePixelSize = (width: 2, height: 2)
     private var fps = 60
     private var limits: CaptureLimits!
@@ -68,12 +68,11 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     #endif
     var didStop: (() -> Void)?
 
-    // Only the capture queue touches these. WebRTC may discard a native frame
-    // while its sender starts, and a stationary display then emits only idle ticks.
-    private static let settleIntervalsMs = [25, 35, 45, 55, 65, 80, 95, 110, 120] // +25ms..+630ms after motion stops
-    private static let initialDropRetryDelayMs = 30 // strictly > 16.7ms (60Hz) so retries never fire mid-scroll
-    private static let postStopDropRetryDelayMs = 4 // once motion stopped, burn VT LLRC skip slots quickly
-    private static let maxDropRetries = 96 // strictly monotonic per-capture-frame cap (breaks 1/32->1/16->1/8 LLRC decimation for settle)
+    // Capture-queue state.
+    private static let settleIntervalsMs = [28, 35, 45, 55, 65, 80, 95, 110, 120]
+    private static let initialDropRetryDelayMs = 30
+    private static let postStopDropRetryDelayMs = 4
+    private static let maxDropRetries = 96
     private var awaitingFirstPicture = true
     private var forceNextKeyframe = false
     private var firstPictureBuffer: CVPixelBuffer?
@@ -109,6 +108,19 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    @MainActor
+    func detachStream() -> SCStream? {
+        let current = stream
+        stream = nil
+        config = nil
+        return current
+    }
+
+    @MainActor
+    func removeOutput(from stream: SCStream) {
+        try? stream.removeStreamOutput(self, type: .screen)
+    }
+
     func requestKeyframe() {
         queue.async {
             guard let image = self.lastPixelBuffer else { return }
@@ -126,11 +138,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     func noteFrameDropped() {
         queue.async { [weak self] in
             guard let self, self.lastPixelBuffer != nil, self.dropRetriesRemaining > 0 else { return }
-            let initialDelayMs = max(Self.initialDropRetryDelayMs, self.activeFrameIntervalMsLocked() + 12)
+            let initialDelayMs = max(Self.initialDropRetryDelayMs, self.activeFrameIntervalMsLocked() + 14)
             let delayMs = self.inPostStopPhase ? Self.postStopDropRetryDelayMs : initialDelayMs
             self.dropRetriesRemaining -= 1
-            // Pause settleTimer while advancing past VT LLRC frame-drop slots; re-arm
-            // settle refinements once the retry fires.
             self.settleTimer?.cancel()
             self.settleTimer = nil
             self.dropRetryTimer?.cancel()
@@ -180,7 +190,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let step = Self.settleIntervalsMs.count - settleFramesRemaining
         let delayMs = step == 0
-            ? max(Self.settleIntervalsMs[0], activeFrameIntervalMsLocked() + 12)
+            ? max(Self.settleIntervalsMs[0], activeFrameIntervalMsLocked() + 14)
             : Self.settleIntervalsMs[step]
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .milliseconds(delayMs), leeway: .milliseconds(5))
@@ -207,6 +217,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.transport = transport
     }
 
+    @MainActor
     func prepare(displayID: CGDirectDisplayID, fps: Int, limits: CaptureLimits,
                  maxSize: (width: Int, height: Int)? = nil, showCursor: Bool = false) async throws {
         self.fps = fps
@@ -218,6 +229,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.maxSize = maxSize
         self.displayID = displayID
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw MediaError("The selected display is no longer available.")
         }
@@ -227,7 +239,6 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         nativePixelSize = (pixelWidth, pixelHeight)
         applyFittedSize(to: config)
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        // Capture in sRGB with BT.709 matrix so WebRTC/Chrome decodes 1:1 without gamut shift.
         config.colorSpaceName = CGColorSpace.sRGB
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
@@ -235,6 +246,10 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.showsCursor = showCursor
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if Task.isCancelled {
+            try? stream.removeStreamOutput(self, type: .screen)
+            throw CancellationError()
+        }
         self.config = config
         self.stream = stream
     }
@@ -293,9 +308,11 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return (max(2, Int(width.rounded()) / 2 * 2), max(2, Int(height.rounded()) / 2 * 2))
     }
 
+    @MainActor
     func refreshGeometry() async throws {
         guard let stream, let config, displayID != 0 else { return }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: displayID)
@@ -305,6 +322,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try await stream.updateConfiguration(config)
     }
 
+    @MainActor
     func switchDisplay(to newDisplayID: CGDirectDisplayID, fps: Int? = nil, showCursor: Bool? = nil) async throws {
         guard let stream, let config else { throw MediaError("Capture stream is not active.") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -355,6 +373,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    @MainActor
     func update(fps: Int? = nil, showCursor: Bool? = nil) async throws {
         guard let stream, let config else { return }
         if let fps {

@@ -14,7 +14,9 @@
 #include "WgcTrayBridge.h"
 
 namespace tv {
-Desktop::~Desktop() = default;
+Desktop::~Desktop() {
+    releaseSoftwareGdi();
+}
 std::string formatHr(HRESULT result, const char* operation) {
     char message[200];
     std::snprintf(message, sizeof(message), "%s (HRESULT 0x%08lx)", operation, static_cast<unsigned long>(result));
@@ -206,8 +208,7 @@ bool queryLiveOutputHdr(LUID adapterLuid, const std::wstring& deviceName, IDXGIO
                 return isOutputHdr(output.Get());
             }
         }
-        // On hybrid-GPU systems the owning render adapter may not expose any DXGI
-        // outputs; search across all adapters for the matching GDI output name.
+        // Search all DXGI adapters for the matching GDI output name.
         for (UINT i = 0;; ++i) {
             ComPtr<IDXGIAdapter1> candidate;
             if (factory->EnumAdapters1(i, &candidate) == DXGI_ERROR_NOT_FOUND) break;
@@ -265,9 +266,7 @@ std::vector<Display> displays(std::string* err) {
             }
             if (duplicate) continue;
 
-            // On MSHybrid / Optimus laptops, DXGI may expose an iGPU-owned output under the
-            // dGPU adapter. Resolve the physical owning adapter via QueryDisplayConfig's
-            // sourceInfo.adapterId so capture and status bind to the GPU driving the panel.
+            // Resolve the owning adapter via QueryDisplayConfig sourceInfo.adapterId.
             ComPtr<IDXGIAdapter1> ownerAdapter = adapter;
             DXGI_ADAPTER_DESC1 ownerGpu = gpu;
             ComPtr<IDXGIOutput1> ownerOutput;
@@ -320,6 +319,32 @@ std::vector<Display> displays(std::string* err) {
                                                : static_cast<IUnknown*>(output.Get()));
             result.push_back(std::move(item));
         }
+    }
+    if (result.empty()) {
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR mon, HDC, LPRECT, LPARAM lp) -> BOOL {
+            auto* out = reinterpret_cast<std::vector<Display>*>(lp);
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(mon, &mi)) return TRUE;
+            if (mi.rcMonitor.right <= mi.rcMonitor.left || mi.rcMonitor.bottom <= mi.rcMonitor.top) return TRUE;
+            Display item{};
+            item.monitor = mon;
+            item.name = mi.szDevice;
+            item.bounds = mi.rcMonitor;
+            item.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+            UINT dpiX = 96, dpiY = 96;
+            if (SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX)
+                item.dpi = dpiX;
+            DEVMODEW mode{};
+            mode.dmSize = sizeof(mode);
+            if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+                item.refreshRate = static_cast<int>(mode.dmDisplayFrequency);
+            item.id.reserve(item.name.size());
+            for (wchar_t ch : item.name) item.id.push_back(static_cast<char>(ch));
+            item.id = item.id.substr(item.id.find_last_of('\\') + 1);
+            out->push_back(std::move(item));
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&result));
     }
     return result;
 }
@@ -444,16 +469,13 @@ float2 psUV(VSOut i) : SV_Target {
     float3 rgb;
     if (mode == 0u) {
         // BT.709 4:2:0 left-sited [1,2,1]/4 horizontal + [1,1]/2 vertical chroma prefilter.
-        // Two bilinear taps at (2x, 2y+1) and (2x+1, 2y+1) average cols (2x-1, 2x, 2x+1) with
-        // weights (0.25, 0.5, 0.25) across rows (2y, 2y+1), attenuating 1px ClearType color fringes.
         float2 inv = 1.0 / float2(texW, texH);
         float2 base = float2(2.0, 2.0) * floor(i.pos.xy);
         float3 rgbL = srcTex.SampleLevel(srcSampler, (base + float2(0.0, 1.0)) * inv, 0).rgb;
         float3 rgbR = srcTex.SampleLevel(srcSampler, (base + float2(1.0, 1.0)) * inv, 0).rgb;
         rgb = 0.5 * (rgbL + rgbR);
     } else {
-        // Apply HDR->sRGB per texel before chroma averaging so bright HDR pixels
-        // do not bleed linearly into adjacent SDR chroma.
+        // Convert HDR to sRGB per texel before chroma averaging.
         int2 p = 2 * int2(i.pos.xy);
         int maxX = int(texW) - 1;
         int maxY = int(texH) - 1;
@@ -515,13 +537,34 @@ bool Desktop::init(const Display& display, std::string* err) {
     bounds_ = display.bounds;
     displayName_ = display.name;
     monitorCapture_ = !display.window;
+    monitor_ = display.monitor;
+    if (!monitor_) {
+        POINT center{(display.bounds.left + display.bounds.right) / 2,
+                     (display.bounds.top + display.bounds.bottom) / 2};
+        monitor_ = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+    }
+    const UINT w = static_cast<UINT>(std::max<LONG>(0, display.bounds.right - display.bounds.left));
+    const UINT h = static_cast<UINT>(std::max<LONG>(0, display.bounds.bottom - display.bounds.top));
+    width_ = std::max(2, int(w) & ~1);
+    height_ = std::max(2, int(h) & ~1);
+
     ComPtr<IDXGIAdapter1> captureAdapter = display.adapter;
     DXGI_ADAPTER_DESC1 adapter{};
+    bool isSoftwareAdapter = !captureAdapter;
+    if (captureAdapter) {
+        if (FAILED(captureAdapter->GetDesc1(&adapter))) {
+            isSoftwareAdapter = true;
+        } else {
+            isSoftwareAdapter = (adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+            adapterLuid_ = adapter.AdapterLuid;
+        }
+    }
+    if (shouldUseSoftwareGdiFallback(!monitorCapture_, isSoftwareAdapter, false, false)) {
+        return initSoftwareGdiFallback(err);
+    }
     if (!captureAdapter) {
         return setHrError(E_INVALIDARG, "Get capture adapter LUID", err);
     }
-    if (!setHrError(captureAdapter->GetDesc1(&adapter), "Get capture adapter LUID", err)) return false;
-    adapterLuid_ = adapter.AdapterLuid;
     outputDevice_ = display.output;
     if (outputDevice_ && !outputMatchesAdapterLuid(outputDevice_.Get(), adapterLuid_)) {
         outputDevice_.Reset();
@@ -551,24 +594,24 @@ bool Desktop::init(const Display& display, std::string* err) {
             }
         }
     }
-    if (!setHrError(D3D11CreateDevice(captureAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+    const HRESULT devHr = D3D11CreateDevice(captureAdapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
             D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-            nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_), "Create capture device", err))
-        return false;
+            nullptr, 0, D3D11_SDK_VERSION, &device_, nullptr, &context_);
+    if (FAILED(devHr)) {
+        if (shouldUseSoftwareGdiFallback(!monitorCapture_, false, true, false)) {
+            return initSoftwareGdiFallback(err);
+        }
+        return setHrError(devHr, "Create capture device", err);
+    }
     ComPtr<ID3D10Multithread> protection;
     if (!setHrError(context_.As(&protection), "D3D multithread protection", err)) return false;
     protection->SetMultithreadProtected(TRUE);
     DXGI_MODE_ROTATION rotation = display.rotation;
-    monitor_ = display.monitor;
     if (outputDevice_) {
         DXGI_OUTPUT_DESC desc{};
         if (!setHrError(outputDevice_->GetDesc(&desc), "Get display geometry", err)) return false;
         monitor_ = desc.Monitor;
         rotation = desc.Rotation;
-    } else if (!monitor_) {
-        POINT center{(display.bounds.left + display.bounds.right) / 2,
-                     (display.bounds.top + display.bounds.bottom) / 2};
-        monitor_ = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
     }
     hdr_ = display.hdr;
     if (monitorCapture_ && outputDevice_) {
@@ -576,22 +619,32 @@ bool Desktop::init(const Display& display, std::string* err) {
     }
     sdrWhiteScale_ = hdr_ ? querySdrWhiteScale(displayName_) : 1.0f;
     nextHdrCheckAt_ = GetTickCount64() + 1000;
-    const UINT w = display.bounds.right - display.bounds.left, h = display.bounds.bottom - display.bounds.top;
-    width_ = std::max(2, int(w) & ~1);
-    height_ = std::max(2, int(h) & ~1);
     D3D11_TEXTURE2D_DESC target{};
     target.Width = width_;
     target.Height = height_;
     target.MipLevels = target.ArraySize = target.SampleDesc.Count = 1;
     target.Format = DXGI_FORMAT_NV12;
     target.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    if (FAILED(device_->CreateTexture2D(&target, nullptr, &surface_))) {
+    HRESULT texHr = device_->CreateTexture2D(&target, nullptr, &surface_);
+    if (FAILED(texHr)) {
         target.BindFlags = D3D11_BIND_RENDER_TARGET;
-        if (!setHrError(device_->CreateTexture2D(&target, nullptr, &surface_), "Create NV12 surface", err))
-            return false;
+        texHr = device_->CreateTexture2D(&target, nullptr, &surface_);
+    }
+    if (FAILED(texHr)) {
+        if (shouldUseSoftwareGdiFallback(!monitorCapture_, false, true, false)) {
+            return initSoftwareGdiFallback(err);
+        }
+        return setHrError(texHr, "Create NV12 surface", err);
     }
     if (!initNv12Shader()) {
-        if (!initVideoProcessorFallback(w, h, err)) return false;
+        std::string vpErr;
+        if (!initVideoProcessorFallback(w, h, &vpErr)) {
+            if (shouldUseSoftwareGdiFallback(!monitorCapture_, false, true, false)) {
+                return initSoftwareGdiFallback(err);
+            }
+            if (err) *err = std::move(vpErr);
+            return false;
+        }
     }
     if (display.window) {
         graphics_ = GraphicsCapture::create(monitor_, device_.Get(), display.window, false, false, err, nullptr, hdr_);
@@ -616,8 +669,15 @@ bool Desktop::init(const Display& display, std::string* err) {
         switchToInputDesktop();
         if (!openDefaultCapture(false)) {
             if (rotation != DXGI_MODE_ROTATION_IDENTITY || FAILED(duplicateOutput())) {
-                graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, err, nullptr, hdr_);
-                if (!graphics_) return false;
+                std::string wgcErr;
+                graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, false, false, &wgcErr, nullptr, hdr_);
+                if (!graphics_) {
+                    if (shouldUseSoftwareGdiFallback(!monitorCapture_, false, false, true)) {
+                        return initSoftwareGdiFallback(err);
+                    }
+                    if (err) *err = std::move(wgcErr);
+                    return false;
+                }
                 firstWgcFrameBy_ = GetTickCount64() + 2000;
             }
         }
@@ -626,6 +686,7 @@ bool Desktop::init(const Display& display, std::string* err) {
 }
 
 const char* Desktop::captureMode() const {
+    if (softwareGdiFallback_) return "gdi_software";
     if (wgcBridge_) return "wgc_bridge";
     if (graphics_) return "wgc";
     if (duplication_) return "dxgi";
@@ -701,9 +762,7 @@ bool Desktop::initNv12Shader() {
         rasterizer_.Reset();
     };
 
-    // Always compile the shared HDR->SDR tonemap pipeline first so both
-    // compositeCursor() and the VideoProcessor fallback can tone-map HDR frames
-    // even if NV12 RTV creation fails on a given GPU.
+    // Compile the shared HDR->SDR tonemap pipeline first.
     ComPtr<ID3DBlob> vsBlob, tmBlob;
     if (!compileHlsl("vsMain", "vs_4_0", vsBlob) ||
         !compileHlsl("psTonemap", "ps_4_0", tmBlob) ||
@@ -814,8 +873,7 @@ bool Desktop::initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::str
 }
 
 bool Desktop::openDefaultCapture(bool showCursor) {
-    // Try the user-session tray bridge first: returns in 0ms when absent (normal user mode or lock screen),
-    // and avoids a 2s in-process WGC stall when running as SYSTEM in service mode.
+    // Try the user-session tray bridge before in-process WGC.
     if (openBridge(showCursor)) return true;
     graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, true, nullptr, nullptr, hdr_);
     if (graphics_) {
@@ -975,6 +1033,151 @@ CaptureResult Desktop::captureSecureGdi(unsigned timeout, bool showCursor, std::
     return CaptureResult::Frame;
 }
 
+void Desktop::releaseSoftwareGdi() {
+    if (memDc_ && oldBitmap_) {
+        SelectObject(memDc_, oldBitmap_);
+        oldBitmap_ = nullptr;
+    }
+    if (dibSection_) {
+        DeleteObject(dibSection_);
+        dibSection_ = nullptr;
+    }
+    if (memDc_) {
+        DeleteDC(memDc_);
+        memDc_ = nullptr;
+    }
+    dibBits_ = nullptr;
+    dibWidth_ = 0;
+    dibHeight_ = 0;
+}
+
+bool Desktop::ensureSoftwareGdiSurface(UINT width, UINT height) {
+    if (width < 2 || height < 2) return false;
+    if (memDc_ && dibSection_ && dibBits_ && dibWidth_ == width && dibHeight_ == height) {
+        return true;
+    }
+    releaseSoftwareGdi();
+    memDc_ = CreateCompatibleDC(nullptr);
+    if (!memDc_) return false;
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = static_cast<LONG>(width);
+    bmi.bmiHeader.biHeight = -static_cast<LONG>(height);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    dibSection_ = CreateDIBSection(memDc_, &bmi, DIB_RGB_COLORS, &dibBits_, nullptr, 0);
+    if (!dibSection_ || !dibBits_) {
+        releaseSoftwareGdi();
+        return false;
+    }
+    oldBitmap_ = SelectObject(memDc_, dibSection_);
+    if (!oldBitmap_) {
+        releaseSoftwareGdi();
+        return false;
+    }
+    dibWidth_ = width;
+    dibHeight_ = height;
+    nv12Buffer_.resize(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 3 / 2);
+    return true;
+}
+
+bool Desktop::initSoftwareGdiFallback(std::string* err) {
+    wgcBridge_.reset();
+    graphics_.reset();
+    resetCachedCaptureState();
+    outputDevice_.Reset();
+    surface_.Reset();
+    yRtv_.Reset();
+    uvRtv_.Reset();
+    fullscreenVs_.Reset();
+    yPs_.Reset();
+    uvPs_.Reset();
+    tonemapPs_.Reset();
+    colorParamsCb_.Reset();
+    linearSampler_.Reset();
+    rasterizer_.Reset();
+    srvScratch_.Reset();
+    srvScratchView_.Reset();
+    output_.Reset();
+    processor_.Reset();
+    formats_.Reset();
+    processorContext_.Reset();
+    video_.Reset();
+    compositedRtv_.Reset();
+    compositedSurface_.Reset();
+    composited_.Reset();
+    context_.Reset();
+    device_.Reset();
+
+    const UINT w = static_cast<UINT>(std::max<LONG>(0, bounds_.right - bounds_.left));
+    const UINT h = static_cast<UINT>(std::max<LONG>(0, bounds_.bottom - bounds_.top));
+    if (!ensureSoftwareGdiSurface(w, h)) {
+        setHrError(E_FAIL, "Create software GDI capture surface", err);
+        return false;
+    }
+    hdr_ = false;
+    gdiSecureFallback_ = false;
+    softwareGdiFallback_ = true;
+    fallbackDupDeadline_ = 0;
+    colorConvertMode_ = "cpu_bt709";
+    nextGdiCaptureAt_ = 0;
+    return true;
+}
+
+CaptureResult Desktop::captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err) {
+    syncThreadInputDesktopDetailed();
+    if (monitor_) {
+        MONITORINFO mi{sizeof(mi)};
+        if (GetMonitorInfoW(monitor_, &mi)) {
+            if (mi.rcMonitor.left != bounds_.left || mi.rcMonitor.top != bounds_.top ||
+                mi.rcMonitor.right != bounds_.right || mi.rcMonitor.bottom != bounds_.bottom) {
+                return CaptureResult::Recreate;
+            }
+        }
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (showCursor == lastShowCursor_ && nextGdiCaptureAt_ != 0 && now < nextGdiCaptureAt_) {
+        const ULONGLONG remaining = nextGdiCaptureAt_ - now;
+        const DWORD waitMs = static_cast<DWORD>(std::min<ULONGLONG>(timeout, remaining));
+        if (waitMs > 0) Sleep(waitMs);
+        if (GetTickCount64() < nextGdiCaptureAt_) {
+            return CaptureResult::Timeout;
+        }
+    }
+    const UINT w = static_cast<UINT>(std::max<LONG>(0, bounds_.right - bounds_.left));
+    const UINT h = static_cast<UINT>(std::max<LONG>(0, bounds_.bottom - bounds_.top));
+    if (!ensureSoftwareGdiSurface(w, h)) {
+        setHrError(E_FAIL, "Create software GDI capture surface", err);
+        return CaptureResult::Error;
+    }
+    HDC srcDc = ::GetDC(nullptr);
+    if (!srcDc) {
+        const DWORD winErr = GetLastError();
+        setHrError(HRESULT_FROM_WIN32(winErr ? winErr : ERROR_GEN_FAILURE), "Acquire desktop DC", err);
+        return CaptureResult::Error;
+    }
+    const BOOL bltOk = BitBlt(memDc_, 0, 0, static_cast<int>(w), static_cast<int>(h),
+                              srcDc, bounds_.left, bounds_.top, SRCCOPY);
+    const DWORD bltErr = bltOk ? ERROR_SUCCESS : GetLastError();
+    if (bltOk && showCursor) {
+        drawCursorOnDc(memDc_, w, h);
+    }
+    ::ReleaseDC(nullptr, srcDc);
+    if (!bltOk) {
+        setHrError(HRESULT_FROM_WIN32(bltErr ? bltErr : ERROR_GEN_FAILURE), "BitBlt desktop", err);
+        return CaptureResult::Error;
+    }
+    GdiFlush();
+    bgraToNv12Bt709(static_cast<const uint8_t*>(dibBits_), static_cast<int>(w) * 4,
+                    static_cast<int>(w), static_cast<int>(h), nv12Buffer_.data());
+    cursorEmbedded_ = false;
+    lastShowCursor_ = showCursor;
+    received_ = true;
+    nextGdiCaptureAt_ = GetTickCount64() + 33;
+    return CaptureResult::Frame;
+}
+
 ID3D11Texture2D* Desktop::tonemapToBgra(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc) {
     if (!ensureCompositedSurface(srcDesc.Width, srcDesc.Height)) return nullptr;
     if (texture == composited_.Get()) return composited_.Get();
@@ -1032,6 +1235,9 @@ ID3D11Texture2D* Desktop::compositeCursor(ID3D11Texture2D* texture) {
 
 CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::string* err) {
     cursorShape_ = querySystemCursorShape();
+    if (softwareGdiFallback_) {
+        return captureSoftwareGdi(timeout, showCursor, err);
+    }
     if (monitorCapture_) {
         const ULONGLONG now = GetTickCount64();
         if (now >= nextHdrCheckAt_) {
@@ -1084,7 +1290,10 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                 return true;
             });
             if (convErr) return CaptureResult::Error;
-            if (result == BridgeResult::Frame) return CaptureResult::Frame;
+            if (result == BridgeResult::Frame) {
+                fallbackDupDeadline_ = 0;
+                return CaptureResult::Frame;
+            }
             if (result == BridgeResult::Timeout) return CaptureResult::Timeout;
             if (result == BridgeResult::Recreate) return CaptureResult::Recreate;
         }
@@ -1100,6 +1309,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         if (graphics_->read(timeout, convertFrame, &readErr, err)) {
             if (convertFailed) return CaptureResult::Error;
             firstWgcFrameBy_ = 0;
+            fallbackDupDeadline_ = 0;
             return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
         }
         if (readErr) {
@@ -1162,10 +1372,25 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
                     }
                     return CaptureResult::Error;
                 }
+                const ULONGLONG now = GetTickCount64();
+                fallbackDupDeadline_ = startDeadlineOnce(fallbackDupDeadline_, now, kDesktopFallbackGraceMs);
+                const bool graceExpired = now >= fallbackDupDeadline_;
+                if (shouldFallbackBeforeWgcRetry(monitorCapture_, false, kind, graceExpired)) {
+                    if (initSoftwareGdiFallback(err)) {
+                        return captureSoftwareGdi(timeout, showCursor, err);
+                    }
+                    return CaptureResult::Error;
+                }
                 graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, false, nullptr, nullptr, hdr_);
                 if (graphics_) {
-                    firstWgcFrameBy_ = GetTickCount64() + 2000;
+                    firstWgcFrameBy_ = now + 2000;
                     return CaptureResult::Timeout;
+                }
+                if (shouldFallbackToSoftwareGdiOnDupError(monitorCapture_, false, kind, graceExpired)) {
+                    if (initSoftwareGdiFallback(err)) {
+                        return captureSoftwareGdi(timeout, showCursor, err);
+                    }
+                    return CaptureResult::Error;
                 }
                 if (kind != DuplicationErrorKind::Transient) {
                     setHrError(dupHr, dupOp, err);
@@ -1208,7 +1433,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         resetCachedCaptureState();
         // Switch thread desktop (e.g., Default <-> Winlogon for lock screen / UAC).
         syncThreadInputDesktopDetailed();
-        // When returning from Winlogon to Default desktop, switch back to borderless WGC so drag cursors stay hidden.
+        // Switch back to WGC when returning from Winlogon to the Default desktop.
         if (monitorCapture_ && !isSecureDesktopActive()) {
             secureDupDeadline_ = 0;
             if (usingFallbackAdapter_) return CaptureResult::Recreate;
@@ -1223,6 +1448,16 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         }
     }
     if (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_ACCESS_LOST) {
+        const ULONGLONG now = GetTickCount64();
+        if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+            fallbackDupDeadline_ = startDeadlineOnce(fallbackDupDeadline_, now, kDesktopFallbackGraceMs);
+            if (shouldFallbackToSoftwareGdiOnFirstFrameTimeout(monitorCapture_, false, received_, now >= fallbackDupDeadline_)) {
+                if (initSoftwareGdiFallback(err)) {
+                    return captureSoftwareGdi(timeout, showCursor, err);
+                }
+                return CaptureResult::Error;
+            }
+        }
         graphics_ = GraphicsCapture::create(monitor_, device_.Get(), nullptr, showCursor, false, nullptr, nullptr, hdr_);
         if (!graphics_) {
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) return CaptureResult::Timeout;
@@ -1231,11 +1466,12 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
             return CaptureResult::Timeout;
         }
         duplication_.Reset();
-        firstWgcFrameBy_ = GetTickCount64() + 2000;
+        firstWgcFrameBy_ = now + 2000;
         bool readErr = false;
         if (graphics_->read(timeout, convertFrame, &readErr, err)) {
             if (convertFailed) return CaptureResult::Error;
             firstWgcFrameBy_ = 0;
+            fallbackDupDeadline_ = 0;
             return sizeMismatch ? CaptureResult::Recreate : CaptureResult::Frame;
         }
         return readErr ? CaptureResult::Error : CaptureResult::Timeout;
@@ -1278,6 +1514,7 @@ CaptureResult Desktop::captureFrame(unsigned timeout, bool showCursor, std::stri
         return CaptureResult::Error;
     received_ = true;
     secureDupDeadline_ = 0;
+    fallbackDupDeadline_ = 0;
     return CaptureResult::Frame;
 }
 ID3D11ShaderResourceView* Desktop::resolveSourceSrv(ID3D11Texture2D* texture,

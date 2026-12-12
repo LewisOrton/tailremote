@@ -1,5 +1,5 @@
 #include "Session.h"
-#include "HttpServer.h"
+#include "TailHTTP.h"
 #include <objbase.h>
 #include <timeapi.h>
 #include <algorithm>
@@ -135,6 +135,7 @@ void Session::onDataChannelOpenCb(void* ud, const char* label) {
 void Session::onDataChannelMessageCb(void* ud, const uint8_t* data, size_t len) {
     auto* self = static_cast<Session*>(ud);
     if (!data || len == 0) return;
+    self->peerEventCount_.fetch_add(1, std::memory_order_relaxed);
     if (data[0] != '{') {
         if (data[0] >= 0x01 && data[0] <= 0x06) {
             self->input_.receiveBinary(data, len);
@@ -396,9 +397,18 @@ void Session::sendMessage(const std::string& text) {
 }
 
 bool Session::expired() const {
-    return closed_.load(std::memory_order_acquire) ||
-           (!connected_.load(std::memory_order_acquire) &&
-            std::chrono::steady_clock::now() - created_ > std::chrono::seconds(40));
+    if (closed_.load(std::memory_order_acquire)) return true;
+    if (!connected_.load(std::memory_order_acquire)) {
+        return std::chrono::steady_clock::now() - created_ > std::chrono::seconds(40);
+    }
+    if (!transport_) return true;
+    tailrtc_stats_t st{};
+    tailrtc_get_stats(transport_, &st);
+    const uint64_t signals = st.rtcp_rr_received + st.pli_count + st.fir_count + st.nack_count +
+                             peerEventCount_.load(std::memory_order_relaxed);
+    std::lock_guard lock(livenessMutex_);
+    return isActiveStreamPeerTimedOut(liveness_, GetTickCount64(), st.connected != 0,
+                                      st.rtcp_rr_received, signals, st.frames_sent);
 }
 
 SessionDiag Session::diagnostics() const {

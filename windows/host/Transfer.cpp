@@ -122,7 +122,7 @@ bool clipboardTempDir(std::wstring& out, std::string* err = nullptr) {
     if (!isLocalSystemProcess(isSys, err)) return false;
     std::wstring base;
     if (isSys) {
-        // In service mode, never silently fall back to C:\Windows\TEMP (unreadable by user apps).
+        // Require a resolved user temp directory in service mode.
         if (!knownFolder(FOLDERID_LocalAppData, base, err)) return false;
         out = fs::join(fs::join(base, L"Temp"), L"TailRemoteClipboard");
         return true;
@@ -648,8 +648,7 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
         }
         if (paths.empty()) return fail("No valid clipboard files.");
 
-        // For a single image (e.g. pasted screenshot), also prepare verified PNG + CF_DIBV5
-        // while impersonating the session user so browsers, chat apps, Paint, Office paste inline.
+        // For a single image, also prepare PNG and CF_DIBV5 clipboard formats under user impersonation.
         if (paths.size() == 1 && fs::isRegularFile(paths[0]) && isImageExtension(paths[0])) {
             decodedImg = prepareClipboardImage(paths[0]);
         }
@@ -718,27 +717,182 @@ bool Transfer::setClipboardFiles(const std::vector<std::string>& filenames, std:
     return true;
 }
 
+bool hasWinParentTraversal(const std::wstring& path) {
+    size_t i = 0;
+    while (i < path.size()) {
+        while (i < path.size() && (path[i] == L'\\' || path[i] == L'/')) ++i;
+        size_t start = i;
+        while (i < path.size() && path[i] != L'\\' && path[i] != L'/') ++i;
+        if (i > start && (i - start) == 2 && path[start] == L'.' && path[start + 1] == L'.') {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::wstring lowercasePath(std::wstring s) {
+    for (auto& ch : s) ch = static_cast<wchar_t>(std::towlower(ch));
+    while (s.size() > 3 && (s.back() == L'\\' || s.back() == L'/')) s.pop_back();
+    return s;
+}
+
+bool canonicalizeRealDirectory(const std::wstring& raw, std::wstring& outCanonical) {
+    if (raw.size() < 3) return false;
+    const wchar_t drive = raw[0];
+    if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z')) || raw[1] != L':' ||
+        (raw[2] != L'\\' && raw[2] != L'/')) {
+        return false;
+    }
+    if (hasWinParentTraversal(raw)) return false;
+
+    HANDLE h = CreateFileW(
+        raw.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL gotInfo = GetFileInformationByHandle(h, &info);
+    if (!gotInfo || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(h);
+        return false;
+    }
+
+    wchar_t finalBuf[MAX_PATH * 4]{};
+    const DWORD len = GetFinalPathNameByHandleW(h, finalBuf, static_cast<DWORD>(std::size(finalBuf)), FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (len == 0 || len >= std::size(finalBuf)) return false;
+
+    std::wstring canon(finalBuf, len);
+    if (canon.rfind(L"\\\\?\\", 0) == 0) canon.erase(0, 4);
+    while (canon.size() > 3 && canon.back() == L'\\') canon.pop_back();
+    outCanonical = std::move(canon);
+    return true;
+}
+
+bool Transfer::registerProbedFolder(const std::string& utf8Path) const {
+    if (utf8Path.empty() || utf8Path.size() > 2048) return false;
+    std::wstring canonical;
+    {
+        SessionUserImpersonation impersonate(/*requireInService=*/false);
+        if (!impersonate.ok) return false;
+        if (!canonicalizeRealDirectory(utf8ToWide(utf8Path), canonical)) return false;
+    }
+    const std::wstring key = lowercasePath(canonical);
+    const uint64_t nowMs = GetTickCount64();
+    constexpr uint64_t kTtlMs = 15ULL * 60ULL * 1000ULL;
+    std::lock_guard lock(probedFoldersMutex_);
+    probedFolders_.erase(
+        std::remove_if(probedFolders_.begin(), probedFolders_.end(),
+                       [&](const ProbedFolderEntry& item) {
+                           return item.activeCount <= 0 && item.expiresAtMs <= nowMs;
+                       }),
+        probedFolders_.end());
+    for (auto& item : probedFolders_) {
+        if (item.key == key) {
+            item.expiresAtMs = nowMs + kTtlMs;
+            return true;
+        }
+    }
+    if (probedFolders_.size() >= 64) {
+        auto it = std::find_if(probedFolders_.begin(), probedFolders_.end(),
+                               [](const ProbedFolderEntry& item) { return item.activeCount <= 0; });
+        if (it != probedFolders_.end()) probedFolders_.erase(it);
+    }
+    probedFolders_.push_back(ProbedFolderEntry{key, nowMs + kTtlMs, 0});
+    return true;
+}
+
+void Transfer::releaseProbedFolderLease(const std::wstring& leaseKey) const {
+    if (leaseKey.empty()) return;
+    const uint64_t nowMs = GetTickCount64();
+    constexpr uint64_t kTtlMs = 15ULL * 60ULL * 1000ULL;
+    std::lock_guard lock(probedFoldersMutex_);
+    for (auto& entry : probedFolders_) {
+        if (entry.key == leaseKey) {
+            entry.activeCount = std::max(0, entry.activeCount - 1);
+            entry.expiresAtMs = nowMs + kTtlMs;
+            break;
+        }
+    }
+}
+
+bool Transfer::validateFolderDestination(const std::string& rawDestinationPath, std::wstring& outCanonical,
+                                         std::string* err, int* httpStatus,
+                                         bool acquireLease, std::wstring* outLeaseKey) const {
+    auto fail = [&](int status, const char* msg) {
+        if (httpStatus) *httpStatus = status;
+        if (err) *err = msg;
+        return false;
+    };
+    if (rawDestinationPath.empty() || rawDestinationPath.size() > 2048) {
+        return fail(400, "Invalid destination folder.");
+    }
+    const std::string decoded = transfer_path::percentDecodeLenient(rawDestinationPath);
+    if (decoded.empty() || decoded.size() > 2048) {
+        return fail(400, "Invalid destination folder.");
+    }
+    for (unsigned char c : decoded) {
+        if (c < 0x20 || c == 0x7F) return fail(400, "Invalid destination folder.");
+    }
+    const std::wstring wide = utf8ToWide(decoded);
+    if (!canonicalizeRealDirectory(wide, outCanonical)) {
+        return fail(400, "Invalid destination folder.");
+    }
+
+    const std::wstring key = lowercasePath(outCanonical);
+    const uint64_t nowMs = GetTickCount64();
+    constexpr uint64_t kTtlMs = 15ULL * 60ULL * 1000ULL;
+    bool isProbed = false;
+    {
+        std::lock_guard lock(probedFoldersMutex_);
+        for (auto& entry : probedFolders_) {
+            if (entry.key == key && (entry.activeCount > 0 || entry.expiresAtMs > nowMs)) {
+                entry.expiresAtMs = nowMs + kTtlMs;
+                if (acquireLease) {
+                    ++entry.activeCount;
+                    if (outLeaseKey) *outLeaseKey = key;
+                }
+                isProbed = true;
+                break;
+            }
+        }
+    }
+    if (!isProbed) {
+        return fail(403, "Destination folder is not permitted.");
+    }
+    return true;
+}
+
 bool Transfer::createUploadFile(const std::string& rawFilename, const std::string& destination,
                                 UploadFile& out, std::string* err,
                                 const std::string& rawRelativePath,
                                 const std::string& transferId,
-                                int* httpStatus) const {
-    return createUploadEntry(/*isDirectory=*/false, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus);
+                                int* httpStatus,
+                                const std::string& rawDestinationPath) const {
+    return createUploadEntry(/*isDirectory=*/false, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus, rawDestinationPath);
 }
 
 bool Transfer::createUploadDirectory(const std::string& rawFilename, const std::string& destination,
                                      UploadFile& out, std::string* err,
                                      const std::string& rawRelativePath,
                                      const std::string& transferId,
-                                     int* httpStatus) const {
-    return createUploadEntry(/*isDirectory=*/true, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus);
+                                     int* httpStatus,
+                                     const std::string& rawDestinationPath) const {
+    return createUploadEntry(/*isDirectory=*/true, rawFilename, destination, out, err, rawRelativePath, transferId, httpStatus, rawDestinationPath);
 }
 
 bool Transfer::createUploadEntry(bool isDirectory, const std::string& rawFilename, const std::string& destination,
                                  UploadFile& out, std::string* err,
                                  const std::string& rawRelativePath,
                                  const std::string& transferId,
-                                 int* httpStatus) const {
+                                 int* httpStatus,
+                                 const std::string& rawDestinationPath) const {
     auto fail = [&](int status, const char* msg) {
         if (httpStatus) *httpStatus = status;
         if (err) *err = msg;
@@ -825,7 +979,9 @@ bool Transfer::createUploadEntry(bool isDirectory, const std::string& rawFilenam
     }
 
     std::wstring baseDir;
-    if (destination == "desktop") {
+    if (destination == "folder") {
+        // Validation runs after SessionUserImpersonation below.
+    } else if (destination == "desktop") {
         if (!knownFolder(FOLDERID_Desktop, baseDir, err)) {
             if (httpStatus) *httpStatus = 500;
             return false;
@@ -848,13 +1004,24 @@ bool Transfer::createUploadEntry(bool isDirectory, const std::string& rawFilenam
         if (err) *err = impersonate.error.empty() ? "Active user session unavailable for clipboard file access." : impersonate.error;
         return false;
     }
+    std::wstring acquiredLeaseKey;
+    if (destination == "folder") {
+        if (!validateFolderDestination(rawDestinationPath, baseDir, err, httpStatus,
+                                       /*acquireLease=*/!isDirectory, &acquiredLeaseKey)) {
+            return false;
+        }
+    }
     if (destination == "clipboard") {
         if (!fs::createDirectories(baseDir) || isReparsePoint(baseDir)) {
             return fail(500, "Could not create clipboard directory");
         }
     }
 
-    if (!resolveBaseAndCreate(baseDir)) return false;
+    if (!resolveBaseAndCreate(baseDir)) {
+        if (!acquiredLeaseKey.empty()) releaseProbedFolderLease(acquiredLeaseKey);
+        return false;
+    }
+    out.folderLeaseKey = std::move(acquiredLeaseKey);
     if (destination == "clipboard") {
         cleanupStaleClipboardTempFilesInDir(baseDir);
     }

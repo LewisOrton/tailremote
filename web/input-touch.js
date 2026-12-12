@@ -1,5 +1,11 @@
 const clamp = (n) => Math.max(0, Math.min(1, n));
 
+export function trackpadGain(frameWidth, stepPx) {
+  if (!Number.isFinite(frameWidth) || !Number.isFinite(stepPx)) return 1;
+  const maxGain = 1 + 0.45 * clamp((frameWidth - 450) / 650);
+  return 1 + (maxGain - 1) * clamp((stepPx - 3) / 9);
+}
+
 export function installTouchInput({
   stage,
   zoom,
@@ -13,9 +19,13 @@ export function installTouchInput({
   pointer,
   send,
   transmit,
+  emitKey,
   enqueue,
   paste,
   keyTap,
+  clearLatched,
+  consumeLatched,
+  releaseLatchedCodes,
   onBeforePaste,
   onRemoteClipboardAction,
 }) {
@@ -90,7 +100,7 @@ export function installTouchInput({
       const cy = viewport.top + y;
       let under = cx >= r.left && cx <= r.right && cy >= r.top && cy <= r.bottom;
       if (under) {
-        // Match the arched mouse-top silhouette (76px top corner radius) instead of empty bbox corners.
+        // Clip hit area to the 76px top corner radius.
         const rx = Math.min(76, r.width / 2);
         const ry = Math.min(76, r.height);
         if (cy < r.top + ry) {
@@ -149,9 +159,10 @@ export function installTouchInput({
   function moveTrackpad(dx, dy) {
     const { frame, viewport } = zoom;
     if (!frame || !viewport) return;
+    const g = trackpadGain(frame.width, Math.hypot(dx, dy));
     state.pos = {
-      x: clamp(state.pos.x + dx / frame.width),
-      y: clamp(state.pos.y + dy / frame.height),
+      x: clamp(state.pos.x + (dx * g) / frame.width),
+      y: clamp(state.pos.y + (dy * g) / frame.height),
     };
     if (zoom.isZoomed && (dx || dy)) {
       const sx = frame.left + frame.width * state.pos.x;
@@ -318,11 +329,23 @@ export function installTouchInput({
     gesture = null;
   });
 
-  // The spacer gives mobile keyboards something to delete when the remote caret moves.
+  // Zero-width space sentinel for soft-keyboard backspace detection.
   const spacer = '\u200b';
+  let compositionTimer = 0;
+  let compositionCancelled = false;
   function resetField() {
     softKeyboard.value = spacer;
-    softKeyboard.setSelectionRange(1, 1);
+    if (typeof softKeyboard.setSelectionRange === 'function') {
+      softKeyboard.setSelectionRange(1, 1);
+    }
+  }
+  function cancelSoftKeyboard() {
+    compositionCancelled = true;
+    if (compositionTimer) {
+      clearTimeout(compositionTimer);
+      compositionTimer = 0;
+    }
+    if (softKeyboard) resetField();
   }
   function flushText() {
     const value = softKeyboard.value.replace(/^\u200b/, '');
@@ -330,13 +353,22 @@ export function installTouchInput({
       if (latched.size && /^[a-z\d]$/i.test(value)) {
         const code = /[a-z]/i.test(value) ? 'Key' + value.toUpperCase() : 'Digit' + value;
         const mods = modifiers();
-        if (onBeforePaste && code === 'KeyV' && (mods & 10) && !(mods & 5)) {
-          paste(() => {
-            transmit({ type: 'key', action: 'down', code, modifiers: mods, repeat: false });
-            transmit({ type: 'key', action: 'up', code, modifiers: mods, repeat: false });
-          });
+        if (onBeforePaste && code === 'KeyV' && (((mods & 8) && !(mods & 1)) || (mods & 2)) && !(mods & 4)) {
+          const consumed = consumeLatched ? consumeLatched() : [];
+          const emit = emitKey || ((action, kcode, flags) => transmit({ type: 'key', action, code: kcode, modifiers: flags, repeat: false }));
+          paste(
+            () => {
+              emit('down', code, mods);
+              emit('up', code, mods);
+              if (consumed.length) releaseLatchedCodes?.(consumed, emit);
+            },
+            undefined,
+            () => {
+              if (consumed.length) releaseLatchedCodes?.(consumed, emit);
+            },
+          );
         } else {
-          if (onRemoteClipboardAction && (code === 'KeyC' || code === 'KeyX') && (mods & 10) && !(mods & 5)) {
+          if (onRemoteClipboardAction && (code === 'KeyC' || code === 'KeyX') && (((mods & 8) && !(mods & 1)) || (mods & 2)) && !(mods & 4)) {
             enqueue(() => onRemoteClipboardAction());
           }
           keyTap(code);
@@ -351,6 +383,7 @@ export function installTouchInput({
           chunk += character;
         }
         if (chunk) send({ type: 'text', text: chunk });
+        if (latched.size) clearLatched?.();
       }
     }
     resetField();
@@ -368,10 +401,36 @@ export function installTouchInput({
       keyTap(special);
     }
   });
-  softKeyboard.addEventListener('input', (event) => {
-    if (!event.isComposing) flushText();
+  softKeyboard.addEventListener('focus', () => {
+    compositionCancelled = false;
   });
-  softKeyboard.addEventListener('compositionend', () => setTimeout(flushText, 0));
+  softKeyboard.addEventListener('compositionstart', () => {
+    compositionCancelled = false;
+  });
+  softKeyboard.addEventListener('input', (event) => {
+    if (event.isComposing) return;
+    if (compositionCancelled) {
+      if (event.inputType === 'insertFromComposition' || event.inputType === 'insertCompositionText') {
+        resetField();
+        return;
+      }
+      compositionCancelled = false;
+    }
+    flushText();
+  });
+  softKeyboard.addEventListener('compositionend', () => {
+    if (compositionCancelled) {
+      resetField();
+      return;
+    }
+    if (compositionTimer) clearTimeout(compositionTimer);
+    compositionTimer = setTimeout(() => {
+      compositionTimer = 0;
+      if (compositionCancelled) resetField();
+      else flushText();
+    }, 0);
+  });
+  softKeyboard.addEventListener('blur', cancelSoftKeyboard);
 
   return {
     renderCursor,
@@ -382,8 +441,10 @@ export function installTouchInput({
       clearTimeout(holdTimer);
       gesture = null;
     },
+    cancelSoftKeyboard,
     isTouchGestureActive: () => Boolean(gesture),
     openSoftKeyboard() {
+      compositionCancelled = false;
       resetField();
       softKeyboard.focus({ preventScroll: true });
     },

@@ -11,6 +11,7 @@ function el(tag, text, css) {
 
 export function installMobileUI({
   touchViewer,
+  zoom,
   input,
   getHost,
   getPrefs,
@@ -18,6 +19,7 @@ export function installMobileUI({
   closePanel,
 }) {
   const mouseDock = $('mouseDock');
+  const dockKeyboard = $('dockKeyboard');
   const mouseButton = $('mouseButton');
   const keyBar = $('keyBar');
   const softKeyboard = $('softKeyboard');
@@ -25,12 +27,15 @@ export function installMobileUI({
   function refreshTouchMode() {
     if (!touchViewer) {
       mouseDock.hidden = true;
+      if (dockKeyboard) dockKeyboard.hidden = true;
       return;
     }
     const prefs = getPrefs();
     if (!prefs) return;
     const mouseOn = prefs.touch !== 'direct';
-    mouseDock.hidden = !mouseOn;
+    const kbOpen = !keyBar.hidden;
+    mouseDock.hidden = !mouseOn || kbOpen;
+    if (dockKeyboard) dockKeyboard.hidden = !mouseOn || kbOpen;
     mouseButton.setAttribute('aria-pressed', String(mouseOn));
     if (mouseOn) input.showCursor();
     else input.syncCursor();
@@ -44,9 +49,24 @@ export function installMobileUI({
     refreshTouchMode();
   };
 
+  let draggingCount = 0;
   for (const btn of mouseDock.querySelectorAll('[data-mouse-btn]')) {
     const code = Number(btn.dataset.mouseBtn);
+    let activeDrag = null;
     const release = (e) => {
+      if (activeDrag && e?.pointerId != null && e.pointerId !== activeDrag.id) return;
+      const wasMoved = Boolean(activeDrag?.moved);
+      activeDrag = null;
+      if (wasMoved) {
+        draggingCount = Math.max(0, draggingCount - 1);
+        if (draggingCount === 0) {
+          mouseDock.classList.remove('dragging');
+          mouseDock.style.setProperty('--dock-tx', '0px');
+          mouseDock.style.setProperty('--dock-ty', '0px');
+          mouseDock.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+          mouseDock.style.transform = '';
+        }
+      }
       if (!btn.classList.contains('held')) return;
       btn.classList.remove('held');
       if (e?.pointerId != null && btn.hasPointerCapture?.(e.pointerId)) {
@@ -57,9 +77,42 @@ export function installMobileUI({
     btn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      if (activeDrag) return;
       btn.classList.add('held');
       try { btn.setPointerCapture?.(e.pointerId); } catch {}
+      activeDrag = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: false,
+      };
       input.mouseButtonDown(code);
+    });
+    btn.addEventListener('pointermove', (e) => {
+      if (!activeDrag || e.pointerId !== activeDrag.id) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const ox = e.clientX - activeDrag.startX;
+      const oy = e.clientY - activeDrag.startY;
+      if (!activeDrag.moved) {
+        if (Math.hypot(ox, oy) < 3) return;
+        activeDrag.moved = true;
+        draggingCount += 1;
+        mouseDock.classList.add('dragging');
+      }
+      const tx = (14 * Math.tanh(ox / 60)).toFixed(2);
+      const ty = ((oy < 0 ? 6 : 2) * Math.tanh(oy / 50)).toFixed(2);
+      mouseDock.style.setProperty('--dock-tx', tx + 'px');
+      mouseDock.style.setProperty('--dock-ty', ty + 'px');
+      mouseDock.style.transition = 'none';
+      mouseDock.style.transform = `translate3d(calc(-50% + ${tx}px), ${ty}px, 0) scale(var(--dock-scale, 1))`;
+      const dx = e.clientX - activeDrag.lastX;
+      const dy = e.clientY - activeDrag.lastY;
+      activeDrag.lastX = e.clientX;
+      activeDrag.lastY = e.clientY;
+      input.dragTrackpad(dx, dy);
     });
     btn.addEventListener('pointerup', release);
     btn.addEventListener('pointercancel', release);
@@ -149,91 +202,107 @@ export function installMobileUI({
     const vv = window.visualViewport;
     const kbOffset = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
     keyBar.style.setProperty('--kb-offset', kbOffset + 'px');
-    const stageBottom = keyBar.hidden ? 0 : kbOffset + (keyBar.offsetHeight || 44);
-    $('viewer').style.setProperty('--stage-bottom', stageBottom + 'px');
+    const inset = keyBar.hidden ? 0 : kbOffset + (keyBar.offsetHeight || 44);
+    zoom?.setKeyboardInset?.(inset, input.getAnchorClientY?.());
   }
   window.visualViewport?.addEventListener('resize', syncKeyBarPosition);
   window.visualViewport?.addEventListener('scroll', syncKeyBarPosition);
 
+  const modButtons = new Map();
+  input.onModifiersChange = () => {
+    for (const [code, b] of modButtons) {
+      b.setAttribute('aria-pressed', String(input.hasModifier(code)));
+    }
+  };
+
   function buildKeyBar() {
     keyBar.replaceChildren();
-    const isWin = getHost()?.platform === 'windows';
+    modButtons.clear();
+    const platform = getHost()?.platform;
+    const isWin = platform === 'windows';
+    const isLinux = platform === 'linux';
     const mods = isWin
       ? [
           ['ControlLeft', 'Ctrl'],
           ['MetaLeft', 'Win'],
           ['AltLeft', 'Alt'],
-          ['ShiftLeft', '⇧'],
+          ['ShiftLeft', 'Shift'],
         ]
-      : [
-          ['MetaLeft', '⌘'],
-          ['ControlLeft', '⌃'],
-          ['AltLeft', '⌥'],
-          ['ShiftLeft', '⇧'],
-        ];
-    const combos = isWin
-      ? [
-          ['ControlLeft', 'KeyC', 'Ctrl+C'],
-          ['ControlLeft', 'KeyV', 'Ctrl+V'],
-          ['ControlLeft', 'KeyZ', 'Ctrl+Z'],
-          ['AltLeft', 'Tab', 'Alt+Tab'],
-        ]
-      : [
-          ['MetaLeft', 'KeyC', '⌘C'],
-          ['MetaLeft', 'KeyV', '⌘V'],
-          ['MetaLeft', 'KeyZ', '⌘Z'],
-          ['MetaLeft', 'Space', '⌘Space'],
-        ];
+      : isLinux
+        ? [
+            ['ControlLeft', 'Ctrl'],
+            ['MetaLeft', 'Super'],
+            ['AltLeft', 'Alt'],
+            ['ShiftLeft', 'Shift'],
+          ]
+        : [
+            ['ControlLeft', '⌃'],
+            ['AltLeft', '⌥'],
+            ['MetaLeft', '⌘'],
+            ['ShiftLeft', '⇧'],
+          ];
+    const quickCombos =
+      isWin || isLinux
+        ? [
+            ['ControlLeft', 'KeyC', '^C'],
+            ['ControlLeft', 'KeyV', '^V'],
+          ]
+        : [
+            ['MetaLeft', 'KeyC', '⌘C'],
+            ['MetaLeft', 'KeyV', '⌘V'],
+          ];
 
     const preventBlur = (btn) => {
       btn.addEventListener('pointerdown', (e) => e.preventDefault());
       btn.addEventListener('mousedown', (e) => e.preventDefault());
     };
 
-    const addTap = (code, label) => {
+    const addTap = (row, code, label) => {
       const b = el('button', label);
       b.type = 'button';
       preventBlur(b);
       b.onclick = () => input.keyTap(code);
-      keyBar.append(b);
+      row.append(b);
     };
 
-    addTap('Escape', 'Esc');
-    addTap('Tab', 'Tab');
-
-    for (const [code, label] of mods) {
+    const addMod = (row, code, label) => {
       const b = el('button', label);
       b.type = 'button';
       b.setAttribute('aria-pressed', String(input.hasModifier(code)));
       preventBlur(b);
-      b.onclick = () => {
-        input.toggleModifier(code);
-        b.setAttribute('aria-pressed', String(input.hasModifier(code)));
-      };
-      keyBar.append(b);
-    }
+      b.onclick = () => input.toggleModifier(code);
+      modButtons.set(code, b);
+      row.append(b);
+    };
 
-    keyBar.append(el('span', null, 'keyBarSep'));
+    /* Row 1: Single-tap controls & grouped solid-triangle arrow cluster (zero horizontal scrolling) */
+    const topRow = el('div', null, 'keyBarRow');
+    addTap(topRow, 'Escape', 'Esc');
+    addTap(topRow, 'Tab', 'Tab');
+    const arrowGroup = el('div', null, 'keyBarArrows');
     for (const [code, label] of [
-      ['ArrowLeft', '←'],
-      ['ArrowDown', '↓'],
-      ['ArrowUp', '↑'],
-      ['ArrowRight', '→'],
+      ['ArrowUp', '▲'],
+      ['ArrowDown', '▼'],
+      ['ArrowLeft', '◀'],
+      ['ArrowRight', '▶'],
     ]) {
-      addTap(code, label);
+      addTap(arrowGroup, code, label);
     }
+    topRow.append(arrowGroup);
+    addTap(topRow, 'Delete', 'Del');
 
-    keyBar.append(el('span', null, 'keyBarSep'));
-    for (const [modCode, keyCode, label] of combos) {
+    /* Row 2: One-shot sticky modifiers (physical keyboard order) + Copy/Paste + pinned Dismiss */
+    const botRow = el('div', null, 'keyBarRow');
+    for (const [code, label] of mods) addMod(botRow, code, label);
+    for (const [modCode, keyCode, label] of quickCombos) {
       const b = el('button', label);
       b.type = 'button';
       preventBlur(b);
       b.onclick = () => input.keyCombo(modCode, keyCode);
-      keyBar.append(b);
+      botRow.append(b);
     }
 
-    keyBar.append(el('span', null, 'keyBarSep'));
-    const hideBtn = el('button', '⌄');
+    const hideBtn = el('button', '⌄', 'keyBarHide');
     hideBtn.type = 'button';
     hideBtn.setAttribute('aria-label', t('keys.hide'));
     preventBlur(hideBtn);
@@ -241,8 +310,11 @@ export function installMobileUI({
       input.closeSoftKeyboard();
       keyBar.hidden = true;
       $('keyboardButton').setAttribute('aria-pressed', 'false');
+      zoom?.setKeyboardInset?.(0);
+      refreshTouchMode();
     };
-    keyBar.append(hideBtn);
+    botRow.append(hideBtn);
+    keyBar.append(topRow, botRow);
   }
 
   softKeyboard.addEventListener('focus', () => {
@@ -250,6 +322,7 @@ export function installMobileUI({
     buildKeyBar();
     keyBar.hidden = false;
     mouseDock.hidden = true;
+    if (dockKeyboard) dockKeyboard.hidden = true;
     $('keyboardButton').setAttribute('aria-pressed', 'true');
     syncKeyBarPosition();
     setTimeout(syncKeyBarPosition, 120);
@@ -257,11 +330,11 @@ export function installMobileUI({
   softKeyboard.addEventListener('blur', () => {
     keyBar.hidden = true;
     $('keyboardButton').setAttribute('aria-pressed', 'false');
-    $('viewer').style.setProperty('--stage-bottom', '0px');
+    zoom?.setKeyboardInset?.(0);
     refreshTouchMode();
   });
 
-  $('keyboardButton').onclick = () => {
+  const toggleSoftKeyboard = () => {
     closePanel();
     if (input.isSoftKeyboardOpen()) {
       input.closeSoftKeyboard();
@@ -269,6 +342,13 @@ export function installMobileUI({
       input.openSoftKeyboard();
     }
   };
+  $('keyboardButton').onclick = toggleSoftKeyboard;
+  if (dockKeyboard) {
+    dockKeyboard.onclick = (e) => {
+      e.stopPropagation();
+      toggleSoftKeyboard();
+    };
+  }
 
   return { refreshTouchMode };
 }

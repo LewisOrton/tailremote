@@ -31,6 +31,6 @@ Instead, use **[GitHub Private Vulnerability Reporting (Security Advisories)](ht
 Please include:
 - A clear description of the vulnerability and potential impact
 - Steps to reproduce or a minimal proof of concept
-- Affected platform (macOS, Windows, or Web viewer) and TailRemote version
+- Affected platform (macOS, Windows, Linux / Omarchy, or Web viewer) and TailRemote version
 
 I aim to acknowledge reports within 48 hours and coordinate a fix before public disclosure.

@@ -101,7 +101,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     const bool hevc = backend.starts_with("hevc_");
     if (!encodeDevice) encodeDevice = device;
     encodeDevice_ = encodeDevice;
-    encodeDevice_->GetImmediateContext(&context_);
+    if (encodeDevice_) encodeDevice_->GetImmediateContext(&context_);
     width_ = w;
     height_ = h;
     fps_ = std::max(1, fps);
@@ -114,7 +114,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     for (auto& e : ptsRing_) e.valid = false;
     ptsWrite_ = 0;
 
-    if (software_ || device != encodeDevice) {
+    if ((software_ && device) || (device && device != encodeDevice)) {
         device->GetImmediateContext(&captureContext_);
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = w;
@@ -136,19 +136,19 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     IMFActivate** activates = nullptr;
     UINT32 count = 0;
     if (software_) {
-        if (!requireHr(MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
-                                 MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                                 nullptr, &outInfo, &activates, &count),
-                       "Enumerate software video encoder", err))
-            return false;
+        MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER,
+                  MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                  nullptr, &outInfo, &activates, &count);
     } else {
+        if (!encodeDevice) {
+            if (err) *err = "No D3D11 device for hardware encoder";
+            return false;
+        }
         ComPtr<IMFAttributes> enumAttrs;
         if (!requireHr(MFCreateAttributes(&enumAttrs, 1), "Create MFT enum attributes", err)) return false;
         LUID luid{};
         UINT vendorId = 0;
         if (!adapterInfo(encodeDevice, luid, vendorId, err)) return false;
-        // Intel QSV MFT ignores dynamic setBitrate() in CBR mode (H.264) and stalls low in HEVC;
-        // PeakConstrainedVBR with a high MaxBitRate ceiling honors runtime MeanBitRate cleanly without spurious IDRs.
         vbrRateControl_ = (vendorId == 0x8086);
         if (!requireHr(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&luid), sizeof(luid)),
                        "Set adapter LUID", err))
@@ -158,12 +158,6 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
                                 &inInfo, &outInfo, enumAttrs.Get(), &activates, &count),
                        "Enumerate hardware video encoder for adapter", err))
             return false;
-    }
-
-    if (count == 0 || !activates) {
-        if (activates) CoTaskMemFree(activates);
-        if (err) *err = "No Media Foundation encoder available for " + backend;
-        return false;
     }
 
     HRESULT actHr = E_FAIL;
@@ -182,8 +176,23 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         }
     }
     for (UINT32 i = 0; i < count; ++i) activates[i]->Release();
-    CoTaskMemFree(activates);
-    if (!mft_) return requireHr(actHr, "Activate video encoder MFT", err);
+    if (activates) CoTaskMemFree(activates);
+    if (!mft_ && software_ && !hevc) {
+        static constexpr CLSID kMsH264EncoderMft = {
+            0x6ca50344, 0x051a, 0x4ded, {0x97, 0x79, 0xa4, 0x33, 0x05, 0x16, 0x5e, 0x35}
+        };
+        actHr = CoCreateInstance(kMsH264EncoderMft, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft_));
+        if (SUCCEEDED(actHr) && mft_) {
+            friendlyName_ = "H264 Encoder MFT";
+        }
+    }
+    if (!mft_) {
+        if (count == 0 && FAILED(actHr)) {
+            if (err) *err = "No Media Foundation encoder available for " + backend;
+            return false;
+        }
+        return requireHr(actHr, "Activate video encoder MFT", err);
+    }
 
     ComPtr<IMFAttributes> mftAttrs;
     if (SUCCEEDED(mft_->GetAttributes(&mftAttrs)) && mftAttrs) {
@@ -237,7 +246,7 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     if (vbrRateControl_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
     } else {
-        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
+        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 2)));
     }
     applyBitrate(targetBitrate_);
     setBool(codecApi_.Get(), CODECAPI_AVLowLatencyMode, true);
@@ -299,7 +308,6 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
     inType->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
     if (!requireHr(mft_->SetInputType(inStreamId_, inType.Get(), 0), "SetInputType", err)) return false;
 
-    // Re-apply low-latency & bitrate after media types for drivers that validate post-SetOutputType.
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonRateControlMode, rcMode);
     if (vbrRateControl_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, 100000000u);
@@ -322,7 +330,6 @@ void Encoder::applyBitrate(int bitrate) {
     setU32(codecApi_.Get(), CODECAPI_AVEncCommonMeanBitRate, static_cast<UINT32>(bitrate));
     if (!vbrRateControl_) {
         setU32(codecApi_.Get(), CODECAPI_AVEncCommonMaxBitRate, static_cast<UINT32>(bitrate));
-        setU32(codecApi_.Get(), CODECAPI_AVEncCommonBufferSize, static_cast<UINT32>(std::max(1, bitrate / 4)));
     }
 }
 
@@ -394,7 +401,8 @@ bool Encoder::drainOutput(const Packet& callback, std::string* err) {
     return true;
 }
 
-bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback, std::string* err) {
+bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback,
+                     std::string* err, bool isStaticSettle) {
     ComPtr<IMFSample> sample;
     if (!requireHr(MFCreateSample(&sample), "MFCreateSample", err)) return false;
     ComPtr<IMFMediaBuffer> buffer;
@@ -447,8 +455,35 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
     }
 
     if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
+    return submitSample(sample.Get(), pts, key, callback, err, isStaticSettle);
+}
+
+bool Encoder::encodeNv12(const uint8_t* nv12, int64_t pts, bool key, const Packet& callback,
+                         std::string* err, bool isStaticSettle) {
+    if (!nv12 || !software_) {
+        if (err) *err = "Software NV12 input requires software encoder";
+        return false;
+    }
+    ComPtr<IMFSample> sample;
+    if (!requireHr(MFCreateSample(&sample), "MFCreateSample", err)) return false;
+    const DWORD nv12Size = static_cast<DWORD>(width_ * height_ * 3 / 2);
+    ComPtr<IMFMediaBuffer> buffer;
+    if (!requireHr(MFCreateMemoryBuffer(nv12Size, &buffer), "MFCreateMemoryBuffer", err)) return false;
+    BYTE* dst = nullptr;
+    if (!requireHr(buffer->Lock(&dst, nullptr, nullptr), "Lock software buffer", err)) return false;
+    memcpy(dst, nv12, nv12Size);
+    buffer->Unlock();
+    buffer->SetCurrentLength(nv12Size);
+    if (!requireHr(sample->AddBuffer(buffer.Get()), "Add input buffer", err)) return false;
+    return submitSample(sample.Get(), pts, key, callback, err, isStaticSettle);
+}
+
+bool Encoder::submitSample(IMFSample* sample, int64_t pts, bool key, const Packet& callback,
+                           std::string* err, bool isStaticSettle) {
     const LONGLONG frameDur = 10000000LL / fps_;
-    const LONGLONG maxDur = std::max<LONGLONG>(frameDur, 2500000LL);
+    const LONGLONG maxDur = isStaticSettle
+        ? std::max<LONGLONG>(frameDur, 2500000LL)
+        : (frameDur * 2LL);
     LONGLONG sampleDur = frameDur;
     LONGLONG mfTime = 0;
     if (hasLastPts_) {
@@ -464,7 +499,7 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
     hasLastPts_ = true;
     if (targetBitrate_ > 0) {
         int effectiveBitrate = targetBitrate_;
-        if (sampleDur > frameDur) {
+        if (!vbrRateControl_ && isStaticSettle && sampleDur > frameDur) {
             const int64_t scaled = (static_cast<int64_t>(targetBitrate_) * sampleDur) / frameDur;
             const int64_t cap = std::min<int64_t>(static_cast<int64_t>(targetBitrate_) * 8LL, 100000000LL);
             effectiveBitrate = static_cast<int>(std::clamp<int64_t>(scaled, targetBitrate_, cap));
@@ -493,7 +528,7 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
         }
         pendingNeedInput_ = false;
         if (key) setU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-        if (!requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (async)", err)) return false;
+        if (!requireHr(mft_->ProcessInput(inStreamId_, sample, 0), "ProcessInput (async)", err)) return false;
 
         // Wait until either output is ready or MFT asks for the next input (initial priming).
         for (;;) {
@@ -515,7 +550,7 @@ bool Encoder::encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Pack
         }
     } else {
         if (key) setU32(codecApi_.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-        if (!requireHr(mft_->ProcessInput(inStreamId_, sample.Get(), 0), "ProcessInput (sync)", err)) return false;
+        if (!requireHr(mft_->ProcessInput(inStreamId_, sample, 0), "ProcessInput (sync)", err)) return false;
         for (;;) {
             bool got = false;
             if (!drainOutput([&](const EncodedPacket& p) {

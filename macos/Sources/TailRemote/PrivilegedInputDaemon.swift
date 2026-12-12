@@ -34,46 +34,207 @@ enum PrivilegedDaemonService {
 /// Lightweight client inside TailRemote.app that forwards input events to the root LaunchDaemon
 /// when macOS SecureInput (Lock Screen / password fields) blocks non-root CGEventPost.
 final class PrivilegedInputClient: @unchecked Sendable {
+    struct LegacySessionState {
+        var buttons: Int = 0
+        var lastPoint: (x: Double, y: Double)?
+        var lastClickButton: UInt8 = 0xFF
+        var lastClickTime: TimeInterval = 0
+        var lastClickPoint: (x: Double, y: Double) = (0, 0)
+        var clickCount: Int = 1
+    }
+
     static let shared = PrivilegedInputClient()
     private let lock = NSLock()
     private var fd: Int32 = -1
+    private var sessionStates: [String: LegacySessionState] = [:]
 
     private init() {}
 
-    func forward(sessionID: String, display: CGDirectDisplayID, data: Data) -> Bool {
+    private static func buttonMask(for button: UInt8) -> Int {
+        switch button {
+        case 0: return 1
+        case 1: return 4
+        case 2: return 2
+        default: return 0
+        }
+    }
+
+    /// Converts binary input frames (0x01-0x06) to legacy JSON payloads with tracked drag, click, and pointer state.
+    static func binaryFrameToLegacyJSON(
+        _ data: Data,
+        state: inout LegacySessionState,
+        displayBounds: CGRect = CGRect(x: 0, y: 0, width: 1920, height: 1080),
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> String? {
+        guard let frame = BinaryInputFrame.decode(data) else { return nil }
+        let obj: [String: Any]
+        switch frame {
+        case .mouseMove(let mods, let x, let y, let seq):
+            let nx = Double(x) / 65535.0
+            let ny = Double(y) / 65535.0
+            state.lastPoint = (nx, ny)
+            obj = [
+                "type": "pointer",
+                "action": "move",
+                "x": nx,
+                "y": ny,
+                "buttons": state.buttons,
+                "modifiers": Int(mods),
+                "seq": Int(seq),
+            ]
+        case .mouseButton(let down, let mods, let button, let x, let y, let seq):
+            let nx = Double(x) / 65535.0
+            let ny = Double(y) / 65535.0
+            state.lastPoint = (nx, ny)
+            let mask = buttonMask(for: button)
+            if down {
+                let dxPt = (nx - state.lastClickPoint.x) * displayBounds.width
+                let dyPt = (ny - state.lastClickPoint.y) * displayBounds.height
+                let adjacent = hypot(dxPt, dyPt) < 5.0
+                if button == state.lastClickButton && (now - state.lastClickTime) < 0.5 && adjacent {
+                    state.clickCount = min(3, state.clickCount + 1)
+                } else {
+                    state.clickCount = 1
+                }
+                state.lastClickButton = button
+                state.lastClickTime = now
+                state.lastClickPoint = (nx, ny)
+                state.buttons |= mask
+            } else {
+                state.buttons &= ~mask
+            }
+            obj = [
+                "type": "pointer",
+                "action": down ? "down" : "up",
+                "button": Int(button),
+                "clickCount": state.clickCount,
+                "x": nx,
+                "y": ny,
+                "modifiers": Int(mods),
+                "seq": Int(seq),
+            ]
+        case .wheel(let mods, let isPixel, let hasCoords, let x, let y, let dx, let dy):
+            let point: (x: Double, y: Double)
+            if hasCoords {
+                point = (Double(x) / 65535.0, Double(y) / 65535.0)
+                state.lastPoint = point
+            } else if let tracked = state.lastPoint {
+                point = tracked
+            } else if let loc = CGEvent(source: nil)?.location, displayBounds.width > 0, displayBounds.height > 0 {
+                let cx = max(0.0, min(1.0, (loc.x - displayBounds.minX) / displayBounds.width))
+                let cy = max(0.0, min(1.0, (loc.y - displayBounds.minY) / displayBounds.height))
+                point = (cx, cy)
+            } else {
+                point = (0.5, 0.5)
+            }
+            let scale = isPixel ? 1.0 : 10.0
+            obj = [
+                "type": "wheel",
+                "x": point.x,
+                "y": point.y,
+                "dx": Double(dx) * scale,
+                "dy": Double(dy) * scale,
+                "modifiers": Int(mods),
+            ]
+        case .key(let down, let mods, let isRepeat, let code):
+            obj = [
+                "type": "key",
+                "action": down ? "down" : "up",
+                "code": code,
+                "modifiers": Int(mods),
+                "repeat": isRepeat,
+            ]
+        }
+        guard let encoded = try? JSONSerialization.data(withJSONObject: obj),
+              let json = String(data: encoded, encoding: .utf8) else {
+            return nil
+        }
+        return json
+    }
+
+    static func buildForwardLine(
+        sessionID: String,
+        display: CGDirectDisplayID,
+        data: Data,
+        state: inout LegacySessionState,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> String? {
         if data.first != 0x7B {
             let b64 = data.base64EncodedString()
-            let line = "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\"}\n"
+            let rawBounds = CGDisplayBounds(display)
+            let bounds = (rawBounds.width > 0 && rawBounds.height > 0)
+                ? rawBounds
+                : CGRect(x: 0, y: 0, width: 1920, height: 1080)
+            if let legacyJSON = binaryFrameToLegacyJSON(data, state: &state, displayBounds: bounds, now: now) {
+                return "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\",\"payload\":\(legacyJSON)}\n"
+            }
+            return "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payloadB64\":\"\(b64)\"}\n"
+        }
+        guard let payload = String(data: data, encoding: .utf8) else { return nil }
+        return "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payload\":\(payload)}\n"
+    }
+
+    func forward(sessionID: String, display: CGDirectDisplayID, data: Data) -> Bool {
+        if data.first == 0x7B {
+            var unused = LegacySessionState()
+            guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &unused) else {
+                return false
+            }
             return sendLine(line)
         }
-        guard let payload = String(data: data, encoding: .utf8) else { return false }
-        let line = "{\"session\":\"\(sessionID)\",\"display\":\(display),\"payload\":\(payload)}\n"
-        return sendLine(line)
+        return lock.withLock {
+            if fd < 0 {
+                guard connectLocked() else { return false }
+            }
+            var nextState = sessionStates[sessionID] ?? LegacySessionState()
+            guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &nextState) else {
+                return false
+            }
+            if sendBytesLocked(line) {
+                sessionStates[sessionID] = nextState
+                return true
+            }
+            closeConnectionLocked()
+            guard connectLocked() else { return false }
+            var freshState = LegacySessionState()
+            guard let retryLine = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, state: &freshState) else {
+                return false
+            }
+            guard sendBytesLocked(retryLine) else {
+                closeConnectionLocked()
+                return false
+            }
+            sessionStates[sessionID] = freshState
+            return true
+        }
     }
 
     func release(sessionID: String) {
+        _ = lock.withLock {
+            sessionStates.removeValue(forKey: sessionID)
+        }
         let line = "{\"session\":\"\(sessionID)\",\"action\":\"release\"}\n"
         _ = sendLine(line, connectIfNeeded: false)
     }
 
-    private func sendLine(_ line: String, connectIfNeeded: Bool = true) -> Bool {
+    private func sendBytesLocked(_ line: String) -> Bool {
         guard let bytes = line.data(using: .utf8) else { return false }
+        let sent = bytes.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return Darwin.send(fd, base, bytes.count, MSG_NOSIGNAL_COMPAT)
+        }
+        return sent == bytes.count
+    }
+
+    private func sendLine(_ line: String, connectIfNeeded: Bool = true) -> Bool {
         return lock.withLock {
             if fd < 0 {
                 guard connectIfNeeded, connectLocked() else { return false }
             }
-            let sent = bytes.withUnsafeBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.send(fd, base, bytes.count, MSG_NOSIGNAL_COMPAT)
-            }
-            if sent == bytes.count { return true }
+            if sendBytesLocked(line) { return true }
             closeConnectionLocked()
             guard connectIfNeeded, connectLocked() else { return false }
-            let retry = bytes.withUnsafeBytes { raw -> Int in
-                guard let base = raw.baseAddress else { return -1 }
-                return Darwin.send(fd, base, bytes.count, MSG_NOSIGNAL_COMPAT)
-            }
-            if retry != bytes.count {
+            guard sendBytesLocked(line) else {
                 closeConnectionLocked()
                 return false
             }
@@ -119,6 +280,7 @@ final class PrivilegedInputClient: @unchecked Sendable {
             Darwin.close(fd)
             fd = -1
         }
+        sessionStates.removeAll()
     }
 }
 

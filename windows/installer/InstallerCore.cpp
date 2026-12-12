@@ -1,4 +1,5 @@
 #include "InstallerInternal.h"
+#include "Firewall.h"
 #include "I18n.h"
 #include "LzmaBcj.h"
 #include "SmallContainers.h"
@@ -686,8 +687,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         return false;
     }
 
-    // Lock directory owner & ACL (protected DACL, no non-admin write) so LocalSystem service is
-    // protected even on custom paths (e.g. D:\) or pre-created empty folders.
+    // Apply protected DACL and Administrators ownership to the install directory.
     if (!hardenInstallDirAcl(targetDir, errOut)) {
         cleanupOwned();
         return false;
@@ -787,16 +787,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     }
 
     auto hostExe = fs::join(targetDir, L"TailRemote.exe");
-
-    // Add Windows Defender Firewall allow rule for TailRemote.exe
-    wchar_t sysDir[MAX_PATH]{};
-    GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto netsh = fs::join(sysDir, L"netsh.exe");
-    runHidden(netsh, L"\"" + netsh + L"\" advfirewall firewall delete rule name=\"TailRemote\"", 10000);
-    runHidden(netsh,
-              L"\"" + netsh + L"\" advfirewall firewall add rule name=\"TailRemote\" dir=in action=allow program=\"" +
-                  hostExe + L"\" enable=yes profile=any",
-              10000);
+    tv::ensureFirewallRules(hostExe);
 
     // Start Menu shortcut (always) + optional Desktop shortcut & system PATH
     createStartMenuShortcut(hostExe);
@@ -851,11 +842,7 @@ bool performUninstall(std::wstring &errOut) {
         runHidden(hostExe, L"\"" + hostExe + L"\" --uninstall-service", 15000);
     }
     stopRunningInstances();
-
-    wchar_t sysDir[MAX_PATH]{};
-    GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
-    auto netsh = fs::join(sysDir, L"netsh.exe");
-    runHidden(netsh, L"\"" + netsh + L"\" advfirewall firewall delete rule name=\"TailRemote\"", 10000);
+    tv::removeFirewallRules();
 
     removeShortcuts();
     updateSystemPath(targetDir, false);
@@ -924,6 +911,8 @@ bool performUninstall(std::wstring &errOut) {
         MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
 
         DWORD waitPid = gSetupUiPid ? gSetupUiPid : GetCurrentProcessId();
+        wchar_t sysDir[MAX_PATH]{};
+        GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
         auto psExe = fs::join(fs::join(fs::join(sysDir, L"WindowsPowerShell"), L"v1.0"), L"powershell.exe");
         std::wstring script =
             L"Wait-Process -Id " + std::to_wstring(waitPid) + L" -ErrorAction SilentlyContinue; "

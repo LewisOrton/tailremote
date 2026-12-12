@@ -204,7 +204,7 @@ final class PlatformInputSession: NSObject {
                 event.setIntegerValueField(.mouseEventClickState, value: Int64(message["clickCount"] as? Int ?? 1))
             }
             event.flags = flags(from: message)
-            event.post(tap: .cghidEventTap)
+            postEvent(event)
 
         case "magnify":
             guard let point = point(from: message),
@@ -230,7 +230,7 @@ final class PlatformInputSession: NSObject {
                                       wheel1: wheelDelta(dy), wheel2: wheelDelta(dx), wheel3: 0) else { return }
             event.location = point
             event.flags = flags(from: message)
-            event.post(tap: .cghidEventTap)
+            postEvent(event)
 
         case "key":
             guard let code = message["code"] as? String,

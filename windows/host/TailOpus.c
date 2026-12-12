@@ -1480,11 +1480,11 @@ static int analyze_alloc_trim(const float* X, const float* bandLogE) {
 
     float diff = 0.0f;
     for (int c = 0; c < MC_CHANNELS; c++) {
-        for (int i = 0; i < MC_NB_BANDS - 1; i++) {
-            diff += bandLogE[c * MC_NB_BANDS + i] * (float)(2 + 2 * i - MC_NB_BANDS);
+        for (int i = 0; i < MC_NB_BANDS; i++) {
+            diff += bandLogE[c * MC_NB_BANDS + i] * (float)(2 * i - (MC_NB_BANDS - 1));
         }
     }
-    diff /= (float)(2 * MC_CHANNELS * (MC_NB_BANDS - 1));
+    diff /= (float)(2 * MC_CHANNELS * MC_NB_BANDS);
     if (diff > 2.0f)   trim_index--;
     if (diff > 8.0f)   trim_index--;
     if (diff < -4.0f)  trim_index++;
@@ -1569,8 +1569,7 @@ static int tailopus_encode_prepared(TailOpusEncoder* st,
     int payload_bytes = mc_imin(st->target_bytes, max_bytes - 1);
     if (payload_bytes < 3) return -1;
 
-    /* 3. Range encoder header flags & transient decision (RFC 6716 Table 56).
-     *    Check transient bit budget BEFORE running MDCT so block size always matches bitstream. */
+    /* 3. Range encoder header flags & transient decision (RFC 6716 Table 56). */
     EcEnc enc;
     ec_enc_init(&enc, out + 1, (uint32_t)payload_bytes);
     int total_bits = payload_bytes * 8;
@@ -1663,15 +1662,35 @@ static int tailopus_encode_prepared(TailOpusEncoder* st,
         cap[i] = ((int)kCacheCapsLM3Stereo[i] + 64) * MC_CHANNELS * (N0 << MC_LM) >> 2;
         offsets[i] = 0;
     }
-    if (payload_bytes > 50) {
-        for (int i = 1; i < MC_NB_BANDS - 1; i++) {
-            float d2 = 0.5f * ((2.0f * bandLogE[i] - bandLogE[i - 1] - bandLogE[i + 1]) +
-                               (2.0f * bandLogE[MC_NB_BANDS + i] -
-                                bandLogE[MC_NB_BANDS + i - 1] - bandLogE[MC_NB_BANDS + i + 1]));
-            if (d2 > 2.0f)  offsets[i]++;
-            if (d2 > 4.0f)  offsets[i]++;
-            if (d2 > 8.0f)  offsets[i]++;
-            if (d2 > 16.0f) offsets[i]++;
+    if (payload_bytes >= 32) {
+        float follower[MC_NB_BANDS];
+        for (int c = 0; c < MC_CHANNELS; c++) {
+            const float* e = bandLogE + c * MC_NB_BANDS;
+            float max_e = e[0];
+            for (int i = 1; i < MC_NB_BANDS; i++) {
+                if (e[i] > max_e) max_e = e[i];
+            }
+            float floor_e = max_e - 8.0f;
+            for (int i = 0; i < MC_NB_BANDS; i++) {
+                follower[i] = e[i] > floor_e ? e[i] : floor_e;
+            }
+            for (int i = 1; i < MC_NB_BANDS; i++) {
+                float up = follower[i - 1] + 1.5f;
+                if (up < follower[i]) follower[i] = up;
+            }
+            for (int i = MC_NB_BANDS - 2; i >= 0; i--) {
+                float dn = follower[i + 1] + 2.0f;
+                if (dn < follower[i]) follower[i] = dn;
+            }
+            for (int i = 0; i < MC_NB_BANDS; i++) {
+                float excess = e[i] - follower[i];
+                int boost = 0;
+                if (excess > 1.0f) boost++;
+                if (excess > 2.0f) boost++;
+                if (excess > 4.0f) boost++;
+                if (excess > 8.0f) boost++;
+                if (boost > offsets[i]) offsets[i] = boost;
+            }
         }
     }
 
@@ -1679,6 +1698,8 @@ static int tailopus_encode_prepared(TailOpusEncoder* st,
     int32_t total_bits_q3 = (int32_t)total_bits << MC_BITRES;
     int32_t total_boost = 0;
     int32_t tell_q3 = ec_tell_frac(&enc);
+    int32_t max_boost = (total_bits_q3 - tell_q3) >> 1;
+    if (max_boost < 0) max_boost = 0;
     for (int i = 0; i < MC_NB_BANDS; i++) {
         int width = MC_CHANNELS * ((kEBands[i + 1] - kEBands[i]) << MC_LM);
         int quanta = mc_imin(width << MC_BITRES, mc_imax(6 << MC_BITRES, width));
@@ -1687,7 +1708,7 @@ static int tailopus_encode_prepared(TailOpusEncoder* st,
         int j;
         for (j = 0; tell_q3 + (loop_logp << MC_BITRES) < total_bits_q3 - total_boost
                     && boost < cap[i]; j++) {
-            int flag = j < offsets[i];
+            int flag = (j < offsets[i]) && (total_boost + quanta <= max_boost);
             ec_enc_bit_logp(&enc, flag, (unsigned)loop_logp);
             tell_q3 = ec_tell_frac(&enc);
             if (!flag) break;

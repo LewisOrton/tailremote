@@ -12,6 +12,29 @@ struct HostRequest: Sendable {
     let directToken: String?
     let clientIP: String?
     let hostHeader: String?
+    let query: [String: String]
+
+    init(
+        method: String,
+        path: String,
+        body: Data,
+        local: Bool,
+        direct: Bool,
+        directToken: String?,
+        clientIP: String?,
+        hostHeader: String?,
+        query: [String: String] = [:]
+    ) {
+        self.method = method
+        self.path = path
+        self.body = body
+        self.local = local
+        self.direct = direct
+        self.directToken = directToken
+        self.clientIP = clientIP
+        self.hostHeader = hostHeader
+        self.query = query
+    }
 }
 
 struct HostResponse: Sendable {
@@ -49,27 +72,26 @@ struct HostResponse: Sendable {
     }
 
     @inline(never)
-    static func error(_ message: String, status: Int, code: String? = nil, authRequired: Bool = false, language: String? = nil) -> Self {
+    static func error(_ message: String, status: Int, code: String? = nil, authRequired: Bool = false) -> Self {
         var fields: [String: Any] = ["error": message]
         if let code { fields["code"] = code }
         if authRequired { fields["authRequired"] = true }
-        if let language { fields["language"] = language }
         return Self(status: status, type: "application/json", body: (try? JSONSerialization.data(withJSONObject: fields)) ?? Data())
     }
 }
 
 actor HostHTTPServer {
     typealias Handler = @Sendable (HostRequest) async throws -> HostResponse
-    typealias UploadCreator = @Sendable (String, String, String?, String?, Bool) async throws -> (url: URL, handle: FileHandle?, relativePath: String)
+    typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
 
     private static let directCookieName = "tr_direct"
     private static let authWindowSeconds: TimeInterval = 60
     private static let authMaxFailures = 5
 
-    private let listener: HTTP1Server
+    private let listener: TailHTTPServer
     private let pacer: HTTPTransferPacer
-    private var directListener: HTTP1Server?
+    private var directListener: TailHTTPServer?
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
     private var directGeneration: UInt64 = 0
@@ -129,7 +151,7 @@ actor HostHTTPServer {
         pacer: HTTPTransferPacer = .shared
     ) {
         self.pacer = pacer
-        self.listener = HTTP1Server(host: "127.0.0.1", port: port, pacer: pacer)
+        self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
         self.handler = handler
         self.createUpload = createUpload
@@ -183,9 +205,8 @@ actor HostHTTPServer {
             return
         }
 
-        // Bind and start the new listener before stopping the existing one so a port-change
-        // failure leaves the previous listener and configuration intact.
-        let newServer = HTTP1Server(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
+        // Start the new listener before stopping the existing one.
+        let newServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
         let newTask = Task {
             do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
             catch is CancellationError { }
@@ -294,8 +315,7 @@ actor HostHTTPServer {
 
         let authenticated = isDirectAuthenticated(request)
         if request.path.hasPrefix("/api/"), !authenticated {
-            let lang = await MainActor.run { AppLanguage.shared.resolvedCode }
-            return .error("Authentication required.", status: 401, authRequired: true, language: lang)
+            return .error("Authentication required.", status: 401, authRequired: true)
         }
 
         return await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
@@ -413,8 +433,10 @@ actor HostHTTPServer {
         let transferId = request.headers["x-transfer-id"]
         let isDirectory = (request.headers["x-entry-type"] ?? "").lowercased() == "directory"
         let destination = (request.headers["x-destination"] ?? "downloads").lowercased()
+        let destinationPath = request.headers["x-destination-path"]
         do {
-            let (targetURL, handle, storedPath) = try await createUpload(filename, destination, relativePath, transferId, isDirectory)
+            let (targetURL, handle, storedPath, releaseLease) = try await createUpload(filename, destination, relativePath, transferId, isDirectory, destinationPath)
+            defer { releaseLease?() }
             var bytesWritten: Int64 = 0
             if isDirectory || handle == nil {
                 while (try await request.nextBodyChunk()) != nil {}
@@ -462,7 +484,7 @@ actor HostHTTPServer {
                 "destination": destination,
                 "size": bytesWritten
             ])
-        } catch let error as HTTP1Connection.FramingError {
+        } catch let error as TailHTTPConnection.FramingError {
             return .error("Invalid HTTP request body.", status: error.status)
         } catch let error as PlatformError {
             return .error(error.localizedDescription, status: error.status)
@@ -561,7 +583,8 @@ actor HostHTTPServer {
                     direct: direct,
                     directToken: token,
                     clientIP: clientIP,
-                    hostHeader: hostHeader
+                    hostHeader: hostHeader,
+                    query: request.query
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {

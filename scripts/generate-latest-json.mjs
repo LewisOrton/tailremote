@@ -50,6 +50,7 @@ const matchers = [
   ['macos-x86_64', (f) => f === `TailRemote-${version}-x86_64.zip`],
   ['windows-x64-setup', (f) => f === `TailRemote-${version}-windows-x64-setup.exe`],
   ['windows-x64', (f) => f === `TailRemote-${version}-windows-x64.zip`],
+  ['linux-arch-x86_64', (f) => /^tailremote-.*\.pkg\.tar\.zst$/.test(f)],
 ];
 
 const required = [`TailRemote-${version}-arm64.zip`, `TailRemote-${version}-arm64.dmg`,
@@ -62,6 +63,7 @@ for (const [platformKey, match] of matchers) {
   if (!filename) continue;
   const fullPath = join(artifactsDir, filename);
   platforms[platformKey] = {
+    version,
     urls: [
       `https://github.com/${repo}/releases/download/${tag}/${filename}`,
       `${r2Base}/${tag}/${filename}`,

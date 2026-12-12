@@ -506,17 +506,27 @@ final class ModernButton: HubActionControl {
 
     required convenience init?(coder: NSCoder) { fatalError() }
 
-    func setStableWidth(forTitles titles: [String], leadingSymbols: [String] = [], minWidth: CGFloat = 0) {
+    @discardableResult
+    func setStableWidth(
+        forTitles titles: [String],
+        leadingSymbols: [String] = [],
+        trailingSymbols: [String] = [],
+        minWidth: CGFloat = 0
+    ) -> CGFloat {
         let font = titleLabel.font ?? NSFont.systemFont(ofSize: compact ? 12.5 : 13, weight: .semibold)
         let maxTextWidth = titles
             .map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }
             .max() ?? 0
-        let maxIconWidth = leadingSymbols
+        let maxLeadingWidth = leadingSymbols
             .compactMap { HubTheme.symbolImage($0, size: compact ? 12.5 : 13, weight: .semibold)?.size.width }
             .max() ?? 0
+        let maxTrailingWidth = trailingSymbols
+            .compactMap { HubTheme.symbolImage($0, size: 10, weight: .bold)?.size.width }
+            .max() ?? 0
         let hPad: CGFloat = variant == .icon ? 0 : (compact ? 11 : 14)
-        let iconPart: CGFloat = maxIconWidth > 0 ? ceil(maxIconWidth) + contentStack.spacing : 0
-        let target = max(minWidth, maxTextWidth + iconPart + hPad * 2 + 2)
+        let leadingPart: CGFloat = maxLeadingWidth > 0 ? ceil(maxLeadingWidth) + contentStack.spacing : 0
+        let trailingPart: CGFloat = maxTrailingWidth > 0 ? ceil(maxTrailingWidth) + contentStack.spacing : 0
+        let target = max(minWidth, maxTextWidth + leadingPart + trailingPart + hPad * 2 + 2)
         if let minWidthConstraint {
             minWidthConstraint.constant = target
         } else {
@@ -524,6 +534,7 @@ final class ModernButton: HubActionControl {
             c.isActive = true
             minWidthConstraint = c
         }
+        return target
     }
 
     func configure(

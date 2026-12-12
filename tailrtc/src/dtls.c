@@ -8,8 +8,10 @@
 #include <string.h>
 
 #if !defined(_WIN32) && !defined(__APPLE__)
-#include <mbedtls/ctr_drbg.h>
-#include <mbedtls/entropy.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/random.h>
+#include <unistd.h>
 #endif
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
@@ -45,10 +47,6 @@ typedef struct dtls_ch_reasm_s {
 } dtls_ch_reasm_t;
 
 struct tailrtc_dtls_s {
-#if !defined(_WIN32) && !defined(__APPLE__)
-    mbedtls_entropy_context entropy;
-    mbedtls_ctr_drbg_context ctr_drbg;
-#endif
     mbedtls_pk_context key;
     mbedtls_x509_crt cert;
     mbedtls_ssl_config conf;
@@ -89,8 +87,54 @@ struct tailrtc_dtls_s {
 #define DTLS_RNG_FN     tailrtc_apple_random
 #define DTLS_RNG_CTX(d) NULL
 #else
-#define DTLS_RNG_FN     mbedtls_ctr_drbg_random
-#define DTLS_RNG_CTX(d) (&(d)->ctr_drbg)
+int tailrtc_linux_random(void *ctx, unsigned char *buf, size_t len)
+{
+    (void)ctx;
+    if (len == 0u) {
+        return 0;
+    }
+    if (!buf) {
+        return -1;
+    }
+    size_t off = 0u;
+    while (off < len) {
+        ssize_t n = getrandom(buf + off, len - off, 0);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n < 0 && errno == ENOSYS) {
+            int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+            flags |= O_CLOEXEC;
+#endif
+            int fd = open("/dev/urandom", flags);
+            if (fd < 0) {
+                return -1;
+            }
+            while (off < len) {
+                ssize_t r = read(fd, buf + off, len - off);
+                if (r > 0) {
+                    off += (size_t)r;
+                } else if (r < 0 && errno == EINTR) {
+                    continue;
+                } else {
+                    close(fd);
+                    return -1;
+                }
+            }
+            close(fd);
+            return 0;
+        }
+        return -1;
+    }
+    return 0;
+}
+#define DTLS_RNG_FN     tailrtc_linux_random
+#define DTLS_RNG_CTX(d) NULL
 #endif
 
 static const mbedtls_ssl_srtp_profile k_srtp_profiles[] = {
@@ -365,23 +409,10 @@ tailrtc_dtls_t *tailrtc_dtls_create(void)
         return NULL;
     }
 
-#if !defined(_WIN32) && !defined(__APPLE__)
-    mbedtls_entropy_init(&dtls->entropy);
-    mbedtls_ctr_drbg_init(&dtls->ctr_drbg);
-#endif
     mbedtls_pk_init(&dtls->key);
     mbedtls_x509_crt_init(&dtls->cert);
     mbedtls_ssl_config_init(&dtls->conf);
     mbedtls_ssl_init(&dtls->ssl);
-
-#if !defined(_WIN32) && !defined(__APPLE__)
-    const char *pers = "tailrtc-dtls";
-    if (mbedtls_ctr_drbg_seed(&dtls->ctr_drbg, mbedtls_entropy_func, &dtls->entropy,
-                              (const unsigned char *)pers, strlen(pers)) != 0) {
-        tailrtc_dtls_destroy(dtls);
-        return NULL;
-    }
-#endif
 
     if (dtls_generate_self_signed_cert(dtls) != 0) {
         tailrtc_dtls_destroy(dtls);
@@ -406,10 +437,6 @@ void tailrtc_dtls_destroy(tailrtc_dtls_t *dtls)
     mbedtls_ssl_config_free(&dtls->conf);
     mbedtls_x509_crt_free(&dtls->cert);
     mbedtls_pk_free(&dtls->key);
-#if !defined(_WIN32) && !defined(__APPLE__)
-    mbedtls_ctr_drbg_free(&dtls->ctr_drbg);
-    mbedtls_entropy_free(&dtls->entropy);
-#endif
     free(dtls);
 }
 

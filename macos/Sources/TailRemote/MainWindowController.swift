@@ -2,12 +2,11 @@ import AppKit
 import QuartzCore
 
 @MainActor
-private final class HubWindow: NSWindow {
+final class HubWindow: NSWindow {
     func repositionTrafficLights() {
         let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let xOffsets: [CGFloat] = [18, 38, 58]
-        // Center traffic lights at y=24pt from the top edge so the visible 12pt circle
-        // has a symmetric 18pt top/left inset and aligns with the titlebar tabs & pills.
+        // Position traffic lights at y=24pt from the top edge.
         let targetCenterFromWindowTop: CGFloat = 24
         if let titlebarView = standardWindowButton(.closeButton)?.superview,
            let container = titlebarView.superview,
@@ -42,7 +41,7 @@ private final class HubWindow: NSWindow {
 @MainActor
 final class MainWindowController: NSObject {
     let model: HubViewModel
-    private var window: HubWindow?
+    private(set) var window: HubWindow?
     private var pollTimer: Timer?
     private var peerTimer: Timer?
     private var userResized = false
@@ -54,6 +53,8 @@ final class MainWindowController: NSObject {
     }
 
     deinit {
+        pollTimer?.invalidate()
+        peerTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -85,14 +86,19 @@ final class MainWindowController: NSObject {
             window = win
             fitWindowHeight(to: controller.naturalContentHeight())
         }
-        model.refreshLocal()
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
+        #else
+        let uiTestMode = false
+        #endif
+        if !uiTestMode { model.refreshLocal() }
         suppressNextBecomeKeyRefresh = !shouldRefresh
         NSApp.setActivationPolicy(.regular)
         window?.makeKeyAndOrderFront(nil)
         window?.repositionTrafficLights()
         NSApp.activate(ignoringOtherApps: true)
-        startPolling()
-        if shouldRefresh {
+        if !uiTestMode { startPolling() }
+        if shouldRefresh && !uiTestMode {
             Task { [weak self] in
                 await self?.model.refreshPeers()
             }
@@ -108,6 +114,9 @@ final class MainWindowController: NSObject {
     }
 
     @objc private func windowDidBecomeKey(_ notification: Notification) {
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        if UITestHarness.isEnabled(CommandLine.arguments) { return }
+        #endif
         model.refreshLocal()
         if suppressNextBecomeKeyRefresh {
             suppressNextBecomeKeyRefresh = false

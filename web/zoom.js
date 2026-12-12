@@ -5,12 +5,44 @@ export function createZoom(stage, video) {
     maxScale = 1,
     dpr = 1,
     sourceWidth = 0,
-    sourceHeight = 0;
+    sourceHeight = 0,
+    keyboardInset = 0,
+    autoKbShiftY = 0,
+    kbUserPanned = false,
+    kbPanTimer = null;
+
+  function clearKbPan() {
+    if (kbPanTimer) {
+      clearTimeout(kbPanTimer);
+      kbPanTimer = null;
+    }
+    video.classList?.remove('kb-pan');
+  }
+
+  function startKbPan() {
+    clearKbPan();
+    video.classList?.add('kb-pan');
+    kbPanTimer = setTimeout(() => {
+      kbPanTimer = null;
+      video.classList?.remove('kb-pan');
+    }, 240);
+    kbPanTimer?.unref?.();
+  }
 
   function offset(start, viewLength, imageLength) {
     return imageLength <= viewLength
       ? (viewLength - imageLength) / 2
       : Math.max(viewLength - imageLength, Math.min(0, start));
+  }
+
+  function offsetY(start, viewLength, imageLength) {
+    if (imageLength <= viewLength) {
+      const centered = (viewLength - imageLength) / 2;
+      return keyboardInset > 0
+        ? Math.max(centered - keyboardInset, Math.min(centered, start))
+        : centered;
+    }
+    return Math.max(viewLength - imageLength - keyboardInset, Math.min(0, start));
   }
 
   let onChange = null;
@@ -20,7 +52,7 @@ export function createZoom(stage, video) {
     const width = baseWidth * scale;
     const height = baseHeight * scale;
     const x = offset(point.x - viewport.left - u * width, viewport.width, width);
-    const y = offset(point.y - viewport.top - v * height, viewport.height, height);
+    const y = offsetY(point.y - viewport.top - v * height, viewport.height, height);
     frame = { left: viewport.left + x, top: viewport.top + y, width, height };
     video.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) scale(' + scale + ')';
     if (scale > 1) {
@@ -78,17 +110,58 @@ export function createZoom(stage, video) {
     baseHeight = sourceHeight * fit;
     video.style.width = baseWidth + 'px';
     video.style.height = baseHeight + 'px';
+    clearKbPan();
     place(pixelRatio ? pixelRatio / (fit * dpr) : 1, u, v, center(next));
   }
 
   function zoomAt(requested, anchor, target = anchor) {
     if (!frame) return;
+    clearKbPan();
+    autoKbShiftY = 0;
+    kbUserPanned = keyboardInset > 0;
     place(
       requested,
       (anchor.x - frame.left) / frame.width,
       (anchor.y - frame.top) / frame.height,
       target,
     );
+  }
+
+  function setKeyboardInset(px, anchorClientY) {
+    const next = Math.max(0, Number(px) || 0);
+    const prev = keyboardInset;
+    if (next === prev && anchorClientY == null) return;
+    keyboardInset = next;
+    if (!frame || !viewport) return;
+
+    const curY = frame.top - viewport.top;
+    let targetTop = frame.top;
+    if (next === 0) {
+      if (prev > 0 && autoKbShiftY !== 0 && !kbUserPanned) {
+        targetTop = frame.top - autoKbShiftY;
+      }
+      autoKbShiftY = 0;
+      kbUserPanned = false;
+    } else {
+      if (prev === 0) {
+        autoKbShiftY = 0;
+        kbUserPanned = false;
+      }
+      if (!kbUserPanned && Number.isFinite(anchorClientY)) {
+        const safeBottom = viewport.top + viewport.height - next - 36;
+        if (anchorClientY > safeBottom) {
+          targetTop -= anchorClientY - safeBottom;
+        }
+      }
+    }
+    const nextY = offsetY(targetTop - viewport.top, viewport.height, frame.height);
+    if (Math.abs(nextY - curY) > 0.5) {
+      if (next > 0 && !kbUserPanned) {
+        autoKbShiftY += nextY - curY;
+      }
+      startKbPan();
+      place(scale, 0, 0, { x: frame.left, y: viewport.top + nextY });
+    }
   }
 
   const view = {
@@ -104,9 +177,18 @@ export function createZoom(stage, video) {
     get isZoomed() {
       return scale > 1;
     },
+    get keyboardInset() {
+      return keyboardInset;
+    },
     zoomAt,
+    setKeyboardInset,
     panBy(dx, dy) {
-      if (scale > 1) place(scale, 0, 0, { x: frame.left + dx, y: frame.top + dy });
+      if (frame && (scale > 1 || keyboardInset > 0)) {
+        clearKbPan();
+        autoKbShiftY = 0;
+        kbUserPanned = keyboardInset > 0;
+        place(scale, 0, 0, { x: frame.left + dx, y: frame.top + dy });
+      }
     },
     set onChange(fn) {
       onChange = fn;

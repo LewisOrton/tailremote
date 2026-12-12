@@ -86,6 +86,66 @@ static void testFallbackAdapterSingleShotGuard() {
     CHECK(!shouldRecreateForFallbackAdapter(false, false, true, false)); // unlocked desktop
 }
 
+static void testRuntimeNonSecureSoftwareGdiFallbackPolicy() {
+    CHECK(!shouldFallbackToSoftwareGdiOnDupError(false, false, DuplicationErrorKind::Permanent, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnDupError(true, true, DuplicationErrorKind::Permanent, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnDupError(true, false, DuplicationErrorKind::DeviceLost, true));
+
+    CHECK(shouldFallbackToSoftwareGdiOnDupError(true, false, DuplicationErrorKind::Permanent, false));
+    CHECK(shouldFallbackToSoftwareGdiOnDupError(true, false, DuplicationErrorKind::Permanent, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnDupError(true, false, DuplicationErrorKind::Transient, false));
+    CHECK(shouldFallbackToSoftwareGdiOnDupError(true, false, DuplicationErrorKind::Transient, true));
+
+    CHECK(!shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, false, false, false));
+    CHECK(shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, false, false, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, false, true, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, true, false, true));
+    CHECK(!shouldFallbackToSoftwareGdiOnFirstFrameTimeout(false, false, false, true));
+
+    uint64_t deadline = 0;
+    deadline = startDeadlineOnce(deadline, 1000, kDesktopFallbackGraceMs);
+    CHECK(deadline == 3000);
+    CHECK(!shouldFallbackBeforeWgcRetry(true, false, DuplicationErrorKind::Permanent, 1000 >= deadline));
+    deadline = startDeadlineOnce(deadline, 3000, kDesktopFallbackGraceMs);
+    CHECK(deadline == 3000);
+    CHECK(shouldFallbackBeforeWgcRetry(true, false, DuplicationErrorKind::Permanent, 3000 >= deadline));
+    CHECK(shouldFallbackBeforeWgcRetry(true, false, DuplicationErrorKind::Transient, 3000 >= deadline));
+    CHECK(!shouldFallbackBeforeWgcRetry(true, false, DuplicationErrorKind::DeviceLost, 3000 >= deadline));
+    CHECK(!shouldFallbackBeforeWgcRetry(true, true, DuplicationErrorKind::Permanent, 3000 >= deadline));
+
+    uint64_t timeoutDeadline = 0;
+    timeoutDeadline = startDeadlineOnce(timeoutDeadline, 5000, kDesktopFallbackGraceMs);
+    CHECK(!shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, false, false, 5000 >= timeoutDeadline));
+    timeoutDeadline = startDeadlineOnce(timeoutDeadline, 7000, kDesktopFallbackGraceMs);
+    CHECK(shouldFallbackToSoftwareGdiOnFirstFrameTimeout(true, false, false, 7000 >= timeoutDeadline));
+}
+
+static void testActiveStreamLivenessTimeout() {
+    ActiveStreamLivenessState state{};
+    CHECK(!isActiveStreamPeerTimedOut(state, 1000, false, 0, 0, 0));
+    CHECK(!isActiveStreamPeerTimedOut(state, 1000, true, 0, 0, 10));
+    CHECK(!isActiveStreamPeerTimedOut(state, 20000, true, 0, 0, 500));
+
+    CHECK(!isActiveStreamPeerTimedOut(state, 21000, true, 1, 1, 510));
+    CHECK(!isActiveStreamPeerTimedOut(state, 25000, true, 2, 2, 600));
+    CHECK(!isActiveStreamPeerTimedOut(state, 32000, true, 3, 3, 700));
+
+    CHECK(!isActiveStreamPeerTimedOut(state, 45000, true, 3, 3, 700));
+    CHECK(!isActiveStreamPeerTimedOut(state, 52000, true, 3, 3, 705));
+
+    CHECK(!isActiveStreamPeerTimedOut(state, 52500, true, 3, 4, 710));
+    CHECK(!isActiveStreamPeerTimedOut(state, 60499, true, 3, 4, 800));
+
+    CHECK(isActiveStreamPeerTimedOut(state, 60500, true, 3, 4, 801));
+
+    ActiveStreamLivenessState paused{};
+    CHECK(!isActiveStreamPeerTimedOut(paused, 1000, true, 1, 1, 10));
+    CHECK(!isActiveStreamPeerTimedOut(paused, 2000, true, 1, 1, 11));
+    CHECK(!isActiveStreamPeerTimedOut(paused, 9000, true, 1, 1, 11));
+    CHECK(!isActiveStreamPeerTimedOut(paused, 16999, true, 1, 1, 12));
+    CHECK(isActiveStreamPeerTimedOut(paused, 17000, true, 1, 1, 13));
+}
+
 int main() {
     testClassifyDuplicationError();
     testDuplicateOutput1AndRefreshPolicy();
@@ -93,6 +153,8 @@ int main() {
     testSecureGdiFallbackSecurityBoundaryAndGrace();
     testFirstFrameStarvationTimeoutPolicy();
     testFallbackAdapterSingleShotGuard();
+    testRuntimeNonSecureSoftwareGdiFallbackPolicy();
+    testActiveStreamLivenessTimeout();
     std::printf("PASS test_capture_policy (%d checks)\n", g_checks);
     return 0;
 }

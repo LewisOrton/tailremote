@@ -15,11 +15,104 @@ bool peerRelayInfo(const Peer &peer, std::string &regionOut) {
     return true;
 }
 
+static std::optional<int64_t> parseRfc3339FileTimeSec(std::string_view s) {
+    if (s.size() < 20 || s[4] != '-' || s[7] != '-' ||
+        (s[10] != 'T' && s[10] != 't' && s[10] != ' ') || s[13] != ':' || s[16] != ':')
+        return std::nullopt;
+    auto num = [&](size_t i, size_t len, int &out) -> bool {
+        if (i + len > s.size()) return false;
+        int v = 0;
+        for (size_t k = 0; k < len; ++k) {
+            char c = s[i + k];
+            if (c < '0' || c > '9') return false;
+            v = v * 10 + (c - '0');
+        }
+        out = v;
+        return true;
+    };
+    int year = 0, mon = 0, day = 0, hour = 0, min = 0, sec = 0;
+    if (!num(0, 4, year) || year < 2000 ||
+        !num(5, 2, mon) || mon < 1 || mon > 12 ||
+        !num(8, 2, day) || day < 1 || day > 31 ||
+        !num(11, 2, hour) || hour < 0 || hour > 23 ||
+        !num(14, 2, min) || min < 0 || min > 59 ||
+        !num(17, 2, sec) || sec < 0 || sec > 60)
+        return std::nullopt;
+    size_t idx = 19;
+    if (idx < s.size() && s[idx] == '.') {
+        ++idx;
+        while (idx < s.size() && s[idx] >= '0' && s[idx] <= '9') ++idx;
+    }
+    int64_t tzOffset = 0;
+    if (idx >= s.size()) return std::nullopt;
+    if (s[idx] == 'Z' || s[idx] == 'z') {
+        ++idx;
+    } else if (s[idx] == '+' || s[idx] == '-') {
+        int sign = (s[idx] == '+') ? 1 : -1;
+        int tzh = 0, tzm = 0;
+        if (idx + 6 > s.size() || s[idx + 3] != ':' || !num(idx + 1, 2, tzh) || !num(idx + 4, 2, tzm))
+            return std::nullopt;
+        tzOffset = int64_t(sign) * (int64_t(tzh) * 3600 + int64_t(tzm) * 60);
+        idx += 6;
+    } else {
+        return std::nullopt;
+    }
+    if (idx != s.size()) return std::nullopt;
+    SYSTEMTIME st{};
+    st.wYear = WORD(year);
+    st.wMonth = WORD(mon);
+    st.wDay = WORD(day);
+    st.wHour = WORD(hour);
+    st.wMinute = WORD(min);
+    st.wSecond = WORD(std::min(sec, 59));
+    FILETIME ft{};
+    if (!SystemTimeToFileTime(&st, &ft)) return std::nullopt;
+    ULARGE_INTEGER uli{};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    return int64_t(uli.QuadPart / 10000000ULL) - tzOffset;
+}
+
+static std::wstring formatOfflineSubtitle(const Peer &peer) {
+    std::wstring base = T(tv::i18n::Key::DeviceOffline);
+    auto parsed = parseRfc3339FileTimeSec(peer.lastSeen);
+    if (!parsed) return base;
+    FILETIME nowFt{};
+    GetSystemTimeAsFileTime(&nowFt);
+    ULARGE_INTEGER nowUli{};
+    nowUli.LowPart = nowFt.dwLowDateTime;
+    nowUli.HighPart = nowFt.dwHighDateTime;
+    int64_t nowSec = int64_t(nowUli.QuadPart / 10000000ULL);
+    int64_t elapsed = std::max<int64_t>(0, nowSec - *parsed);
+    std::wstring rel;
+    if (elapsed < 60) {
+        rel = T(tv::i18n::Key::TimeJustNow);
+    } else if (elapsed < 3600) {
+        rel = tv::i18n::format(T(tv::i18n::Key::TimeMinAgoFmt), L"{n}", std::to_wstring(elapsed / 60));
+    } else if (elapsed < 86400) {
+        rel = tv::i18n::format(T(tv::i18n::Key::TimeHourAgoFmt), L"{n}", std::to_wstring(elapsed / 3600));
+    } else {
+        rel = tv::i18n::format(T(tv::i18n::Key::TimeDayAgoFmt), L"{n}", std::to_wstring(elapsed / 86400));
+    }
+    return base + L" \u00B7 " + rel;
+}
+
 static std::wstring peerActionLabel(const Peer &peer) {
     if (!peer.available) {
-        return peer.canWake ? T(tv::i18n::Key::DeviceWakeBtn) : T(tv::i18n::Key::DeviceOffline);
+        return T(tv::i18n::Key::DeviceWakeBtn);
     }
     return (!stalePeers && peer.viewing) ? T(tv::i18n::Key::DeviceShowBtn) : T(tv::i18n::Key::DeviceConnectBtn);
+}
+
+static float peerActionButtonWidth(int rowWidthPx) {
+    float maxLabelW = 0.0f;
+    for (tv::i18n::Key k : {tv::i18n::Key::DeviceConnectBtn, tv::i18n::Key::DeviceShowBtn,
+                            tv::i18n::Key::DeviceWakeBtn}) {
+        maxLabelW = std::max(maxLabelW, measureTextWidth(T(k), fmtSemiBold.Get()));
+    }
+    const float qrOuterW = pxf(88.0f);
+    const float measuredBtnW = maxLabelW + pxf(24.0f);
+    return std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(rowWidthPx) * 0.45f));
 }
 
 std::wstring peerRelaySubtitle(const Peer &peer, std::string &relayTagOut) {
@@ -65,11 +158,7 @@ RECT peerRelayLinkRect(size_t index) {
     if (bw <= 0)
         return {};
 
-    auto connectLabel = peerActionLabel(peers[index]);
-    float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-    float qrOuterW = pxf(86.0f);
-    float measuredBtnW = labelW + pxf(24.0f);
-    float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
+    float btnW = peerActionButtonWidth(bw);
     float btnX = float(bw) - pxf(15.0f) - btnW;
 
     const float baseX = pxf(60.0f);
@@ -114,14 +203,11 @@ RECT peerNameRect(size_t index) {
     if (bw <= 0)
         return {};
 
-    auto connectLabel = peerActionLabel(peer);
-    float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-    float qrOuterW = pxf(86.0f);
-    float measuredBtnW = labelW + pxf(24.0f);
-    float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
-    float btnX = float(bw) - pxf(15.0f) - btnW;
+    const bool hasAction = peer.available || peer.canWake;
+    float btnW = peerActionButtonWidth(bw);
+    float rightEdge = hasAction ? (float(bw) - pxf(15.0f) - btnW) : (float(bw) - pxf(15.0f));
 
-    float nameW = std::max(pxf(60.0f), btnX - pxf(72.0f));
+    float nameW = std::max(pxf(60.0f), rightEdge - pxf(72.0f));
     float textW = std::min(measureTextWidth(peer.name, fmtPeer.Get()), nameW);
     if (textW <= 0.0f)
         return {};
@@ -319,19 +405,13 @@ static void drawControl(int id) {
             auto *tf = fmtMono ? fmtMono.Get() : fmtSmall.Get();
             drawText(controls[FooterVersion].text, tf, pxf(6.0f), 0.0f, float(bw) - pxf(12.0f), float(bh), hot ? ink : muted);
         }
-    } else if (id == LangMenu) {
-        if (hot || pressed) {
-            float pillH = float(bh) - pxf(1.0f);
-            fillRoundRect(0.0f, pxf(0.5f), float(bw), pillH, pillH * 0.5f, pressed ? tint : btnHover, line, 0.0f, 0.0f);
-        }
-        drawGlobeIcon(float(bw) * 0.5f, float(bh) * 0.5f, pxf(6.2f), (hot || pressed) ? ink : muted);
     } else if (id == Login || id == RemoteUnlock) {
         bool checked = id == Login ? model.login : model.remoteUnlock;
         float cbSize = pxf(15.0f);
         float cbY = (float(bh) - cbSize) * 0.5f;
         drawCheckbox(pxf(2.0f), cbY, cbSize, checked, hot, enabled);
         drawText(controls[id].text, fmtRegular.Get(), cbSize + pxf(8.0f), 0.0f,
-                 float(bw) - cbSize - pxf(10.0f), float(bh), enabled ? muted : line);
+                 float(bw) - cbSize - pxf(8.0f), float(bh), enabled ? muted : line);
     } else if (id >= FirstPeer) {
         size_t index = id - FirstPeer;
         if (hot || pressed)
@@ -348,35 +428,35 @@ static void drawControl(int id) {
         const std::wstring fbKey = peerFeedbackKey(peer);
         const auto fbIt = peerWakeFeedback.find(fbKey);
         const bool hasWakeFeedback = isOffline && fbIt != peerWakeFeedback.end() && GetTickCount64() < fbIt->second.expiresAt;
-        auto connectLabel = peerActionLabel(peer);
-        float labelW = measureTextWidth(connectLabel, fmtSemiBold.Get());
-        float qrOuterW = pxf(86.0f);
-        float measuredBtnW = labelW + pxf(24.0f);
-        float btnW = std::min(std::max(measuredBtnW, qrOuterW), std::max(qrOuterW, float(bw) * 0.45f));
+        const bool hasAction = !isOffline || peer.canWake;
+        auto connectLabel = hasAction ? peerActionLabel(peer) : std::wstring();
+        float labelW = hasAction ? measureTextWidth(connectLabel, fmtSemiBold.Get()) : 0.0f;
+        float btnW = peerActionButtonWidth(bw);
         float btnH = pxf(28.0f);
         float btnX = float(bw) - pxf(15.0f) - btnW, btnY = (float(bh) - btnH) * 0.5f;
+        float textRight = hasAction ? btnX : (float(bw) - pxf(15.0f));
 
         float iconSize = pxf(34.0f);
         float iconY = (float(bh) - iconSize) * 0.5f;
         drawLaptopTile(pxf(14.0f), iconY, iconSize, iconSize, pxf(9.0f), isOffline, peer.deviceType == "desktop");
-        float nameW = std::max(pxf(60.0f), btnX - pxf(72.0f));
+        float nameW = std::max(pxf(60.0f), textRight - pxf(72.0f));
         drawText(peer.name, fmtPeer.Get(), pxf(60.0f), pxf(8.0f), nameW, pxf(22.0f), ink);
         if (isCopied) {
             drawText(T(tv::i18n::Key::BtnCopied), fmtSmall.Get(),
-                     pxf(60.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(72.0f)), pxf(18.0f), good);
+                     pxf(60.0f), pxf(29.0f), std::max(pxf(50.0f), textRight - pxf(72.0f)), pxf(18.0f), good);
         } else if (hasWakeFeedback) {
             float dotR = pxf(3.0f);
             COLORREF fbColor = fbIt->second.isError ? warnOrange : good;
             auto dotBr = makeBrush(fbColor);
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pxf(63.0f), pxf(38.0f)), dotR, dotR), dotBr.Get());
             drawText(fbIt->second.text, fmtSmall.Get(),
-                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(83.0f)), pxf(18.0f), fbColor);
+                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), textRight - pxf(83.0f)), pxf(18.0f), fbColor);
         } else if (isOffline) {
             float dotR = pxf(3.0f);
             auto dotBr = makeBrush(muted);
             rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(pxf(63.0f), pxf(38.0f)), dotR, dotR), dotBr.Get());
-            drawText(T(tv::i18n::Key::DeviceOffline), fmtSmall.Get(),
-                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), btnX - pxf(83.0f)), pxf(18.0f), muted);
+            drawText(formatOfflineSubtitle(peer), fmtSmall.Get(),
+                     pxf(71.0f), pxf(29.0f), std::max(pxf(50.0f), textRight - pxf(83.0f)), pxf(18.0f), muted);
         } else if (stalePeers) {
             float dotR = pxf(3.0f);
             auto dotBr = makeBrush(muted);
@@ -442,13 +522,8 @@ static void drawControl(int id) {
             }
         }
 
-        const bool isConnecting = isOffline ? (wakingPeers.count(fbKey) != 0) : isPeerConnecting(peers[index].dns);
-        if (isOffline && !peer.canWake) {
-            COLORREF pillBg = darkMode ? RGB(36, 40, 48) : RGB(242, 243, 246);
-            fillRoundRect(btnX, btnY, btnW, btnH, pxf(8.0f), pillBg, line, 1.0f, 1.0f);
-            float startX = btnX + (btnW - labelW) * 0.5f;
-            drawText(connectLabel, fmtSemiBold.Get(), startX, btnY, labelW + pxf(2.0f), btnH, muted);
-        } else {
+        if (hasAction) {
+            const bool isConnecting = isOffline ? (wakingPeers.count(fbKey) != 0) : isPeerConnecting(peers[index].dns);
             const bool secondaryBtn = isViewing || isOffline;
             COLORREF btnFg = secondaryBtn ? ink : accentText;
             if (secondaryBtn) {
@@ -731,7 +806,7 @@ void paint() {
 
         fillRoundRect(pxf(float((width - 178) / 2 + 2) + 88 * tabAnim), pxf(13), pxf(86), pxf(22), pxf(6),
                       segSelected, line, highContrast ? 1.f : darkMode ? .85f : .45f);
-        for (int id : {StatusLabel, LangMenu, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
+        for (int id : {StatusLabel, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, FooterVersion, RemoteUnlock, Login})
             drawControl(id);
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
             discardPanelTarget();

@@ -487,6 +487,17 @@ enum TailRemoteCLI {
                 out("Version:  \(version)")
             }
         }
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        let osStr = "\(osVer.majorVersion).\(osVer.minorVersion).\(osVer.patchVersion)"
+        #if arch(arm64)
+        let arch = "arm64"
+        #elseif arch(x86_64)
+        let arch = "x86_64"
+        #else
+        let arch = "unknown"
+        #endif
+        let codecList = (status["codecs"] as? [String] ?? []).joined(separator: ",")
+        out("Host:     macOS \(osStr) (\(arch)), codecs=\(codecList.isEmpty ? "none" : codecList)")
         out("Status:   \(ready ? "Ready" : "Action required")")
         out("URL:      \(url ?? "(unavailable)")")
         if directEnabled {
@@ -507,6 +518,12 @@ enum TailRemoteCLI {
             out("Sessions: \(connections)")
         } else {
             out("Sessions: none")
+        }
+        if let lastErr = str(status, "lastSessionError") {
+            out("LastError: \(lastErr)")
+        }
+        if let dispErr = str(status, "displayError") {
+            out("DisplayErr: \(dispErr)")
         }
         if includePeers {
             let peers = discoverPeerLines()
@@ -580,6 +597,8 @@ enum TailRemoteCLI {
         if let path = str(session, "networkPath") { meta.append(path) }
         else if isDirect { meta.append("direct") }
         if let state = str(session, "connectionState") { meta.append(state) }
+        if let ice = str(session, "iceState"), ice != "connected" { meta.append("ice=\(ice)") }
+        if session["framesEncoded"] is NSNumber { meta.append("frames=\(intVal(session, "framesEncoded"))") }
         if !meta.isEmpty { return meta.joined(separator: ", ") }
         return str(session, "id") ?? "active"
     }

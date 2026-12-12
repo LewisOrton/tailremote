@@ -1,4 +1,5 @@
 #pragma once
+#include "CapturePolicy.h"
 #include "Input.h"
 #include "Loopback.h"
 #include "RtcMedia.h"
@@ -92,12 +93,15 @@ private:
     std::atomic_bool dcOpen_{false};
     std::atomic<uint64_t> connectedAtMs_{0};
     std::atomic<uint64_t> lastKeyframeReqMs_{0};
+    std::atomic<uint64_t> peerEventCount_{0};
     bool timerPeriodActive_ = false;
     std::atomic<int> maxBitrateAtomic_{25000000};
     std::atomic<int> lastTargetBitrate_{4000000};
     mutable std::mutex negotiation_;
     std::mutex videoMutex_;
     mutable std::mutex displayIdMutex_;
+    mutable std::mutex livenessMutex_;
+    mutable ActiveStreamLivenessState liveness_;
     std::string displayId_;
 };
 } // namespace tv

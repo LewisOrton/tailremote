@@ -270,7 +270,7 @@ final class PlatformDisplays {
         }
 
         guard let target = PlatformDisplayMode.matching(on: id, current: current, width: width, height: height, hiDPI: hiDPI) else {
-            throw PlatformError("This display does not offer \(width) × \(height) at \(hiDPI ? 2 : 1)× with a compatible refresh rate. Use a virtual display for this size.", status: 422)
+            throw PlatformError("Unsupported display mode", status: 422)
         }
         if target.ioDisplayModeID == current.ioDisplayModeID { return }
         // The physical change lasts for the login session, including restarts.
@@ -337,12 +337,18 @@ final class PlatformDisplays {
         let virtual = id == monitor?.displayID
         let name = name ?? NSScreen.screens.first { $0.platformDisplayID == id }?.localizedName
         let swap = PlatformDisplayMode.swapsAxes(display: id, mode: mode)
-        return ["id": key, "name": name ?? (virtual ? "TailRemote Display" : "Display"),
-                "width": swap ? mode.height : mode.width, "height": swap ? mode.width : mode.height,
-                "pixelWidth": swap ? mode.pixelHeight : mode.pixelWidth,
-                "pixelHeight": swap ? mode.pixelWidth : mode.pixelHeight, "refreshRate": mode.refreshRate,
-                "primary": id == CGMainDisplayID(), "isVirtual": virtual,
-                "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false]
+        var info: [String: Any] = [
+            "id": key, "name": name ?? (virtual ? "TailRemote Display" : "Display"),
+            "width": swap ? mode.height : mode.width, "height": swap ? mode.width : mode.height,
+            "pixelWidth": swap ? mode.pixelHeight : mode.pixelWidth,
+            "pixelHeight": swap ? mode.pixelWidth : mode.pixelHeight, "refreshRate": mode.refreshRate,
+            "primary": id == CGMainDisplayID(), "isVirtual": virtual,
+            "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false,
+        ]
+        if !virtual {
+            info["modes"] = PlatformDisplayMode.compatibleModes(on: id, current: mode)
+        }
+        return info
     }
 
     func list() -> [[String: Any]] {

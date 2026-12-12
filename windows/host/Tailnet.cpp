@@ -136,7 +136,6 @@ TailnetResult readTailnet() {
         if (!domain.empty()) out.net.certDomains.push_back(std::move(domain));
     });
     state["Peer"].forEachObject([&](std::string_view, JsonVal node) {
-        if (!node.boolean("Online", false)) return;
         auto name = node.str("DNSName");
         if (name.ends_with('.')) name.pop_back();
         TailnetPeer peer;
@@ -146,6 +145,8 @@ TailnetResult readTailnet() {
         peer.os = node.str("OS");
         peer.curAddr = node.str("CurAddr");
         peer.relay = node.str("Relay");
+        peer.lastSeen = node.str("LastSeen");
+        peer.online = node.boolean("Online", false);
         peer.active = node.boolean("Active", false);
         node["TailscaleIPs"].forEachArray([&](JsonVal ip) {
             if (ip.isString()) peer.ips.push_back(ip.str());

@@ -81,6 +81,7 @@ VideoPipeline::VideoPipeline(Display display,
                 std::vector<std::string> failed;
                 int openedFps = 0;
                 int appliedBitrate = 0;
+                bool encoderIsSoftware = false;
 
                 if (pendingSwitch) {
                     const int initFps = std::max(1, stats->captureFps.load(std::memory_order_relaxed));
@@ -88,8 +89,11 @@ VideoPipeline::VideoPipeline(Display display,
                     std::string switchErr;
                     desktop = Desktop::create(*pendingSwitch, &switchErr);
                     if (desktop) {
-                        encoder = selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
-                                                initFps, initRate, implementation, failed, &switchErr, h264Profile);
+                        encoder = desktop->texture()
+                            ? selectEncoder(desktop->texture(), pendingSwitch->vendor, codec,
+                                            initFps, initRate, implementation, failed, &switchErr, h264Profile)
+                            : selectSoftwareEncoder(desktop->width(), desktop->height(), codec,
+                                                    initFps, initRate, implementation, failed, &switchErr, h264Profile);
                     }
                     if (!desktop || !encoder) {
                         {
@@ -106,6 +110,7 @@ VideoPipeline::VideoPipeline(Display display,
                     }
                     openedFps = initFps;
                     appliedBitrate = initRate;
+                    encoderIsSoftware = (desktop->texture() == nullptr);
                     {
                         std::lock_guard lk(switchMutex_);
                         if (cancelledSeq_ >= pendingSeq) {
@@ -186,6 +191,7 @@ VideoPipeline::VideoPipeline(Display display,
                             lastCaptureMode = captureMode;
                             std::lock_guard lock(stats->mutex);
                             stats->capture = captureMode;
+                            stats->colorConvert = desktop->colorConvertMode();
                         }
                         const bool embedded = desktop->cursorEmbedded();
                         if (embedded != lastCursorEmbedded) {
@@ -217,7 +223,7 @@ VideoPipeline::VideoPipeline(Display display,
                         if (valid && (changed || kfPending || now - lastSent >= stillInterval())) {
                             const int rate = std::max(300000, targetBitrate_.load(std::memory_order_relaxed));
                             bool key = stats->forceKeyFrame.exchange(false, std::memory_order_acq_rel);
-                            if (encoder && openedFps != fps) {
+                            if (encoder && (openedFps != fps || encoderIsSoftware != desktop->isSoftwareCapture())) {
                                 encoder.reset();
                                 failed.clear();
                             }
@@ -225,13 +231,17 @@ VideoPipeline::VideoPipeline(Display display,
                             std::string encErr;
                             bool encOk = true;
                             if (!encoder) {
-                                encoder = selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
-                                                        fps, rate, implementation, failed, &encErr, h264Profile);
+                                encoder = desktop->texture()
+                                    ? selectEncoder(desktop->texture(), currentDisplay.vendor, codec,
+                                                    fps, rate, implementation, failed, &encErr, h264Profile)
+                                    : selectSoftwareEncoder(desktop->width(), desktop->height(), codec,
+                                                            fps, rate, implementation, failed, &encErr, h264Profile);
                                 if (!encoder) {
                                     encOk = false;
                                 } else {
                                     openedFps = fps;
                                     appliedBitrate = rate;
+                                    encoderIsSoftware = (desktop->texture() == nullptr);
                                     key = true;
                                     std::lock_guard lock(stats->mutex);
                                     stats->backend = implementation;
@@ -250,13 +260,17 @@ VideoPipeline::VideoPipeline(Display display,
                             if (encOk) {
                                 const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(now - epoch).count();
                                 const uint32_t rtpTs90k = static_cast<uint32_t>((static_cast<uint64_t>(elapsedUs) * 90ULL) / 1000ULL);
-                                encOk = encoder->encode(desktop->texture(), rtpTs90k, key, [&](const EncodedPacket& p) {
+                                const bool isStaticSettle = !changed && !key;
+                                auto onEncoded = [&](const EncodedPacket& p) {
                                     if (onPacket) onPacket(p, static_cast<uint32_t>(p.pts));
                                     std::lock_guard lock(stats->mutex);
                                     stats->targetBitrate = appliedBitrate;
                                     stats->frames++;
                                     stats->seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - encStart).count();
-                                }, &encErr);
+                                };
+                                encOk = desktop->texture()
+                                    ? encoder->encode(desktop->texture(), rtpTs90k, key, onEncoded, &encErr, isStaticSettle)
+                                    : encoder->encodeNv12(desktop->nv12Data(), rtpTs90k, key, onEncoded, &encErr, isStaticSettle);
                             }
 
                             if (encOk) {
@@ -281,14 +295,20 @@ VideoPipeline::VideoPipeline(Display display,
                         }
 
                         if (encoded) {
-                            next = std::max(next + frameInterval, std::chrono::steady_clock::now());
-                            std::unique_lock lk(switchMutex_);
-                            switchCv_.wait_until(lk, next, [&] {
-                                return stop.stop_requested() || pendingDisplay_.has_value();
-                            });
-                            if (pendingDisplay_) {
-                                switchRequested = true;
-                                break;
+                            const auto afterEncode = std::chrono::steady_clock::now();
+                            const auto targetNext = changed
+                                ? (now + frameInterval)
+                                : (next + frameInterval);
+                            next = std::max(targetNext, afterEncode);
+                            if (next > afterEncode) {
+                                std::unique_lock lk(switchMutex_);
+                                switchCv_.wait_until(lk, next, [&] {
+                                    return stop.stop_requested() || pendingDisplay_.has_value();
+                                });
+                                if (pendingDisplay_) {
+                                    switchRequested = true;
+                                    break;
+                                }
                             }
                         } else if (std::chrono::steady_clock::now() - beforeCapture < std::chrono::milliseconds(1)) {
                             next = std::chrono::steady_clock::now() + std::min(frameInterval, std::chrono::microseconds(16000));

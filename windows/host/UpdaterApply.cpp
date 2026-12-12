@@ -1,5 +1,6 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
+#include "Firewall.h"
 #include "HttpClient.h"
 #include "I18n.h"
 #include "WinFs.h"
@@ -273,9 +274,7 @@ bool isAuthenticodeSigned(const std::wstring& filePath) {
         return status;
     };
 
-    // Omit WTD_SAFER_FLAG: SAFER only handles PE executables and rejects .cat catalog files with TRUST_E_NOSIGNATURE.
-    // Try cache-only first for speed; if a fresh Windows install lacks the intermediate/root CA (e.g. SignPath / EV),
-    // retry once allowing Windows Automatic Root Update / AIA retrieval.
+    // Verify signature without WTD_SAFER_FLAG; try cache-only first, then allow AIA/root retrieval.
     LONG status = verifyWithFlags(WTD_CACHE_ONLY_URL_RETRIEVAL);
     if (status == CERT_E_UNTRUSTEDROOT || status == CERT_E_CHAINING) {
         status = verifyWithFlags(0);
@@ -449,6 +448,7 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
 
     bool serviceWasRunning = stopTailRemoteServiceIfRunning();
     bool ok = copyDirectoryWithRetry(sourceDir, targetDir);
+    if (ok) ensureFirewallRules(fs::join(targetDir, L"TailRemote.exe"));
 
     if (serviceWasRunning) {
         startTailRemoteService();

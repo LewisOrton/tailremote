@@ -14,6 +14,7 @@ final class HostController {
     }()
     let displays = PlatformDisplays()
     let transfer = PlatformTransfer()
+    let dropProbe = DropTargetProbe()
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
     var networkError: String?
@@ -36,12 +37,6 @@ final class HostController {
         transfer.onClipboardEvent = { [weak engine] json in
             engine?.broadcast(json)
         }
-        AppLanguage.shared.onLanguageChanged = { [weak engine] lang in
-            if let data = try? JSONSerialization.data(withJSONObject: ["type": "host-language", "language": lang]),
-               let json = String(data: data, encoding: .utf8) {
-                engine?.broadcast(json)
-            }
-        }
         AppUpdater.shared.onStateChanged = { [weak engine] update in
             if let data = try? JSONSerialization.data(withJSONObject: ["type": "host-update-state", "update": update]),
                let json = String(data: data, encoding: .utf8) {
@@ -54,7 +49,7 @@ final class HostController {
     private func scheduleDisplayRestore() {
         restoreTask?.cancel()
         restoreTask = Task { [weak self] in
-            // Grace period so page refreshes and mode-change reconnects do not flicker the monitor.
+            // Virtual display teardown grace period.
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled, let self, self.media.sessionCount == 0 else { return }
             await self.displays.restorePhysicalModes()
@@ -141,7 +136,6 @@ final class HostController {
                     "service": "tailremote",
                     "name": deviceName,
                     "deviceType": Self.localDeviceType,
-                    "language": AppLanguage.shared.resolvedCode,
                     "viewing": media.hasViewer(address: req.clientIP),
                 ]
                 if !req.direct {
@@ -159,7 +153,6 @@ final class HostController {
                 var status: [String: Any] = [
                     "name": deviceName,
                     "platform": "macos",
-                    "language": AppLanguage.shared.resolvedCode,
                     "url": access?.url.absoluteString as Any,
                     "sameDevice": req.local || (!req.direct && req.clientIP.map { access?.addresses.contains($0) == true } == true),
                     "networkError": networkError as Any, "displayError": displayError as Any,
@@ -366,6 +359,27 @@ final class HostController {
             case ("DELETE", let p) where p.hasPrefix("/api/sessions/"):
                 media.close(sessionID: String(p.dropFirst("/api/sessions/".count)))
                 response = [:] as [String: String]
+            case ("GET", "/api/drop-target"), ("POST", "/api/drop-target"):
+                let x: Double?, y: Double?, displayParam: String?
+                if req.method == "POST" {
+                    let payload = try JSONObject.decode(req.body)
+                    x = JSONObject.double(payload, "x")
+                    y = JSONObject.double(payload, "y")
+                    displayParam = payload["display"] as? String
+                } else {
+                    x = req.query["x"].flatMap(Double.init)
+                    y = req.query["y"].flatMap(Double.init)
+                    displayParam = req.query["display"]
+                }
+                guard let normX = x, let normY = y, normX.isFinite, normY.isFinite else {
+                    throw PlatformError("Supply finite x and y coordinates.", status: 400)
+                }
+                let displayID = displayParam.flatMap { displays.resolve($0) } ?? CGMainDisplayID()
+                let probed = await dropProbe.probe(normX: normX, normY: normY, displayID: displayID)
+                if probed.kind == "folder", let folderPath = probed.path {
+                    transfer.registerProbedFolder(folderPath)
+                }
+                response = probed.jsonObject
             case ("GET", "/api/clipboard"):
                 response = ["text": transfer.clipboardText()]
             case ("POST", "/api/clipboard"):
@@ -374,12 +388,21 @@ final class HostController {
                 let text = payload["text"] as? String
                 if html != nil || text != nil {
                     try transfer.setClipboardContent(text: text, html: html)
+                    response = [:] as [String: String]
                 } else if let files = payload["files"] as? [String] {
                     try transfer.setClipboardFiles(files)
+                    if payload["paste"] as? Bool == true,
+                       let normX = JSONObject.double(payload, "x"),
+                       let normY = JSONObject.double(payload, "y"),
+                       normX.isFinite, normY.isFinite {
+                        let displayID = (payload["display"] as? String).flatMap { displays.resolve($0) } ?? CGMainDisplayID()
+                        response = ["pasted": await dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)]
+                    } else {
+                        response = [:] as [String: String]
+                    }
                 } else {
                     throw PlatformError("Expected clipboard text, html, or files.", status: 400)
                 }
-                response = [:] as [String: String]
             case ("POST", "/api/displays"):
                 let v = try JSONObject.decode(req.body)
                 guard let width = JSONObject.int(v, "width"),
@@ -435,10 +458,11 @@ final class HostController {
         guard !localLANs.isEmpty else { return [] }
         let cached = WakeOnLAN.loadCachedPeers()
         guard !cached.isEmpty else { return [] }
-        let onlineIDs = (access?.peers ?? []).filter(\.Online).map(\.ID)
+        let peersByID = Dictionary(uniqueKeysWithValues: (access?.peers ?? []).map { ($0.ID, $0) })
         return cached.values
             .compactMap { entry -> [String: Any]? in
-                guard !onlineIDs.contains(entry.id) else { return nil }
+                let node = peersByID[entry.id]
+                guard node?.Online != true else { return nil }
                 guard let matched = entry.lan.first(where: {
                     WakeOnLAN.matchesSubnet(interfaces: localLANs, subnet: $0.subnet, ip: $0.ip)
                 }) else { return nil }
@@ -450,6 +474,9 @@ final class HostController {
                     "subnet": matched.subnet
                 ]
                 if let dt = entry.deviceType, !dt.isEmpty { item["deviceType"] = dt }
+                if let rawLastSeen = node?.LastSeen, PeerDiscovery.parseRFC3339(rawLastSeen) != nil {
+                    item["lastSeen"] = rawLastSeen
+                }
                 return item
             }
             .insertionSorted {

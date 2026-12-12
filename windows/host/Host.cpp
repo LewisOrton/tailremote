@@ -2,6 +2,7 @@
 #include "Host.h"
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "Firewall.h"
 #include "Service.h"
 #include "VirtualDisplay.h"
 #include "WinFs.h"
@@ -70,7 +71,7 @@ using namespace host_detail;
 namespace {
 void replyAuthError(Res& res, std::string_view msg, int status) {
     auto doc = MutJsonDoc::object();
-    doc.root().set("error", msg).set("authRequired", true).set("language", resolvedLanguage());
+    doc.root().set("error", msg).set("authRequired", true);
     reply(res, doc, status);
 }
 bool originMatches(const std::string& actual, const std::string& expected) {
@@ -109,8 +110,7 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
     }
     if (peerPid == 0) return false;
 
-    // Query SCM first: non-elevated processes can read the running Tailscale service PID,
-    // whereas OpenProcessToken on NT AUTHORITY\SYSTEM's tailscaled.exe fails with ACCESS_DENIED.
+    // Query SCM for the running Tailscale service PID first.
     DWORD servicePid = 0;
     if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
         if (SC_HANDLE svc = OpenServiceW(scm, L"Tailscale", SERVICE_QUERY_STATUS)) {
@@ -129,11 +129,7 @@ bool isLoopbackPeerSystemTailscaled(int clientPort, int serverPort) {
 
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, peerPid);
     if (!proc) {
-        // Tailscale 1.104+ on Windows runs Serve in a LocalSystem `tailscaled.exe /subproc`
-        // worker child of the SCM service. Only fall back to the process snapshot when
-        // OpenProcess fails with ERROR_ACCESS_DENIED (so a same-user process named
-        // tailscaled.exe cannot spoof a recycled parent PID: OpenProcess succeeds on it
-        // and the WinLocalSystemSid check below rejects it).
+        // Match LocalSystem tailscaled.exe child workers of the SCM service PID.
         if (GetLastError() != ERROR_ACCESS_DENIED || servicePid == 0) return false;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snap == INVALID_HANDLE_VALUE) return false;
@@ -530,6 +526,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
 
         registerCommonRoutes(*srv, true);
 
+        if (!test && !options) ensureFirewallRules();
         if (!srv->bind_to_port(options ? "127.0.0.1" : "0.0.0.0", next.port)) {
             std::string err = "Could not bind Direct Network port " + std::to_string(next.port);
             if (applyErr) *applyErr = err;
@@ -537,7 +534,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             directError = err;
             return false;
         }
-        // Persist before tearing down the old listener so save failure cleanly rolls back `srv`.
+        // Persist configuration before stopping the previous listener.
         if (persist && !saveDirectConfig(next, applyErr)) {
             srv->stop();
             return false;
@@ -605,6 +602,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
                 }
                 if (p.latencyMs) row.set("latencyMs", *p.latencyMs);
                 if (!p.networkPath.empty()) row.set("networkPath", p.networkPath);
+                if (!p.lastSeen.empty()) row.set("lastSeen", p.lastSeen);
             }
             res.set_header("X-Discovery-Complete", complete ? "1" : "0");
             reply(res, outDoc);
@@ -665,27 +663,12 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
         auto bodyDoc = parseBody(r.body);
         if (!bodyDoc) return replyError(res, "Invalid JSON body", 400);
         auto body = bodyDoc.root();
-        const bool langChanged = body.isObject() && body.contains("language");
         std::string saveErr;
         if (!saveSettings(body, &saveErr)) {
             return replyError(res, saveErr.empty() ? "Could not save settings" : saveErr, 400);
         }
-        const std::string resolved = resolvedLanguage();
-        if (langChanged) {
-            auto msgDoc = MutJsonDoc::object();
-            msgDoc.root().set("type", "host-language").set("language", resolved);
-            const std::string msg = msgDoc.dump();
-            std::vector<std::shared_ptr<Session>> targets;
-            {
-                std::lock_guard lock(mutex);
-                targets.reserve(sessions.size());
-                for (const auto& [k, active] : sessions) targets.push_back(active.session);
-            }
-            for (const auto& s : targets) s->sendMessage(msg);
-            if (!test) updaterMgr.checkAsync(resolved, skippedUpdateVersion());
-        }
         auto outDoc = MutJsonDoc::object();
-        outDoc.root().set("language", resolved).set("languagePreference", languagePreference());
+        outDoc.root().set("ok", true);
         reply(res, outDoc);
     });
     server.Post("/api/direct", [&](const Req& r, Res& res){

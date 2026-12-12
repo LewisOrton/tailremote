@@ -310,8 +310,7 @@ final class MediaTransportTests: XCTestCase {
         }
 
         let harness = try await makeConnectedHarness(codec: "H265", audio: false, fps: 30, profile: .cleanLAN)
-        // Use realistic desktop-like entropy so HEVC keyframe #0 is multi-packet (> 1200 B MTU),
-        // avoiding libwebrtc M158's single-packet keyframe RTX probe pathology on flat gradients.
+        // Use high-entropy synthetic frames for multi-packet keyframes.
         let feed = startVideoFeed(
             session: harness.session,
             width: 1280,
@@ -984,5 +983,84 @@ final class MediaTransportTests: XCTestCase {
         XCTAssertGreaterThan(availBeforeIdle, 3_000_000, "Phase 1 BWE should exceed 3 Mbps before idle, got \(availBeforeIdle)")
         XCTAssertGreaterThan(minAvailDuringIdle, availBeforeIdle * 0.70, "Idle occluded-Space jitter collapsed BWE from \(availBeforeIdle) to \(minAvailDuringIdle)")
         XCTAssertGreaterThan(availAtResume, 3_000_000, "BWE at resume should remain > 3 Mbps, got \(availAtResume)")
+    }
+
+    @MainActor
+    func test09_StatsReportsAvgEncodeMsAndTotalEncodeTime() async throws {
+        try XCTSkipIf(Self.backend?.kind != .tailrtc, "avgEncodeMs is emitted by TailRTCBackend")
+        let harness = try await makeConnectedHarness(codec: "H264", fps: 30, maxBitrateMbps: 10)
+        let feed = startVideoFeed(session: harness.session, width: 1280, height: 720, fps: 30)
+        defer {
+            feed.cancel()
+            harness.close()
+        }
+
+        let gotFrames = await harness.receiver.waitForDecodedFrames(atLeast: 15, timeoutSeconds: 4.0)
+        XCTAssertTrue(gotFrames, "Expected receiver to decode at least 15 frames")
+
+        let stats = await harness.session.stats(includeExtended: false)
+        let framesEncoded = (stats["framesEncoded"] as? NSNumber)?.intValue ?? 0
+        let avgEncodeMs = (stats["avgEncodeMs"] as? NSNumber)?.doubleValue
+        let totalEncodeTime = (stats["totalEncodeTime"] as? NSNumber)?.doubleValue
+
+        XCTAssertGreaterThanOrEqual(framesEncoded, 15)
+        XCTAssertNotNil(avgEncodeMs, "stats payload must include avgEncodeMs")
+        XCTAssertNotNil(totalEncodeTime, "stats payload must include totalEncodeTime")
+        XCTAssertGreaterThan(avgEncodeMs ?? -1, 0.0, "avgEncodeMs must be > 0 after encoding frames")
+        XCTAssertLessThan(avgEncodeMs ?? 1000.0, 250.0, "avgEncodeMs should be a realistic hardware encode duration")
+        XCTAssertGreaterThan(totalEncodeTime ?? -1, 0.0, "totalEncodeTime must be > 0 after encoding frames")
+    }
+
+    @MainActor
+    func test10_AbruptDisconnectTearsDownFastWhileIdleStaticScreenStaysAlive() async throws {
+        try XCTSkipIf(Self.backend?.kind != .tailrtc, "liveness watchdog is TailRTCBackend-specific")
+        let harness = try await makeConnectedHarness(codec: "H264", fps: 30, maxBitrateMbps: 10)
+        let disconnected = LockedFlag()
+        harness.session.onDisconnected = {
+            disconnected.set()
+        }
+
+        // Send initial frames, then hold the stream idle with no video frames for 9s.
+        let feed = startVideoFeed(session: harness.session, width: 1280, height: 720, fps: 30)
+        let gotFrames = await harness.receiver.waitForDecodedFrames(atLeast: 15, timeoutSeconds: 4.0)
+        feed.cancel()
+        await feed.value
+        XCTAssertTrue(gotFrames, "Expected initial frames before idle phase")
+
+        try? await Task.sleep(for: .seconds(9))
+        XCTAssertFalse(disconnected.get(), "Idle static-screen session must stay connected while peer is alive")
+
+        // Drop all UDP traffic without sending DELETE or DTLS close.
+        let dropStart = Date()
+        harness.proxy.stop()
+        let toreDown = await waitUntil(timeoutSeconds: 11.5) { disconnected.get() }
+        let elapsed = Date().timeIntervalSince(dropStart)
+        harness.close()
+
+        XCTAssertTrue(toreDown, "Expected abrupt disconnect to fire within 11.5s, elapsed=\(String(format: "%.2f", elapsed))s")
+        XCTAssertLessThan(elapsed, 11.5, "Expected abrupt disconnect teardown well under 30s, got \(elapsed)s")
+    }
+
+    @MainActor
+    func test11_RapidSessionBurstDoesNotLeakFileDescriptors() async throws {
+        func openFDCount() -> Int {
+            (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0
+        }
+
+        let activeBackend = try XCTUnwrap(Self.backend)
+        do {
+            let warm = try activeBackend.makeSession()
+            warm.close()
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        let baseline = openFDCount()
+
+        for _ in 0..<25 {
+            let session = try activeBackend.makeSession()
+            session.close()
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        let after = openFDCount()
+        XCTAssertLessThanOrEqual(after - baseline, 1, "Rapid 25-session burst leaked FDs: baseline=\(baseline) after=\(after)")
     }
 }

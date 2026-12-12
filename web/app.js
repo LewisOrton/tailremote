@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { onLanguageChange, setHostLanguage, t } from './i18n.js';
+import { initLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
@@ -25,9 +25,12 @@ import {
   initSession,
   lastConnState,
   lastIceState,
+  lastRtcStats,
+  recordRtcStats,
   resetStartupRecovery,
   retireOnPageHide,
   setSuppressAutoReconnect,
+  snapshotRtcStats,
   stopSession,
 } from './session.js';
 
@@ -62,8 +65,7 @@ function measureViewerHz() {
 
 const DEFAULTS = {
   codec: 'auto',
-  fps: 60,
-  maxBitrate: 'auto',
+  dataSaver: false,
   audio: true,
   touch: 'trackpad',
   view: 'fit',
@@ -73,6 +75,7 @@ const DEFAULTS = {
 startViewer();
 
 function startViewer() {
+  initLanguage();
   document.body.classList.add('view-mode');
   $('viewer').hidden = false;
   const video = $('screen');
@@ -91,17 +94,18 @@ function startViewer() {
 
   const getHost = () => host;
   const getDisplay = () => display;
-  const setDisplay = (next) => { display = next; };
+  const syncCursorBaked = () => {
+    stage.classList.toggle('cursor-baked', !touchViewer && Boolean(display?.cursorBaked));
+  };
+  const setDisplay = (next) => {
+    display = next;
+    syncCursorBaked();
+  };
   const getPrefs = () => prefs;
   const getCurrent = () => current;
   const beginSelection = () => ++selectionGeneration;
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
-
-  const viewerHzReady = measureViewerHz().then((hz) => {
-    viewerHz = hz;
-    return hz;
-  });
 
   function availableFps() {
     const rawHost = Number(display?.refreshRate) || 60;
@@ -109,6 +113,33 @@ function startViewer() {
     const cap = Math.min(hostHz, viewerHz);
     return [30, 60, 90, 120].filter((f) => f <= cap);
   }
+  function streamMode(p = prefs) {
+    const dataSaver = Boolean(p?.dataSaver);
+    const tiers = availableFps();
+    return {
+      fps: dataSaver ? 30 : tiers[tiers.length - 1] || 60,
+      maxBitrateMbps: dataSaver ? 3 : null,
+    };
+  }
+
+  const viewerHzReady = measureViewerHz().then((hz) => {
+    viewerHz = hz;
+    if (display && prefs && !prefs.dataSaver) {
+      const nextFps = streamMode(prefs).fps;
+      if (nextFps > prefs.fps) {
+        prefs.fps = nextFps;
+        refreshBadges();
+        if (current?.id && current.pc?.connectionState === 'connected') {
+          api('/api/sessions/' + encodeURIComponent(current.id) + '/stream', 'POST', {
+            fps: nextFps,
+            updateBitrate: true,
+            maxBitrateMbps: null,
+          }).catch(() => {});
+        }
+      }
+    }
+    return hz;
+  });
 
   const prefKey = () => 'tailremote.display.' + display.id;
   function save() {
@@ -128,8 +159,7 @@ function startViewer() {
     if (!display || !prefs) return;
     const mismatch = !phoneViewer && (display.width !== screen.width || display.height !== screen.height);
     $('displayMismatchDot').hidden = !mismatch;
-    const capLabel = prefs.maxBitrate === 'auto' ? '' : prefs.maxBitrate + 'M · ';
-    setLabel('qualityButton', capLabel + prefs.fps + ' fps');
+    setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : prefs.fps + ' fps');
     $('qualityButton').title = t('toolbar.streamTitle');
   }
 
@@ -179,10 +209,7 @@ function startViewer() {
     }
   };
 
-  // On macOS Chrome --app= standalone windows, the native green traffic-light button enters
-  // OS fullscreen directly (avoiding double-fullscreen conflicts). On Windows, --app= windows
-  // have no native fullscreen button (only Maximize, which keeps the titlebar & taskbar), so
-  // keep the toolbar fullscreen toggle visible there.
+  // Hide the toolbar fullscreen toggle in macOS standalone --app= windows; keep it on Windows.
   const isMacClient = /Mac/i.test(navigator.platform || navigator.userAgent) && !/iPhone|iPad|iPod/i.test(navigator.userAgent);
   const isMacStandalone = () =>
     isMacClient &&
@@ -262,6 +289,7 @@ function startViewer() {
     panels?.closePanel();
     stopSession();
     display = null;
+    syncCursorBaked();
     prefs = null;
     setSuppressAutoReconnect(true);
     try {
@@ -273,7 +301,6 @@ function startViewer() {
       }
       receiveHostUpdate(host.update);
       if (hostUpdating) return;
-      if (host.language) setHostLanguage(host.language);
       if (host.sameDevice) {
         showConnection(t('conn.sameDevice'), true);
         $('reconnect').hidden = true;
@@ -285,19 +312,21 @@ function startViewer() {
           : null;
       const id = routeID ?? localStorage.getItem('tailremote.lastDisplay');
       let next = host.displays.find((d) => d.id === id);
-      if (routeID && !next) throw new Error(t('conn.displayGone'));
+      const fellBackFromRoute = Boolean(routeID && !next);
       next ??= host.displays.find((d) => d.primary) || host.displays[0];
-      if (!host.screenRecording && host.platform !== 'windows')
+      if (!host.screenRecording && host.platform === 'macos')
         throw new Error(t('conn.needScreenPerm'));
       if (!next) {
         showConnection(t('conn.noDisplay'), true);
         $('addVirtualButton').hidden = host.virtualDisplays === false;
         return;
       }
+      if (fellBackFromRoute) {
+        history.replaceState(null, '', '/display/' + encodeURIComponent(next.id));
+      }
       await selectDisplay(next, false, generation);
     } catch (error) {
       if (!isSelectionCurrent(generation)) return;
-      if (error.language) setHostLanguage(error.language);
       if (error.status === 401 || error.authRequired) {
         showAuth();
         return;
@@ -335,15 +364,20 @@ function startViewer() {
     const prevSession = current;
     const prevCodec = prefs?.codec;
     display = next;
+    syncCursorBaked();
     let saved = {};
     try {
       const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
-    const tiers = availableFps();
-    if (!tiers.includes(prefs.fps)) prefs.fps = tiers[tiers.length - 1];
-    if (!['auto', '20', '6', '1'].includes(String(prefs.maxBitrate))) prefs.maxBitrate = 'auto';
+    if (saved.dataSaver === undefined) {
+      const oldBitrate = String(saved.maxBitrate ?? '');
+      prefs.dataSaver = oldBitrate === '1' || oldBitrate === '6' || (typeof saved.fps === 'number' && saved.fps <= 30);
+    } else {
+      prefs.dataSaver = Boolean(prefs.dataSaver);
+    }
+    prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
     localStorage.setItem('tailremote.lastDisplay', display.id);
@@ -374,11 +408,11 @@ function startViewer() {
           await prevSession.switching;
           if (!isSelectionCurrent(generation) || current !== prevSession) return;
         }
-        const bitrate = prefs.maxBitrate === 'auto' ? null : Number(prefs.maxBitrate);
+        const mode = streamMode(prefs);
         const switchReq = api('/api/sessions/' + encodeURIComponent(prevSession.id) + '/display', 'POST', {
           displayId: display.id,
-          fps: prefs.fps,
-          maxBitrateMbps: bitrate,
+          fps: mode.fps,
+          maxBitrateMbps: mode.maxBitrateMbps,
           updateBitrate: true,
           showCursor: touchViewer && prefs.touch === 'touch',
         });
@@ -402,24 +436,34 @@ function startViewer() {
   }
 
   function createDisplayConfigHandler(session) {
-    const selection = selectionGeneration;
     return async () => {
-      if (current !== session || !isSelectionCurrent(selection)) return;
+      if (current !== session) return;
+      const gen = selectionGeneration;
       try {
         const status = await api('/api/status');
-        if (current !== session || !isSelectionCurrent(selection)) return;
-        const next = status.displays.find((d) => d.id === display.id);
-        if (next) await selectDisplay(next, false, beginSelection(), false);
-        else {
-          panels?.closePanel();
-          stopSession();
-          display = null;
-          prefs = null;
-          setSuppressAutoReconnect(true);
-          showConnection(t('conn.displayGone'), true);
+        if (current !== session || !isSelectionCurrent(gen)) return;
+        host = status;
+        const next = display ? status.displays.find((d) => d.id === display.id) : null;
+        if (next) {
+          await selectDisplay(next, false, beginSelection(), false);
+        } else {
+          const fallback = status.displays.find((d) => d.primary) || status.displays[0];
+          if (fallback) {
+            history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id));
+            await selectDisplay(fallback, false, beginSelection(), false);
+          } else {
+            panels?.closePanel();
+            stopSession();
+            display = null;
+            syncCursorBaked();
+            prefs = null;
+            setSuppressAutoReconnect(true);
+            showConnection(t('conn.noDisplay'), true);
+            $('addVirtualButton').hidden = status.virtualDisplays === false;
+          }
         }
       } catch (err) {
-        if (current === session && isSelectionCurrent(selection)) {
+        if (current === session && isSelectionCurrent(gen)) {
           showConnection(t('conn.failed'), true, { context: 'Display refresh', error: err.message || String(err) });
         }
       }
@@ -433,6 +477,9 @@ function startViewer() {
     getTransfer: () => transfer,
     getCurrent,
     getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
+    getRtcStats: () => lastRtcStats,
+    refreshRtcStats: () => snapshotRtcStats(),
+    recordRtcStats,
     clearConnectOverlay: () => clearConnectOverlay(),
     reveal,
     load,
@@ -466,7 +513,8 @@ function startViewer() {
     if (hostUpdating || !display || !prefs) return;
     resetStartupRecovery();
     prefs.codec = 'H264';
-    prefs.maxBitrate = '1';
+    prefs.dataSaver = true;
+    prefs.fps = streamMode(prefs).fps;
     save();
     refreshBadges();
     connect();
@@ -509,7 +557,9 @@ function startViewer() {
   ));
   transfer = installTransfer({
     stage,
+    zoom,
     getCurrent,
+    getDisplay,
     getHostName: () => host?.name || 'host',
   });
   input = installInput({
@@ -520,6 +570,7 @@ function startViewer() {
     softKeyboard: $('softKeyboard'),
     mode: () => prefs?.touch || 'trackpad',
     send: (data) => current?.sendInput(data) ?? false,
+    cancelPending: () => current?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
   });
@@ -538,7 +589,7 @@ function startViewer() {
     getPrefs,
     getCurrent,
     save,
-    availableFps,
+    streamMode,
     codecName,
     selectDisplay,
     beginSelection,
@@ -555,6 +606,7 @@ function startViewer() {
   });
   const { refreshTouchMode } = installMobileUI({
     touchViewer,
+    zoom,
     input,
     getHost,
     getPrefs,

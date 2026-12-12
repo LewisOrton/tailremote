@@ -33,8 +33,7 @@ bool measure(Encoder& enc, ID3D11Texture2D* sample, int fps, bool onCaptureGpu, 
         if (!enc.encode(sample, pts, i == 0 || i == 8, [&](const EncodedPacket& p) {
             key |= p.key;
             if (auto it = submits.find(p.pts); it != submits.end() && p.pts > 0) {
-                // The probe submits in bursts. A backend that waits for a later input
-                // also incurs the intervening frame periods during interactive capture.
+                // Burst-submit probe frames to measure per-frame output latency.
                 double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - it->second).count();
                 double lagMs = (pts - p.pts) / 90.0;
                 latency.push_back(std::max(elapsed, lagMs));
@@ -152,6 +151,26 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
     auto encoder = open(software, err);
     if (!encoder) return nullptr;
     implementation = software.label;
+    return encoder;
+}
+
+std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
+                                               std::string& implementation, const std::vector<std::string>& failed,
+                                               std::string* err, H264Profile h264Profile) {
+    if (codec == VideoCodec::H265) {
+        if (err) *err = "No hardware HEVC encoder available";
+        return nullptr;
+    }
+    static constexpr const char* kSoftwareLabel = "h264_mf_software";
+    if (std::find(failed.begin(), failed.end(), kSoftwareLabel) != failed.end()) {
+        if (err) *err = "All encoders failed on this output";
+        return nullptr;
+    }
+    auto encoder = std::make_unique<Encoder>();
+    if (!encoder->open(nullptr, kSoftwareLabel, width, height, fps, bitrate, nullptr, err, h264Profile)) {
+        return nullptr;
+    }
+    implementation = kSoftwareLabel;
     return encoder;
 }
 

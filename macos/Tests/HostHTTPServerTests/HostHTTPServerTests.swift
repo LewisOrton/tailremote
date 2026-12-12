@@ -48,15 +48,16 @@ final class HostHTTPServerTests: XCTestCase {
                 "clientIP": request.clientIP ?? "", "host": request.hostHeader ?? "",
                 "token": request.directToken ?? ""
             ])
-        }, createUpload: { name, destination, relPath, transferId, isDirectory in
+        }, createUpload: { name, destination, relPath, transferId, isDirectory, destinationPath in
             try await HTTPFileIO.run {
-                try transfer.createUploadFile(
+                try transfer.createUploadFileWithLease(
                     filename: name,
                     destination: destination,
                     relativePath: relPath,
                     transferId: transferId,
                     isDirectory: isDirectory,
-                    baseDirectoryOverride: directory
+                    destinationPath: destinationPath,
+                    baseDirectoryOverride: destination == "folder" ? nil : directory
                 )
             }
         }, downloadLookup: { token in
@@ -132,11 +133,11 @@ final class HostHTTPServerTests: XCTestCase {
             webRoot: root.appendingPathComponent("Web"),
             port: 0,
             handler: { _ in try .json(["ok": true]) },
-            createUpload: { name, _, _, _, _ in
+            createUpload: { name, _, _, _, _, _ in
                 try await HTTPFileIO.run {
                     let url = directory.appendingPathComponent(name)
                     FileManager.default.createFile(atPath: url.path, contents: nil)
-                    return (url, try FileHandle(forWritingTo: url), name)
+                    return (url, try FileHandle(forWritingTo: url), name, nil)
                 }
             },
             downloadLookup: downloadLookup,

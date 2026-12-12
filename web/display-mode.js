@@ -20,14 +20,23 @@ export function displayModeControls(content, id, onChange, initialHost) {
   let display = initialHost?.displays?.find((item) => item.id === id);
   let hasVirtual = Boolean(initialHost?.displays?.some((item) => item.isVirtual));
   let customScale;
+  let fallbackVirtual = false;
   const hostScale = () => (display && display.pixelWidth / display.width >= 1.5 ? '2' : '1');
   const matchScale = () => customScale ?? (window.devicePixelRatio >= 1.5 ? '2' : '1');
   const target = (hiDPI = matchScale() === '2') => ({ width: screen.width, height: screen.height, hiDPI });
+  const supportsMode = (w, h, hiDPI) =>
+    display.isVirtual ||
+    !Array.isArray(display.modes) ||
+    display.modes.some(([mw, mh, ms]) => mw === w && mh === h && ms === (hiDPI ? 2 : 1));
   const syncScaleButtons = () => {
-    const active = display ? hostScale() : matchScale();
+    const activeScale = display ? hostScale() : matchScale();
+    const checkScale = Boolean(display && !display.isVirtual && Array.isArray(display.modes));
     for (const button of scaleButtons) {
-      button.setAttribute('aria-pressed', String(button.dataset.scale === active));
-      button.disabled = !display;
+      const isActive = button.dataset.scale === activeScale;
+      button.setAttribute('aria-pressed', String(isActive));
+      button.disabled =
+        !display ||
+        (checkScale && !isActive && !supportsMode(display.width, display.height, button.dataset.scale === '2'));
     }
   };
 
@@ -37,18 +46,29 @@ export function displayModeControls(content, id, onChange, initialHost) {
     note.hidden = dpr === 1 || dpr === 2;
     syncScaleButtons();
     if (!display) return;
+    const noPhysicalModes = !display.isVirtual && Array.isArray(display.modes) && display.modes.length === 0;
+    box.hidden = noPhysicalModes;
+    if (noPhysicalModes) return;
     const matched =
       display.width === width &&
       display.height === height &&
       display.pixelWidth === width * (hiDPI ? 2 : 1) &&
       display.pixelHeight === height * (hiDPI ? 2 : 1);
-    match.disabled = matched;
-    match.textContent = matched
-      ? t('mode.matchedSize', { size: size(width, height) })
-      : t('mode.matchSize', { size: size(width, height) });
-    match.title = display.isVirtual
-      ? t('mode.matchVirtualTitle')
-      : t('mode.matchPhysicalTitle');
+    const canMatch = supportsMode(width, height, hiDPI);
+    if (!display.isVirtual && !canMatch) {
+      match.hidden = true;
+      virtual.hidden = true;
+    } else {
+      match.hidden = false;
+      match.disabled = matched;
+      match.textContent = matched
+        ? t('mode.matchedSize', { size: size(width, height) })
+        : t('mode.matchSize', { size: size(width, height) });
+      match.title = display.isVirtual
+        ? t('mode.matchVirtualTitle')
+        : t('mode.matchPhysicalTitle');
+      virtual.hidden = display.isVirtual || !fallbackVirtual;
+    }
     restore.hidden = !display.canRestore;
   }
 
@@ -75,6 +95,7 @@ export function displayModeControls(content, id, onChange, initialHost) {
   async function apply(action, nextScale) {
     if (!active() || busy) return;
     busy = box.disabled = true;
+    fallbackVirtual = false;
     virtual.hidden = true;
     report('');
     try {
@@ -100,8 +121,14 @@ export function displayModeControls(content, id, onChange, initialHost) {
       await onChange(display, true);
     } catch (error) {
       if (!active()) return;
-      report(error.message);
-      virtual.hidden = !((action === 'match' || action === 'scale') && !display?.isVirtual && error.status === 422);
+      if (error.status === 422 && !display?.isVirtual && (action === 'match' || action === 'scale')) {
+        fallbackVirtual = true;
+        virtual.hidden = false;
+        report('');
+      } else {
+        report(error.message);
+        render();
+      }
     } finally {
       busy = box.disabled = false;
     }
@@ -140,10 +167,16 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
   const target = () => [Math.round(screen.width * devicePixelRatio), Math.round(screen.height * devicePixelRatio)];
   const controller = new AbortController();
   const active = () => !controller.signal.aborted && box.isConnected;
+  const winModesCache = windowsDisplayModes._cache || (windowsDisplayModes._cache = new Map());
   let busy = false;
+  let availableModes = Array.isArray(display.modes)
+    ? display.modes
+    : (winModesCache.get(display.id) ?? null);
   function render() {
     const [w,h] = target();
     const matched = w === display.pixelWidth && h === display.pixelHeight;
+    const modes = Array.isArray(display.modes) ? display.modes : availableModes;
+    match.hidden = !matched && (!Array.isArray(modes) || !modes.some((m) => m.width === w && m.height === h));
     match.textContent = matched
       ? t('mode.matchedSize', { size: sizeKey(w, h) })
       : t('mode.matchSize', { size: sizeKey(w, h) });
@@ -177,19 +210,34 @@ export function windowsDisplayModes(content, display, onChange, sessionID) {
     if (!option) return;
     apply({width:Number(option.dataset.width),height:Number(option.dataset.height)});
   };
-  const currentOption = new Option(sizeKey(display.pixelWidth, display.pixelHeight));
-  Object.assign(currentOption.dataset, { width: display.pixelWidth, height: display.pixelHeight });
-  select.append(currentOption);
-  content.append(box);
-  render();
-  api(base + '/modes').then(modes => {
-    if (!active()) return;
-    const options = modes.map(({width,height}) => {
+  const populateOptions = (modes) => {
+    const list = Array.isArray(modes) ? modes.slice() : [];
+    if (!list.some((m) => m.width === display.pixelWidth && m.height === display.pixelHeight)) {
+      list.unshift({ width: display.pixelWidth, height: display.pixelHeight });
+    }
+    const options = list.map(({width,height}) => {
       const option = new Option(sizeKey(width,height));
       Object.assign(option.dataset,{width,height});
       return option;
     });
     if (options.length) select.replaceChildren(...options);
+  };
+  if (Array.isArray(availableModes) && availableModes.length) {
+    populateOptions(availableModes);
+  } else {
+    const currentOption = new Option(sizeKey(display.pixelWidth, display.pixelHeight));
+    Object.assign(currentOption.dataset, { width: display.pixelWidth, height: display.pixelHeight });
+    select.append(currentOption);
+  }
+  content.append(box);
+  render();
+  api(base + '/modes').then(modes => {
+    if (!active()) return;
+    if (Array.isArray(modes)) {
+      availableModes = modes;
+      winModesCache.set(display.id, modes);
+      populateOptions(modes);
+    }
     render();
   }).catch(err => { if (!active()) return; message.textContent=err.message; message.hidden=false;});
   window.addEventListener('resize', render, {signal:controller.signal});

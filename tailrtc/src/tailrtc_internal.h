@@ -90,6 +90,8 @@ typedef pthread_once_t tailrtc_once_t;
 #define TAILRTC_ONCE_INIT PTHREAD_ONCE_INIT
 #if defined(__APPLE__)
 int tailrtc_apple_random(void *ctx, unsigned char *buf, size_t len);
+#else
+int tailrtc_linux_random(void *ctx, unsigned char *buf, size_t len);
 #endif
 static inline void tailrtc_once(tailrtc_once_t *once, void (*fn)(void)) { pthread_once(once, fn); }
 
@@ -555,6 +557,7 @@ typedef struct tailrtc_bwe_s {
     int has_fb_max_send;
     int had_overuse;
     int was_idle_alr;
+    int64_t idle_exit_us;
     int64_t burst_ramp_until_us;
 
     /* Acknowledged bitrate estimator (350 ms sliding window + 120 ms fast window) */

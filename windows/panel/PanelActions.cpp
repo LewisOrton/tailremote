@@ -84,7 +84,7 @@ std::wstring findInstalledChrome() {
     return {};
 }
 } // namespace
-LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR, DWORD_PTR) {
+LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR subclassId, DWORD_PTR) {
     if (msg == WM_ERASEBKGND)
         return 1;
     if (msg == WM_MOUSEMOVE && hotButton != w) {
@@ -100,6 +100,9 @@ LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR, DWORD
         hotButton = nullptr;
         if (msg == WM_MOUSELEAVE)
             InvalidateRect(w, nullptr, FALSE);
+    }
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(w, hoverProc, subclassId);
     }
     return DefSubclassProc(w, msg, a, b);
 }
@@ -126,8 +129,7 @@ std::wstring currentDirectShareUrl() {
     return a.shareUrl.empty() ? a.url : a.shareUrl;
 }
 
-void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId,
-                         tv::i18n::Key copiedKey, UINT durationMs) {
+void copyTextToClipboard(const std::wstring &text, UINT timerId, UINT durationMs) {
     if (text.empty())
         return;
     size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -148,15 +150,10 @@ void copyTextToClipboard(const std::wstring &text, int feedbackBtn, UINT timerId
                         tsAiCopied = true;
                     if (timerId == 13)
                         dirAiCopied = true;
-                    if (feedbackBtn) {
-                        set(feedbackBtn, T(copiedKey));
-                        if (timerId == 12 || timerId == 13)
-                            layout();
-                        else
-                            invalidateControl(feedbackBtn);
-                    }
-                    if (timerId)
+                    if (timerId) {
                         SetTimer(window, timerId, durationMs, nullptr);
+                        render();
+                    }
                     return;
                 }
             }
@@ -198,7 +195,7 @@ static std::wstring redactTokens(const std::wstring &input) {
 }
 
 void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
-                  int feedbackBtn, UINT timerId) {
+                  UINT timerId) {
     const bool isZh = (appliedLanguage == "zh-Hans" || appliedLanguage == "zh-Hant");
     const std::wstring ver = tv::i18n::toWide(
         model.updateCurrent.empty() ? tv::updater::currentVersion() : model.updateCurrent);
@@ -221,10 +218,10 @@ void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, con
                  L"Error: " + cleanErr + L"\r\n"
                  L"Status: " + cleanStatus;
     }
-    copyTextToClipboard(prompt, feedbackBtn, timerId, tv::i18n::Key::AiCopiedBtn, 2000);
+    copyTextToClipboard(prompt, timerId, 2000);
 }
 
-void copy() { copyTextToClipboard(model.url, Copy, 2); }
+void copy() { copyTextToClipboard(model.url, 2); }
 
 void pumpDirectToggleQueue() {
     if (directToggleInFlight || !desiredDirectEnabled.has_value())
@@ -249,11 +246,7 @@ void toggleDirectOptimistic(bool next) {
     desiredDirectEnabled = next;
     if (!next && portWindow)
         DestroyWindow(portWindow);
-    syncDirectControls();
-    invalidateControl(TabDirect);
-    invalidateControl(StatusLabel);
-    startCardAnimation();
-    layout();
+    render();
     pumpDirectToggleQueue();
 }
 
@@ -301,17 +294,12 @@ void beginDiscovery(bool background) {
 }
 
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
-    size_t oldCount = peers.size();
     if (!complete) {
         if (!result || result->size() <= peers.size())
             return;
         stalePeers = false;
         peers = std::move(*result);
-        controls.resize(FirstPeer + peers.size());
-        controls[EmptyLabel].visible = peers.empty();
-        if (oldCount != peers.size())
-            fitWindowHeight();
-        layout();
+        render(true);
         return;
     }
     const bool prevStale = stalePeers;
@@ -319,9 +307,10 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
     bool changed = (stalePeers != prevStale);
     if (result && *result != peers) {
         changed = true;
-        std::wstring dns = focused >= FirstPeer ? peers[focused - FirstPeer].dns : L"";
+        std::wstring dns = (focused >= FirstPeer && size_t(focused - FirstPeer) < peers.size())
+            ? peers[focused - FirstPeer].dns
+            : L"";
         peers = std::move(*result);
-        controls.resize(FirstPeer + peers.size());
         if (focused >= FirstPeer) {
             auto peer = std::find_if(peers.begin(), peers.end(), [&](const Peer &p) { return p.dns == dns; });
             focused = peer == peers.end() ? Login : FirstPeer + int(peer - peers.begin());
@@ -331,17 +320,7 @@ void showPeers(std::optional<std::vector<Peer>> &result, bool complete) {
         pressedPeerRelay = -1;
         pressedPeerName = -1;
     }
-    const bool nextEmptyVisible = peers.empty();
-    const std::wstring nextEmptyText = T(result ? tv::i18n::Key::DevicesEmpty : tv::i18n::Key::DevicesLoadFailed);
-    if (controls[EmptyLabel].visible != nextEmptyVisible || controls[EmptyLabel].text != nextEmptyText) {
-        controls[EmptyLabel].visible = nextEmptyVisible;
-        set(EmptyLabel, nextEmptyText);
-        changed = true;
-    }
-    if (oldCount != peers.size())
-        fitWindowHeight();
-    if (changed)
-        layout();
+    render(changed);
 }
 
 bool openUrl(const std::wstring &url, bool appMode) {
@@ -420,12 +399,14 @@ void wakePeerAt(size_t i) {
         payload->key = key;
         payload->ok = res.ok;
         if (res.ok) {
-            auto host = tv::i18n::toWide(res.via.empty() ? "This PC" : res.via);
+            auto host = res.via.empty()
+                ? tv::i18n::tr(lang, tv::i18n::Key::ThisPc)
+                : tv::i18n::toWide(res.via);
             payload->text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeSentViaFmt), L"{host}", host);
         } else {
-            payload->text = res.error.empty()
-                ? tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeFailed)
-                : tv::i18n::toWide(res.error);
+            const bool noRelay = res.error.find("no online TailRemote peer") != std::string::npos
+                || res.error.find("Not on ") != std::string::npos;
+            payload->text = tv::i18n::tr(lang, noRelay ? tv::i18n::Key::DeviceWakeNoRelay : tv::i18n::Key::DeviceWakeFailed);
         }
         if (!PostMessageW(owner, wakeDone, 0, reinterpret_cast<LPARAM>(payload.get()))) {
             return;
@@ -449,8 +430,7 @@ void activate(int id) {
     case RemoteUnlock: {
         bool enable = !model.remoteUnlock;
         serviceBusy = true;
-        controls[RemoteUnlock].enabled = false;
-        invalidateControl(RemoteUnlock);
+        render();
         HWND owner = window;
         std::thread([owner, enable] {
             wchar_t selfPath[MAX_PATH]{};
@@ -497,7 +477,7 @@ void activate(int id) {
             std::wstring st = L"reachable=" + std::wstring(model.reachable ? L"true" : L"false") +
                               L", directEnabled=" + std::wstring(model.directEnabled ? L"true" : L"false") +
                               L", directPort=" + std::to_wstring(model.directPort);
-            copyAiPrompt(L"Tailscale host setup", model.networkError, st, TsCopyAiBtn, 12);
+            copyAiPrompt(L"Tailscale host setup", model.networkError, st, 12);
         }
         return;
     }
@@ -507,7 +487,7 @@ void activate(int id) {
                               L", port=" + std::to_wstring(model.directPort) +
                               L", interfaces=" + std::to_wstring(model.directAddresses.size());
             copyAiPrompt(L"Direct Network (port " + std::to_wstring(model.directPort) + L")",
-                         model.directError, st, DirCopyAiBtn, 13);
+                         model.directError, st, 13);
         }
         return;
     }
@@ -522,10 +502,6 @@ void activate(int id) {
         }
         return;
     }
-    case LangMenu: {
-        openLanguageMenu();
-        return;
-    }
     case TabTailscale:
     case TabDirect: {
         ShareTab next = id == TabDirect ? ShareTab::Direct : ShareTab::Tailscale;
@@ -534,9 +510,7 @@ void activate(int id) {
             saveShareTab(shareTab);
             if (portWindow)
                 DestroyWindow(portWindow);
-            syncShareTabVisibility();
-            startCardAnimation();
-            layout();
+            render();
         }
         return;
     }
@@ -555,14 +529,16 @@ void activate(int id) {
         }
         RECT r = controlScreenRect(DirAddrCombo);
         UINT choice = showPopupMenu(window, r.left, r.bottom + px(4), items);
+        if (!window || !IsWindow(window))
+            return;
         if (choice >= 3000 && choice < 3000 + model.directAddresses.size()) {
             directAddrIndex = int(choice - 3000);
-            syncDirectControls();
+            render();
         }
         return;
     }
     case DirCopyBtn: {
-        copyTextToClipboard(currentDirectShareUrl(), DirCopyBtn, 4);
+        copyTextToClipboard(currentDirectShareUrl(), 4);
         return;
     }
     case DirResetBtn: {
@@ -574,47 +550,11 @@ void activate(int id) {
     case Login: {
         pending = !model.login;
         settingsBusy = true;
-        controls[Login].enabled = false;
-        invalidateControl(Login);
+        render();
         refresh();
         return;
     }
     case Copy: copy(); return;
-    }
-}
-
-void openLanguageMenu() {
-    std::vector<PopupMenuItem> items;
-    const auto &opts = tv::i18n::allOptions();
-    for (size_t i = 0; i < opts.size(); ++i) {
-        std::wstring label = (i == 0) ? T(tv::i18n::Key::LanguageFollowSystem) : std::wstring(opts[i].label);
-        items.push_back({UINT(1000 + i), std::move(label), model.languagePreference == opts[i].code, false});
-    }
-    // Only show VDD action in the host panel menu when the driver isn't installed yet (for one-click UAC setup)
-    // or when a virtual display is currently active (local escape hatch to remove it); adding virtual displays
-    // once installed is handled from the remote viewer, and updates are triggered via the bottom-left version label.
-    if (!model.vddDriverInstalled || model.hasVirtualDisplay) {
-        items.push_back({0, L"", false, false});
-        items.push_back({2001, T(model.hasVirtualDisplay ? tv::i18n::Key::VddRemoveMenu : tv::i18n::Key::VddAddMenu),
-                         false, vddBusy || !model.reachable});
-    }
-
-    RECT r = controlScreenRect(LangMenu);
-    UINT choice = showPopupMenu(window, r.left, r.bottom + px(4), items);
-
-    if (choice >= 1000 && choice < 1000 + opts.size()) {
-        std::string code = opts[choice - 1000].code;
-        model.languagePreference = code;
-        model.language = tv::i18n::resolveLanguage(code);
-        applyLanguage();
-        apply(model);
-        std::thread([code] {
-            auto doc = tv::MutJsonDoc::object();
-            doc.root().set("language", code);
-            postSettings(doc.dump());
-        }).detach();
-    } else if (choice == 2001) {
-        triggerVirtualDisplayAction();
     }
 }
 

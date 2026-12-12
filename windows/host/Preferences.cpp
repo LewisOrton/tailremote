@@ -91,10 +91,14 @@ void ensureDefaultLaunchAtLogin() {
     }
 }
 std::string deviceName() {
-    wchar_t buffer[MAX_COMPUTERNAME_LENGTH + 1]{};
+    wchar_t buffer[256]{};
     DWORD n = ARRAYSIZE(buffer);
-    std::wstring name = GetComputerNameW(buffer, &n) ? std::wstring(buffer, n) : L"This PC";
-    return i18n::toUtf8(name);
+    if (GetComputerNameExW(ComputerNameDnsHostname, buffer, &n) && n > 0)
+        return i18n::toUtf8(std::wstring(buffer, n));
+    n = ARRAYSIZE(buffer);
+    if (GetComputerNameW(buffer, &n) && n > 0)
+        return i18n::toUtf8(std::wstring(buffer, n));
+    return "This PC";
 }
 std::string deviceType() {
     static const std::string cached = []() -> std::string {
@@ -103,14 +107,8 @@ std::string deviceType() {
     }();
     return cached;
 }
-std::string languagePreference() {
-    auto doc = settings::read();
-    if (auto lang = doc["language"]; lang.isString())
-        return i18n::normalizePreference(lang.str());
-    return "system";
-}
 std::string resolvedLanguage() {
-    return i18n::resolveLanguage(languagePreference());
+    return i18n::detectSystemLanguage();
 }
 std::string skippedUpdateVersion() {
     auto doc = settings::read();
@@ -133,17 +131,12 @@ bool saveSettings(JsonVal settings, std::string* err) {
         }
         markLoginItemConfigured();
     }
-    auto langVal = settings["language"];
     auto skippedVal = settings["skippedUpdateVersion"];
-    if (langVal.isString() || skippedVal.isString()) {
+    if (skippedVal.isString()) {
         if (!settings::update([&](MutJsonVal root) {
-            if (langVal.isString())
-                root.set("language", i18n::normalizePreference(langVal.str()));
-            if (skippedVal.isString()) {
-                auto v = skippedVal.str();
-                if (v.empty()) root.erase("skippedUpdateVersion");
-                else root.set("skippedUpdateVersion", v);
-            }
+            auto v = skippedVal.str();
+            if (v.empty()) root.erase("skippedUpdateVersion");
+            else root.set("skippedUpdateVersion", v);
         }, err)) {
             return false;
         }

@@ -4,7 +4,7 @@
 #include "Tailnet.h"
 #include "Transfer.h"
 #include "Updater.h"
-#include "HttpServer.h"
+#include "TailHTTP.h"
 #include "SmallContainers.h"
 #include <functional>
 

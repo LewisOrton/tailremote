@@ -4,6 +4,7 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -52,6 +53,8 @@ public:
     }
     ID3D11Device* device() const { return device_.Get(); }
     ID3D11Texture2D* texture() const { return surface_.Get(); }
+    const uint8_t* nv12Data() const { return softwareGdiFallback_ ? nv12Buffer_.data() : nullptr; }
+    bool isSoftwareCapture() const { return softwareGdiFallback_; }
     int width() const { return width_; }
     int height() const { return height_; }
     bool cursorEmbedded() const { return cursorEmbedded_; }
@@ -74,6 +77,10 @@ private:
     bool tryEnableSecureGdiFallback(bool allowed, const DesktopSyncState& sync,
                                     HRESULT fallbackHr, const char* fallbackOp, std::string* err);
     CaptureResult captureSecureGdi(unsigned timeout, bool showCursor, std::string* err);
+    bool initSoftwareGdiFallback(std::string* err);
+    bool ensureSoftwareGdiSurface(UINT width, UINT height);
+    void releaseSoftwareGdi();
+    CaptureResult captureSoftwareGdi(unsigned timeout, bool showCursor, std::string* err);
     bool initNv12Shader();
     bool initVideoProcessorFallback(UINT srcWidth, UINT srcHeight, std::string* err);
     ID3D11ShaderResourceView* resolveSourceSrv(ID3D11Texture2D* texture, const D3D11_TEXTURE2D_DESC& srcDesc,
@@ -89,7 +96,16 @@ private:
     bool monitorCapture_ = false;
     bool usingFallbackAdapter_ = false;
     bool gdiSecureFallback_ = false;
+    bool softwareGdiFallback_ = false;
+    HDC memDc_{};
+    HBITMAP dibSection_{};
+    HGDIOBJ oldBitmap_{};
+    void* dibBits_{};
+    UINT dibWidth_ = 0;
+    UINT dibHeight_ = 0;
+    std::vector<uint8_t> nv12Buffer_;
     ULONGLONG secureDupDeadline_{};
+    ULONGLONG fallbackDupDeadline_{};
     ULONGLONG nextGdiCaptureAt_{};
     bool hdr_ = false;
     float sdrWhiteScale_ = 1.0f;

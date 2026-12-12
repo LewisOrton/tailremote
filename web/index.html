@@ -82,13 +82,45 @@
           </div>
         </div>
       </div>
+      <div id="dropCursorBadge" hidden aria-hidden="true">
+        <div class="dropCursorPill">
+          <span class="dropCursorIcon" aria-hidden="true">
+            <svg class="dcbIcon dcbIconFolder" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 4.5a1.5 1.5 0 0 1 1.5-1.5h2.7l1.3 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />
+            </svg>
+            <svg class="dcbIcon dcbIconDesktop" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
+              <path d="M5.5 13.5h5M8 11v2.5" />
+            </svg>
+            <svg class="dcbIcon dcbIconApp" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 2l1.45 3.55L13 7l-3.55 1.45L8 12l-1.45-3.55L3 7l3.55-1.45z" />
+              <path d="M12.5 11.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" />
+            </svg>
+          </span>
+          <span id="dropCursorLabel" class="dropCursorLabel"></span>
+        </div>
+      </div>
       <div id="mouseDock" class="touch-only" role="group" aria-label="Mouse controls" data-i18n-aria="mouse.controls" hidden>
-        <button type="button" class="mouseKey mouseLeft" data-mouse-btn="0" aria-label="Left click or hold to drag" data-i18n-aria="mouse.left.aria"></button>
+        <button type="button" class="mouseKey mouseLeft" data-mouse-btn="0" aria-label="Left click or hold to drag" data-i18n-aria="mouse.left.aria">
+          <svg class="mouseKeyArt" viewBox="0 0 62 70" width="62" height="70" aria-hidden="true">
+            <path class="keyShape" d="M.5 56A80.5 55.5 0 0 1 40.99 7.84A15 15 0 0 1 61.5 21.79V60.5A9 9 0 0 1 52.5 69.5H14A13.5 13.5 0 0 1 .5 56Z" />
+          </svg>
+        </button>
         <div id="mouseWheel" class="mouseWheel" role="slider" tabindex="0" aria-label="Scroll wheel and middle click" data-i18n-aria="mouse.mid.aria" aria-orientation="vertical">
           <span class="wheelRidges" aria-hidden="true"></span>
         </div>
-        <button type="button" class="mouseKey mouseRight" data-mouse-btn="2" aria-label="Right click or hold to drag" data-i18n-aria="mouse.right.aria"></button>
+        <button type="button" class="mouseKey mouseRight" data-mouse-btn="2" aria-label="Right click or hold to drag" data-i18n-aria="mouse.right.aria">
+          <svg class="mouseKeyArt" viewBox="0 0 62 70" width="62" height="70" aria-hidden="true">
+            <path class="keyShape" d="M.5 56A80.5 55.5 0 0 1 40.99 7.84A15 15 0 0 1 61.5 21.79V60.5A9 9 0 0 1 52.5 69.5H14A13.5 13.5 0 0 1 .5 56Z" />
+          </svg>
+        </button>
       </div>
+      <button id="dockKeyboard" class="touch-only" type="button" aria-label="Keyboard" data-i18n-aria="toolbar.keyboard" hidden>
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+          <path d="M4.25 6.5h.5M7 6.5h.5M9.75 6.5h.5M11.75 6.5h.5M5 9.5h6" />
+        </svg>
+      </button>
       <div id="keyBar" class="touch-only" role="toolbar" aria-label="Special keys" data-i18n-aria="keys.special" hidden></div>
       <div id="connection" role="status">
         <div class="connectionCard">

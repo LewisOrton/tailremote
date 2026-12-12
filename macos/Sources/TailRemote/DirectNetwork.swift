@@ -213,6 +213,9 @@ enum SettingsStore {
     private static let lock = NSLock()
 
     static var defaultURL: URL {
+        if let override = ProcessInfo.processInfo.environment["TAILREMOTE_SETTINGS_PATH"], !override.isEmpty {
+            return URL(fileURLWithPath: override)
+        }
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return support.appending(path: "TailRemote/settings.json")
     }
@@ -229,16 +232,6 @@ enum SettingsStore {
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {
         try update(at: url) { root in
             root["directNetwork"] = config.dictionary
-        }
-    }
-
-    static func loadLanguage(from url: URL = defaultURL) -> String {
-        readDictionary(from: url)["language"] as? String ?? "system"
-    }
-
-    static func saveLanguage(_ value: String, to url: URL = defaultURL) {
-        try? update(at: url) { root in
-            root["language"] = value
         }
     }
 

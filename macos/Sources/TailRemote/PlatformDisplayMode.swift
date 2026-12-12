@@ -19,6 +19,15 @@ struct PlatformDisplayMode {
         refreshRate = mode.refreshRate
     }
 
+    init(id: Int32 = 0, width: Int, height: Int, pixelWidth: Int, pixelHeight: Int, refreshRate: Double) {
+        self.id = id
+        self.width = width
+        self.height = height
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.refreshRate = refreshRate
+    }
+
     init?(dictionary dict: [String: Any]) {
         guard let idVal = JSONObject.int(dict, "id"), let id32 = Int32(exactly: idVal),
               let width = JSONObject.int(dict, "width"),
@@ -66,6 +75,52 @@ struct PlatformDisplayMode {
         return mode.width != mode.height && Int(size.width) == mode.height && Int(size.height) == mode.width
     }
 
+    static func isRefreshRateCompatible(_ rate: Double, with currentRate: Double) -> Bool {
+        if abs(rate - currentRate) < 0.1 { return true }
+        let preferredRate = currentRate > 0 ? currentRate : 60
+        let minimumRate = min(preferredRate, 60) - 0.1
+        return rate >= minimumRate
+    }
+
+    static func compatibleModes(on display: CGDirectDisplayID, current: CGDisplayMode) -> [[Int]] {
+        let swap = swapsAxes(display: display, mode: current)
+        return compatibleModes(
+            current: PlatformDisplayMode(current),
+            candidates: available(on: display).map { (PlatformDisplayMode($0), $0.isUsableForDesktopGUI()) },
+            swap: swap
+        )
+    }
+
+    static func compatibleModes(
+        current: PlatformDisplayMode,
+        candidates: [(mode: PlatformDisplayMode, usable: Bool)],
+        swap: Bool
+    ) -> [[Int]] {
+        var seen = Set<UInt64>()
+        var result: [[Int]] = []
+        func appendIfValid(_ mode: PlatformDisplayMode) {
+            let scale: Int
+            if mode.pixelWidth == mode.width * 2 && mode.pixelHeight == mode.height * 2 {
+                scale = 2
+            } else if mode.pixelWidth == mode.width && mode.pixelHeight == mode.height {
+                scale = 1
+            } else {
+                return
+            }
+            let width = swap ? mode.height : mode.width
+            let height = swap ? mode.width : mode.height
+            let key = (UInt64(width) << 34) | (UInt64(height) << 2) | UInt64(scale)
+            if seen.insert(key).inserted {
+                result.append([width, height, scale])
+            }
+        }
+        appendIfValid(current)
+        for (mode, usable) in candidates where usable && isRefreshRateCompatible(mode.refreshRate, with: current.refreshRate) {
+            appendIfValid(mode)
+        }
+        return result
+    }
+
     static func matching(on display: CGDirectDisplayID, current: CGDisplayMode,
                          width: Int, height: Int, hiDPI: Bool) -> CGDisplayMode? {
         let swap = swapsAxes(display: display, mode: current)
@@ -80,11 +135,8 @@ struct PlatformDisplayMode {
         let candidates = available(on: display).filter { fits($0) && $0.isUsableForDesktopGUI() }
         let rate = current.refreshRate
         if let sameRate = candidates.first(where: { abs($0.refreshRate - rate) < 0.1 }) { return sameRate }
-        // Keep the desktop at 60 Hz or better when moving a high-refresh
-        // display to a new size. Quartz reports 0 for an unspecified rate.
         let preferredRate = rate > 0 ? rate : 60
-        let minimumRate = min(preferredRate, 60) - 0.1
-        return candidates.filter { $0.refreshRate >= minimumRate }.min {
+        return candidates.filter { isRefreshRateCompatible($0.refreshRate, with: rate) }.min {
             abs($0.refreshRate - preferredRate) < abs($1.refreshRate - preferredRate)
         }
     }

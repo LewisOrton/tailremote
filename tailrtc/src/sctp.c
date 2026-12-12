@@ -1,8 +1,5 @@
 #include "sctp_internal.h"
 
-#if !defined(_WIN32) && !defined(__APPLE__)
-#include <mbedtls/entropy.h>
-#endif
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 
@@ -61,11 +58,7 @@ static int sctp_random_bytes(uint8_t *out, size_t len)
 #elif defined(__APPLE__)
     return tailrtc_apple_random(NULL, out, len) == 0 ? 0 : -1;
 #else
-    mbedtls_entropy_context ent;
-    mbedtls_entropy_init(&ent);
-    int rc = mbedtls_entropy_func(&ent, out, len);
-    mbedtls_entropy_free(&ent);
-    return (rc == 0) ? 0 : -1;
+    return tailrtc_linux_random(NULL, out, len) == 0 ? 0 : -1;
 #endif
 }
 

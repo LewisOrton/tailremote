@@ -1,10 +1,13 @@
+#include "DropTargetProbe.h"
 #include "HostInternal.h"
 #include "Service.h"
 #include "WinFs.h"
 #include <objbase.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace tv::host_detail {
 namespace {
@@ -33,6 +36,28 @@ bool parseBitrateLimit(JsonVal body, int& out, std::string* err = nullptr) {
     }
     out = int(std::clamp(value.num(), 1., 50.)) * 1000000;
     return true;
+}
+bool parseFiniteDouble(const std::string& raw, double& out) {
+    if (raw.empty()) return false;
+    char* end = nullptr;
+    double v = std::strtod(raw.c_str(), &end);
+    if (!end || end == raw.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+RECT resolveDisplayBounds(const std::string& displayId) {
+    auto list = displays();
+    if (!displayId.empty()) {
+        for (const auto& d : list) {
+            if (d.id == displayId) return d.bounds;
+        }
+    }
+    for (const auto& d : list) {
+        if (d.primary) return d.bounds;
+    }
+    if (!list.empty()) return list.front().bounds;
+    return RECT{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
 }
 } // namespace
 
@@ -114,7 +139,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             if(d==outputs.end()) return replyError(res, "Display unavailable", 404);
             targetDisplay = *d;
         }
-        // Construct Session outside `mutex` so capture/encoder init never stalls HTTP handlers.
+        // Construct Session outside `mutex`.
         std::shared_ptr<Session> session = std::make_shared<Session>(rtc, targetDisplay, fps, cap, showCursor);
         if (!session->valid()) {
             return replyError(res, "TailRTC initialization failed", 400);
@@ -291,6 +316,40 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         if (!networkPath.empty()) doc.root().set("networkPath", networkPath);
         reply(res, doc);
     };
+    auto handleDropTarget = [&transfer](double normX, double normY, const std::string& displayId, Res& res) {
+        if (!std::isfinite(normX) || !std::isfinite(normY)) {
+            return replyError(res, "Supply finite x and y coordinates.", 400);
+        }
+        const RECT bounds = resolveDisplayBounds(displayId);
+        auto probed = probeDropTarget(normX, normY, bounds);
+        if (probed.kind == "folder" && !probed.path.empty()) {
+            transfer.registerProbedFolder(probed.path);
+        }
+        auto doc = MutJsonDoc::object();
+        doc.root().set("kind", probed.kind)
+                  .set("label", probed.label)
+                  .set("pasteShortcut", "Ctrl+V");
+        if (!probed.path.empty()) doc.root().set("path", probed.path);
+        reply(res, doc);
+    };
+    srv.Get("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+        double normX = 0.0, normY = 0.0;
+        if (!parseFiniteDouble(r.get_param_value("x"), normX) ||
+            !parseFiniteDouble(r.get_param_value("y"), normY)) {
+            return replyError(res, "Supply finite x and y coordinates.", 400);
+        }
+        handleDropTarget(normX, normY, r.get_param_value("display"), res);
+    });
+    srv.Post("/api/drop-target", [handleDropTarget](const Req& r, Res& res){
+        auto bodyDoc = parseBody(r.body);
+        if (!bodyDoc || !bodyDoc.root().isObject()) return replyError(res, "Invalid JSON body", 400);
+        auto body = bodyDoc.root();
+        if (!body["x"].isNum() || !body["y"].isNum()) {
+            return replyError(res, "Supply finite x and y coordinates.", 400);
+        }
+        const std::string displayId = body["display"].isString() ? body.str("display") : "";
+        handleDropTarget(body.num("x"), body.num("y"), displayId, res);
+    });
     srv.Get("/api/clipboard", [&](const Req&, Res& res){
         auto doc = MutJsonDoc::object();
         doc.root().set("text", transfer.clipboardText());
@@ -306,19 +365,40 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         bool ok = false;
         if (body["html"].isString()) {
             ok = transfer.setClipboardHtml(body.str("html"), body["text"].isString() ? body.str("text") : "", &cbErr);
-        } else if (body["text"].isString()) {
+            if (!ok) return replyError(res, cbErr.empty() ? "Clipboard write failed." : cbErr, 400);
+            replyEmpty(res);
+            return;
+        }
+        if (body["text"].isString()) {
             ok = transfer.setClipboardText(body.str("text"), &cbErr);
-        } else if (body["files"].isArray()) {
+            if (!ok) return replyError(res, cbErr.empty() ? "Clipboard write failed." : cbErr, 400);
+            replyEmpty(res);
+            return;
+        }
+        if (body["files"].isArray()) {
             std::vector<std::string> files;
             body["files"].forEachArray([&](JsonVal item) {
                 if (item.isString()) files.push_back(item.str());
             });
             ok = transfer.setClipboardFiles(files, &cbErr);
-        } else {
-            return replyError(res, "Expected clipboard text, html, or files", 400);
+            if (!ok) return replyError(res, cbErr.empty() ? "Clipboard write failed." : cbErr, 400);
+            if (body.boolean("paste", false) && body["x"].isNum() && body["y"].isNum()) {
+                const double normX = body.num("x");
+                const double normY = body.num("y");
+                const std::string displayId = body["display"].isString() ? body.str("display") : "";
+                bool pasted = false;
+                if (std::isfinite(normX) && std::isfinite(normY)) {
+                    pasted = pasteAtDropPoint(normX, normY, resolveDisplayBounds(displayId));
+                }
+                auto doc = MutJsonDoc::object();
+                doc.root().set("pasted", pasted);
+                reply(res, doc);
+                return;
+            }
+            replyEmpty(res);
+            return;
         }
-        if (!ok) return replyError(res, cbErr.empty() ? "Clipboard write failed." : cbErr, 400);
-        replyEmpty(res);
+        return replyError(res, "Expected clipboard text, html, or files", 400);
     });
     srv.Post("/api/files/upload", [&](const Req& r, Res& res, const http::ContentReader& reader){
         std::string filename = r.get_header_value("X-Filename");
@@ -329,13 +409,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
         for (auto& c : entryType) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         std::string destination = r.get_header_value("X-Destination");
         for (auto& c : destination) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (destination != "desktop" && destination != "clipboard") destination = "downloads";
+        if (destination != "desktop" && destination != "clipboard" && destination != "folder") destination = "downloads";
+        std::string destinationPath = r.get_header_value("X-Destination-Path");
         Transfer::UploadFile upload;
         std::string uploadErr;
         int uploadStatus = 500;
         if (entryType == "directory") {
             reader([](const char*, size_t) { return true; });
-            if (!transfer.createUploadDirectory(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus)) {
+            if (!transfer.createUploadDirectory(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus, destinationPath)) {
                 replyError(res, uploadErr.empty() ? "Could not create destination directory" : uploadErr, uploadStatus);
                 return;
             }
@@ -351,10 +432,15 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             reply(res, doc);
             return;
         }
-        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus)) {
+        if (!transfer.createUploadFile(filename, destination, upload, &uploadErr, relativePath, transferId, &uploadStatus, destinationPath)) {
             replyError(res, uploadErr.empty() ? "Could not create destination file" : uploadErr, uploadStatus);
             return;
         }
+        struct FolderLeaseGuard {
+            const Transfer* t;
+            std::wstring key;
+            ~FolderLeaseGuard() { if (t && !key.empty()) t->releaseProbedFolderLease(key); }
+        } folderLeaseGuard{&transfer, upload.folderLeaseKey};
         uint64_t bytes = 0;
         bool writeOk = true;
         bool ok = reader([&](const char* data, size_t len) {
@@ -377,7 +463,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, const bool& test,
             return true;
         });
         if (!ok || !writeOk) {
-            // Delete the exact open handle before closing (avoids path-based deletion as LocalSystem).
+            // Delete via the open file handle before closing.
             FILE_DISPOSITION_INFO disp{TRUE};
             SetFileInformationByHandle(upload.handle, FileDispositionInfo, &disp, sizeof(disp));
             CloseHandle(upload.handle);

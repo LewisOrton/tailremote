@@ -23,9 +23,7 @@ final class AudioToolboxOpusEncoder {
     }
 
     init?() {
-        // RFC 7587 opus/48000/2 decoders always decode 2-ch stereo Opus frames;
-        // encoding 2-ch stereo preserves both L/R channels (whereas AudioConverter
-        // 2-ch -> 1-ch Opus drops channel 1 without a downmix matrix).
+        // Encode 2-channel stereo Opus (RFC 7587 opus/48000/2).
         self.pcmAccum = [Int16](repeating: 0, count: Self.frameCountPerPacket * Self.channels)
         self.outputBuf = [UInt8](repeating: 0, count: 512)
 
@@ -271,16 +269,33 @@ extension TailRTCSession {
 
             let stream = SCStream(filter: filter, configuration: config, delegate: nil)
             try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: output.queue)
+            if Task.isCancelled {
+                try? stream.removeStreamOutput(output, type: .audio)
+                throw CancellationError()
+            }
             try await stream.startCapture()
+            if Task.isCancelled {
+                try? await stream.stopCapture()
+                try? stream.removeStreamOutput(output, type: .audio)
+                throw CancellationError()
+            }
             return stream
         }
     }
 
     @MainActor
     private func stopSystemAudioCapture() {
+        let output = systemAudioOutput
         if let task = systemAudioCaptureTask {
             task.cancel()
-            Task { try? await task.value.stopCapture() }
+            Task {
+                if let stream = try? await task.value {
+                    try? await stream.stopCapture()
+                    if let output {
+                        try? stream.removeStreamOutput(output, type: .audio)
+                    }
+                }
+            }
         }
         systemAudioCaptureTask = nil
         systemAudioOutput = nil

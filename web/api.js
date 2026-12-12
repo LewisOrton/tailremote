@@ -31,7 +31,6 @@ export async function api(path, method = 'GET', body) {
     error.status = response.status;
     error.code = data.code;
     error.authRequired = Boolean(data.authRequired);
-    if (typeof data.language === 'string') error.language = data.language;
     throw error;
   }
   return data;

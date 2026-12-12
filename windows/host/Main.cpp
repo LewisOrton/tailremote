@@ -65,12 +65,7 @@ HANDLE acquireTrayMutexWithHandoff(bool serviceMode, bool openPanelOnExisting) {
     if (!traySingle) return nullptr;
     if (GetLastError() != ERROR_ALREADY_EXISTS) return traySingle;
 
-    // A stale tray from the opposite mode can still hold Local\TailRemote.Tray during
-    // Remote Unlock toggle:
-    // - serviceMode == false: we already hold Local\TailRemote.Host (no user host exists),
-    //   so the existing tray is a stale bridge-only tray left over after service uninstall.
-    // - serviceMode == true: if Local\TailRemote.Host still exists, the old user host tray
-    //   is still shutting down after service install.
+    // Wait for an existing Local\TailRemote.Tray mutex to clear during mode transitions.
     bool shouldReplace = !serviceMode;
     if (serviceMode) {
         if (HANDLE oldHost = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\TailRemote.Host")) {
@@ -128,7 +123,7 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         DestroyMenu(menu);
         if (choice == 1) panel();
         if (choice == 3) panel(L"--check-updates");
-        if (choice == 2) DestroyWindow(window);
+        if (choice == 2 && IsWindow(window)) DestroyWindow(window);
         return 0;
     }
     if (msg == WM_DESTROY) { quitting = true; Shell_NotifyIconW(NIM_DELETE, &icon); PostQuitMessage(0); return 0; }

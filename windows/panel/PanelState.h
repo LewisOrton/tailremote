@@ -38,6 +38,7 @@ extern float toggleAnim;
 extern bool userResized;
 extern LARGE_INTEGER animLastQpc, animQpcFreq;
 extern bool tsCopied, directCopied, tsAiCopied, dirAiCopied;
+extern bool hasFetched;
 extern std::optional<bool> pending;
 extern bool discovering, stalePeers;
 extern std::vector<Peer> peers;
@@ -109,22 +110,18 @@ void putScrollable(int id, int x, int y, int w, int ht);
 void layout();
 void fonts();
 void updateTooltipText(int target, const std::wstring &tipText);
-void applyLanguage();
-void syncShareTabVisibility();
 void apply(Snapshot next);
 
 // PanelActions.cpp
 std::wstring currentDirectShareUrl();
-void copyTextToClipboard(const std::wstring &text, int feedbackBtn = 0, UINT timerId = 0,
-                         tv::i18n::Key copiedKey = tv::i18n::Key::BtnCopied, UINT durationMs = 1600);
+void copyTextToClipboard(const std::wstring &text, UINT timerId = 0, UINT durationMs = 1600);
 void copyAiPrompt(const std::wstring &context, const std::wstring &rawError, const std::wstring &status,
-                  int feedbackBtn, UINT timerId);
+                  UINT timerId);
 void copy();
 void pumpDirectToggleQueue();
 void toggleDirectOptimistic(bool next);
 void beginDiscovery(bool background = false);
 void showPeers(std::optional<std::vector<Peer>> &result, bool complete = true);
-void openLanguageMenu();
 bool openUrl(const std::wstring &url, bool appMode = false);
 
 // PanelDraw.cpp

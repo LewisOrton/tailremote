@@ -96,8 +96,6 @@ static void compute_pacer_params(const tailrtc_t *rtc,
             max_burst_bytes = 32768.0;
         }
     } else {
-        /* After congestion has been observed, scale burst floor with target_bps so
-         * low-bitrate bottlenecks (e.g. 2 Mbps) aren't flooded by 64 KB spikes. */
         double floor_bytes = (target_bps / 8.0) * 0.060;
         if (floor_bytes > 65536.0) floor_bytes = 65536.0;
         if (floor_bytes < 12288.0) floor_bytes = 12288.0;
@@ -141,9 +139,6 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
         if (!entry->valid || entry->seq != orig_seq) {
             continue;
         }
-        /* Ignore stale packets (> 2000 ms old) or recently retransmitted (< 20 ms).
-         * Keep the RTX window wide enough to outlast transient congestion queue drains
-         * (e.g. 20 -> 2 Mbps step-downs) so receivers don't stall waiting for a PLI timeout. */
         if (now_ms < entry->send_ms || (now_ms - entry->send_ms) > 2000ULL) {
             continue;
         }
@@ -177,8 +172,6 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
             pkt_len <= 0) {
             continue;
         }
-        /* Advance rtx_seq immediately once tailrtc_srtp_protect_rtp records (rtx_ssrc, cand_rtx_seq)
-         * so a transient sendto() failure cannot permanently wedge RTX with replay_fail. */
         rtc->rtx_seq = (uint16_t)(cand_rtx_seq + 1u);
 
         ssize_t sent = tailrtc_sendto(rtc->sock, rtx_buf, (size_t)pkt_len, 0,
@@ -262,8 +255,7 @@ void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len)
     }
 }
 
-/* Priority audio drain: runs on io_thread BEFORE video pacer so 20 ms Opus packets
- * are never delayed behind video bursts. Zero malloc. */
+/* Priority audio drain on io_thread before video pacing. */
 void tailrtc_drain_audio_ring(tailrtc_t *rtc)
 {
     uint32_t tail = atomic_load_explicit(&rtc->audio_tail, memory_order_relaxed);
@@ -393,14 +385,18 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
         return 0;
     }
 
-    /* Token-bucket pacer refill: pace regular video at max(2.5 * target_bps, 2.5 Mbps) */
+    /* Refill pacer token bucket. */
     double pacing_bps = 2500000.0;
     double max_burst_bytes = 65536.0;
     compute_pacer_params(rtc, &pacing_bps, &max_burst_bytes);
-    int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
-    int clean_lan = (!rtc->bwe.had_overuse && !in_overuse && rtc->io_rtt_ms < 15.0);
-
     uint64_t now_us = tailrtc_now_us();
+    int in_overuse = (rtc->bwe.bw_state == TAILRTC_BW_OVERUSE || rtc->bwe.rate_state == 2);
+    int recovered = (!rtc->bwe.had_overuse ||
+                     (rtc->bwe.last_decrease_us > 0 &&
+                      (int64_t)now_us > rtc->bwe.last_decrease_us + 1500000LL));
+    int clean_lan = (!in_overuse && rtc->io_rtt_ms < 15.0 &&
+                     rtc->bwe.qdelay_ms < 15.0 && rtc->bwe.last_loss_rate < 0.02 &&
+                     recovered);
     if (rtc->pacer_last_us == 0) {
         rtc->pacer_last_us = now_us;
         rtc->pacer_tokens_bytes = max_burst_bytes;
@@ -426,9 +422,6 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             uint64_t now_ms = tailrtc_now_ms();
             const uint64_t stale_ms = 1000ULL;
             if (now_ms > slot->enqueue_ms && (now_ms - slot->enqueue_ms) > stale_ms) {
-                /* Pacer backlog grew truly stale (>1s): flush the entire slab and reset
-                 * pacer tokens so the freshly requested IDR is not trapped behind
-                 * broken P-frames. */
                 uint64_t dropped = 0;
                 do {
                     tailrtc_slab_release_read(&rtc->tx_slab, idx);

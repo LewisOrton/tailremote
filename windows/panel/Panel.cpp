@@ -28,6 +28,7 @@ float toggleAnim = 0.0f;
 bool userResized = false;
 LARGE_INTEGER animLastQpc{}, animQpcFreq{};
 bool tsCopied = false, directCopied = false, tsAiCopied = false, dirAiCopied = false;
+bool hasFetched = false;
 std::optional<bool> pending;
 bool discovering = false, stalePeers = false;
 std::vector<Peer> peers;
@@ -45,7 +46,7 @@ int width = 520, height = 434;
 std::optional<QrCode> qr;
 
 static std::vector<int> focusOrder() {
-    std::vector<int> order{LangMenu, TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
+    std::vector<int> order{TabTailscale, TabDirect, WinMinBtn, WinCloseBtn, Copy, TsOpenConsole,
                            TsCopyAiBtn, DirPortPill, DirToggle, DirCopyAiBtn, DirAddrCombo, DirCopyBtn, DirResetBtn};
     for (int id = FirstPeer; id < int(controls.size()); ++id) order.push_back(id);
     order.insert(order.end(), {FooterVersion, RemoteUnlock, Login});
@@ -139,17 +140,11 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             tool.uId = id;
             SendMessageW(tooltipHwnd, TTM_ADDTOOLW, 0, LPARAM(&tool));
         }
+        resetRenderCache();
+        hasFetched = false;
         fonts();
-        applyLanguage();
-        set(StatusLabel, T(tv::i18n::Key::StatusStarting));
-        set(HostLabel, T(tv::i18n::Key::ThisPc));
-        set(HintLabel, T(tv::i18n::Key::HintStartingHost));
-        set(EmptyLabel, T(tv::i18n::Key::DevicesLooking));
-        set(FooterVersion, L"v" + tv::i18n::toWide(tv::updater::currentVersion()));
-        controls[Login].enabled = false;
         model.remoteUnlock = serviceInstalled();
-        syncShareTabVisibility();
-        layout();
+        render(true);
         SetTimer(w, 1, 2000, nullptr);
         SetTimer(w, 3, 8000, nullptr);
         SetTimer(w, 5, (startupManualCheck || startupSilentCheck || startupShowVddGuide) ? 600 : 5000, nullptr);
@@ -159,10 +154,12 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     }
     case discovered: {
+        std::unique_ptr<std::optional<std::vector<Peer>>> result((std::optional<std::vector<Peer>> *)b);
+        if (!window || !IsWindow(w) || !result)
+            return 0;
         const bool complete = (a != 0);
         if (complete)
             discovering = false;
-        std::unique_ptr<std::optional<std::vector<Peer>>> result((std::optional<std::vector<Peer>> *)b);
         showPeers(*result, complete);
         return 0;
     }
@@ -387,10 +384,14 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case WM_DPICHANGED: {
         discardPanelTarget();
-        dpi = HIWORD(a);
+        if (HIWORD(a) >= 96)
+            dpi = HIWORD(a);
         fonts();
-        auto r = (RECT *)b;
-        SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
+        if (auto r = reinterpret_cast<const RECT *>(b)) {
+            SetWindowPos(w, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER);
+        } else {
+            fitWindowHeight();
+        }
         layout();
         RedrawWindow(w, nullptr, nullptr, RDW_INVALIDATE);
         return 0;
@@ -415,29 +416,23 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
             beginDiscovery(true);
         if (a == 2) {
             tsCopied = false;
-            set(Copy, T(tv::i18n::Key::BtnCopyLink));
-            invalidateControl(Copy);
             KillTimer(w, 2);
+            render();
         }
         if (a == 4) {
             directCopied = false;
-            if (DirCopyBtn) {
-                set(DirCopyBtn, T(tv::i18n::Key::BtnCopyLink));
-                invalidateControl(DirCopyBtn);
-            }
             KillTimer(w, 4);
+            render();
         }
         if (a == 12) {
             tsAiCopied = false;
-            set(TsCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
-            layout();
             KillTimer(w, 12);
+            render();
         }
         if (a == 13) {
             dirAiCopied = false;
-            set(DirCopyAiBtn, T(tv::i18n::Key::AiCopyBtn));
-            layout();
             KillTimer(w, 13);
+            render();
         }
         if (a == 11) {
             KillTimer(w, 11);
@@ -552,8 +547,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     }
     case vddInstallDone: {
-        vddBusy = false;
         std::unique_ptr<tv::vdd::InstallResult> res((tv::vdd::InstallResult *)b);
+        vddBusy = false;
+        if (!window || !IsWindow(w))
+            return 0;
         if (res && res->ok) {
             if (vddWindow)
                 DestroyWindow(vddWindow);
@@ -578,8 +575,10 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     }
     case vddActionDone: {
-        vddBusy = false;
         std::unique_ptr<std::wstring> err((std::wstring *)b);
+        vddBusy = false;
+        if (!window || !IsWindow(w))
+            return 0;
         if (err && !err->empty()) {
             auto body = tv::i18n::format(T(tv::i18n::Key::VddFailedBodyFmt), L"{error}", *err);
             MessageBoxW(window, body.c_str(), T(tv::i18n::Key::VddFailedTitle).c_str(), MB_ICONWARNING);
@@ -609,29 +608,29 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case wakeDone: {
         std::unique_ptr<WakeDonePayload> payload(reinterpret_cast<WakeDonePayload *>(b));
-        if (payload) {
-            wakingPeers.erase(payload->key);
-            const ULONGLONG now = GetTickCount64();
-            const ULONGLONG duration = payload->ok ? 4000 : 5000;
-            peerWakeFeedback[payload->key] = {payload->text, !payload->ok, now + duration};
-            ULONGLONG nextExpiry = 0;
-            for (const auto &kv : peerWakeFeedback) {
-                if (kv.second.expiresAt > now && (nextExpiry == 0 || kv.second.expiresAt < nextExpiry))
-                    nextExpiry = kv.second.expiresAt;
-            }
-            if (nextExpiry > now)
-                SetTimer(w, 14, UINT(nextExpiry - now + 50), nullptr);
-            for (int id = FirstPeer; id < int(controls.size()); ++id)
-                invalidateControl(id);
+        if (!window || !IsWindow(w) || !payload)
+            return 0;
+        wakingPeers.erase(payload->key);
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG duration = payload->ok ? 4000 : 5000;
+        peerWakeFeedback[payload->key] = {payload->text, !payload->ok, now + duration};
+        ULONGLONG nextExpiry = 0;
+        for (const auto &kv : peerWakeFeedback) {
+            if (kv.second.expiresAt > now && (nextExpiry == 0 || kv.second.expiresAt < nextExpiry))
+                nextExpiry = kv.second.expiresAt;
         }
+        if (nextExpiry > now)
+            SetTimer(w, 14, UINT(nextExpiry - now + 50), nullptr);
+        for (int id = FirstPeer; id < int(controls.size()); ++id)
+            invalidateControl(id);
         return 0;
     }
     case updateChecked: {
-        updateCheckBusy = false;
-        bool manual = a != 0;
         std::unique_ptr<tv::updater::CheckResult> res((tv::updater::CheckResult *)b);
-        if (!res)
+        updateCheckBusy = false;
+        if (!window || !IsWindow(w) || !res)
             return 0;
+        bool manual = a != 0;
         if (!res->ok) {
             if (manual) {
                 auto body = tv::i18n::format(T(tv::i18n::Key::UpdateCheckFailedBodyFmt), L"{error}",
@@ -652,10 +651,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 model.updateState = "available";
                 model.updateCurrent = res->currentVersion;
                 model.updateAvailable = res->info.version;
-                layout();
-                std::wstring tip = T(tv::i18n::Key::UpdateAvailableTitle) + L" (v" +
-                                   tv::i18n::toWide(res->info.version) + L")";
-                updateTooltipText(FooterVersion, tip);
+                render();
             }
         } else {
             dialogs.activeUpdateInfo.reset();
@@ -664,8 +660,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 model.updateState != "idle") {
                 model.updateState = "idle";
                 model.updateAvailable.clear();
-                layout();
-                updateTooltipText(FooterVersion, T(tv::i18n::Key::UpdateCheckMenu));
+                render();
             }
             if (manual) {
                 auto body = tv::i18n::format(T(tv::i18n::Key::UpdateUpToDateBodyFmt), L"{version}",
@@ -676,66 +671,68 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     }
     case updateStageMsg: {
+        if (!window || !IsWindow(w))
+            return 0;
         auto st = static_cast<tv::updater::ApplyStage>(a);
         if (st == tv::updater::ApplyStage::Downloading) {
             model.updateState = "downloading";
             if (b >= 0 && b <= 1000) model.updateProgress = double(b) / 1000.0;
-            KillTimer(w, 8);
-            updateTooltipText(FooterVersion, T(tv::i18n::Key::UpdateDownloading));
         } else if (st == tv::updater::ApplyStage::Verifying) {
             model.updateState = "verifying";
             model.updateProgress = 1.0;
-            SetTimer(w, 8, 30, nullptr);
-            updateTooltipText(FooterVersion, T(tv::i18n::Key::UpdateVerifying));
         } else {
             model.updateState = "installing";
             model.updateProgress = 1.0;
-            SetTimer(w, 8, 30, nullptr);
-            updateTooltipText(FooterVersion, T(tv::i18n::Key::UpdateInstalling));
         }
-        invalidateControl(FooterVersion);
+        render();
         return 0;
     }
     case updateApplied: {
-        updateApplyBusy = false;
-        KillTimer(w, 8);
         std::unique_ptr<tv::updater::ApplyResult> res((tv::updater::ApplyResult *)b);
+        updateApplyBusy = false;
+        if (!window || !IsWindow(w))
+            return 0;
         if (res && res->ok) {
             DestroyWindow(window);
             return 0;
         }
         model.updateState = "error";
-        layout();
-        invalidateControl(FooterVersion);
+        render();
         return 0;
     }
     case fetched: {
-        busy = false;
         std::unique_ptr<Snapshot> result((Snapshot *)b);
+        busy = false;
         if (a)
             settingsBusy = false;
+        if (!window || !IsWindow(w) || !result)
+            return 0;
         apply(std::move(*result));
         if (pending)
             refresh();
         return 0;
     }
     case directToggleStepDone: {
-        directToggleInFlight = false;
         std::unique_ptr<std::wstring> err((std::wstring *)b);
+        directToggleInFlight = false;
+        if (!window || !IsWindow(w))
+            return 0;
         if (desiredDirectEnabled.has_value()) {
             pumpDirectToggleQueue();
         } else {
             if (err && !err->empty()) {
                 model.directError = *err;
-                syncDirectControls();
+                render();
             }
             refresh();
         }
         return 0;
     }
     case directDone: {
-        portApplying = false;
         std::unique_ptr<std::wstring> err((std::wstring *)b);
+        portApplying = false;
+        if (!window || !IsWindow(w))
+            return 0;
         if (err && !err->empty()) {
             MessageBoxW(window, err->c_str(), T(tv::i18n::Key::AppTitle).c_str(), MB_ICONWARNING);
         }
@@ -744,6 +741,8 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
     }
     case serviceDone: {
         serviceBusy = false;
+        if (!window || !IsWindow(w))
+            return 0;
         bool enabling = a != 0;
         DWORD err = DWORD(b);
         if (err == 0) {
@@ -754,8 +753,7 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
                 ShellExecuteW(nullptr, L"open", hostExe.c_str(), L"--tray", nullptr, SW_SHOWNORMAL);
         }
         model.remoteUnlock = serviceInstalled();
-        controls[RemoteUnlock].enabled = true;
-        invalidateControl(RemoteUnlock);
+        render();
         if (err != 0 && err != ERROR_CANCELLED) {
             MessageBoxW(window,
                         T(enabling ? tv::i18n::Key::ErrEnableRemoteUnlock : tv::i18n::Key::ErrDisableRemoteUnlock)
@@ -766,7 +764,19 @@ LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         return 0;
     }
     case WM_DESTROY:
+        for (UINT_PTR tid : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 12u, 13u, 14u})
+            KillTimer(w, tid);
+        if (portWindow && IsWindow(portWindow))
+            DestroyWindow(portWindow);
+        if (vddWindow && IsWindow(vddWindow))
+            DestroyWindow(vddWindow);
+        if (tooltipHwnd && IsWindow(tooltipHwnd))
+            DestroyWindow(tooltipHwnd);
+        tooltipHwnd = nullptr;
+        discardPanelTarget();
         detachPanelUia(w);
+        window = nullptr;
+        resetRenderCache();
         PostQuitMessage(0);
         return 0;
     }
@@ -785,17 +795,22 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
     else if (argStr.find(L"--show-vdd-guide") != std::wstring_view::npos)
         startupShowVddGuide = true;
 
-    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\TailRemote.NativePanel");
+    std::wstring mutexName = panel::isIsolated()
+        ? (L"Local\\TailRemote.NativePanel." + std::to_wstring(panel::apiPort()))
+        : L"Local\\TailRemote.NativePanel";
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
     if (!mutex)
         return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        if (auto existing = FindWindowW(mainClass, nullptr)) {
-            ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
-            SetForegroundWindow(existing);
-            if (startupManualCheck)
-                PostMessageW(existing, triggerManualUpdateCheck, 0, 0);
-            else if (startupSilentCheck)
-                PostMessageW(existing, triggerSilentUpdateCheck, 0, 0);
+        if (!panel::isIsolated()) {
+            if (auto existing = FindWindowW(mainClass, nullptr)) {
+                ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOW);
+                SetForegroundWindow(existing);
+                if (startupManualCheck)
+                    PostMessageW(existing, triggerManualUpdateCheck, 0, 0);
+                else if (startupSilentCheck)
+                    PostMessageW(existing, triggerSilentUpdateCheck, 0, 0);
+            }
         }
         CloseHandle(mutex);
         return 0;
@@ -830,6 +845,7 @@ int runPanel(HINSTANCE instance, std::wstring_view argStr, int show) {
         CW_USEDEFAULT, CW_USEDEFAULT, std::min<int>(initW, work.right - work.left),
         std::min<int>(initH, work.bottom - work.top), nullptr, nullptr, instance, nullptr);
     if (!w) {
+        CoUninitialize();
         CloseHandle(mutex);
         return 1;
     }

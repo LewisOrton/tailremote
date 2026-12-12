@@ -20,8 +20,7 @@ ComPtr<ID2D1SolidColorBrush> makeBrush(COLORREF c, float a) {
 void applyTextRenderingParams() {
     if (!theme.drawingTarget() || !theme.dwFactory)
         return;
-    // Standard DPI (100%-125%): NATURAL keeps horizontal CJK strokes pixel-snapped and uniform (prevents alternating
-    // thick/thin bars) while preserving subpixel horizontal kerning. HiDPI (>=150%): NATURAL_SYMMETRIC.
+    // Use NATURAL at standard DPI (<150%) and NATURAL_SYMMETRIC at HiDPI (>=150%).
     const DWRITE_RENDERING_MODE mode =
         theme.dpi >= 144 ? DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC : DWRITE_RENDERING_MODE_NATURAL;
     theme.drawingTarget()->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
@@ -394,19 +393,6 @@ void drawCheckbox(float x, float y, float size, bool checked, bool hot, bool ena
         COLORREF boxEdge = hot ? theme.accent : (theme.darkMode ? RGB(78, 78, 84) : RGB(206, 210, 218));
         fillRoundRect(x, y, size, size, r, theme.card, boxEdge, 1.0f, 1.2f);
     }
-}
-
-void drawGlobeIcon(float cx, float cy, float rad, COLORREF color) {
-    auto br = makeBrush(color);
-    auto st = roundStroke();
-    float sw = std::max(1.1f, pxf(1.15f));
-    theme.drawingTarget()->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), br.Get(), sw);
-    theme.drawingTarget()->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad * 0.48f, rad), br.Get(), sw);
-    theme.drawingTarget()->DrawLine(D2D1::Point2F(cx - rad, cy), D2D1::Point2F(cx + rad, cy), br.Get(), sw, st.Get());
-    theme.drawingTarget()->DrawLine(D2D1::Point2F(cx - rad * 0.84f, cy - rad * 0.48f),
-                          D2D1::Point2F(cx + rad * 0.84f, cy - rad * 0.48f), br.Get(), sw, st.Get());
-    theme.drawingTarget()->DrawLine(D2D1::Point2F(cx - rad * 0.84f, cy + rad * 0.48f),
-                          D2D1::Point2F(cx + rad * 0.84f, cy + rad * 0.48f), br.Get(), sw, st.Get());
 }
 
 void drawRotateIcon(float cx, float cy, COLORREF color) {

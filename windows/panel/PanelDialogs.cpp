@@ -26,7 +26,7 @@ void applyPortFromPopover() {
     }
     dialogs.portApplying = true;
     model.directPort = portVal;
-    syncDirectControls();
+    render();
     DestroyWindow(dialogs.portWindow);
     auto doc = tv::MutJsonDoc::object();
     doc.root().set("port", int(portVal));
@@ -415,6 +415,9 @@ LRESULT CALLBACK vddProc(HWND w, UINT msg, WPARAM a, LPARAM b) {
         DestroyWindow(w);
         return 0;
     case WM_DESTROY:
+        dialogs.vddStatusLbl = nullptr;
+        dialogs.vddInstallBtn = nullptr;
+        dialogs.vddCancelBtn = nullptr;
         dialogs.vddWindow = nullptr;
         return 0;
     }
@@ -506,9 +509,7 @@ void startUpdateInstall() {
     dialogs.updateApplyBusy = true;
     model.updateState = "downloading";
     model.updateProgress = 0.0;
-    layout();
-    updateTooltipText(FooterVersion, T(tv::i18n::Key::UpdateDownloading));
-    invalidateControl(FooterVersion);
+    render();
 
     HWND owner = mainWindow;
     auto fallbackInfo = dialogs.activeUpdateInfo;

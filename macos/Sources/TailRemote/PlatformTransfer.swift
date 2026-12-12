@@ -26,12 +26,19 @@ final class PlatformTransfer {
         let resolved: String
         var lastUsed: TimeInterval
     }
+    private struct ProbedFolderEntry {
+        var expiresAt: TimeInterval
+        var activeCount: Int = 0
+    }
     private struct CacheState {
         var dirReservations: [String: DirReservationEntry] = [:]
+        var probedFolders: [String: ProbedFolderEntry] = [:]
     }
     private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
     private nonisolated static let maxDirReservations = 4096
     private nonisolated static let dirReservationTTL: TimeInterval = 60 * 60
+    private nonisolated static let maxProbedFolders = 64
+    private nonisolated static let probedFolderTTL: TimeInterval = 15 * 60
     var onClipboardEvent: ((String) -> Void)?
 
     func setWatching(_ active: Bool) {
@@ -120,6 +127,129 @@ final class PlatformTransfer {
         var st = stat()
         guard Darwin.lstat(path, &st) == 0 else { return nil }
         return st.st_mode & S_IFMT
+    }
+
+    private nonisolated static func hasParentTraversalComponent(_ path: String) -> Bool {
+        path.split(separator: "/").contains("..")
+    }
+
+    /// Registers a canonical directory path returned by a recent drop-target probe.
+    @discardableResult
+    nonisolated func registerProbedFolder(_ rawPath: String) -> String? {
+        guard !rawPath.isEmpty, rawPath.hasPrefix("/"), !Self.hasParentTraversalComponent(rawPath) else {
+            return nil
+        }
+        guard Self.lstatMode(at: rawPath) == S_IFDIR else { return nil }
+        let canonical = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath().standardizedFileURL.path
+        guard Self.lstatMode(at: canonical) == S_IFDIR,
+              FileManager.default.isWritableFile(atPath: canonical) else {
+            return nil
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        let expiry = now + Self.probedFolderTTL
+        cacheLock.withLock { state in
+            if state.probedFolders.count >= Self.maxProbedFolders {
+                for (k, v) in state.probedFolders where v.activeCount == 0 && v.expiresAt <= now {
+                    state.probedFolders.removeValue(forKey: k)
+                }
+            }
+            while state.probedFolders.count >= Self.maxProbedFolders {
+                var oldestKey: String?
+                var oldestTime = Double.infinity
+                for (k, v) in state.probedFolders where v.activeCount == 0 && v.expiresAt < oldestTime {
+                    oldestKey = k
+                    oldestTime = v.expiresAt
+                }
+                guard let key = oldestKey else { break }
+                state.probedFolders.removeValue(forKey: key)
+            }
+            var entry = state.probedFolders[canonical] ?? ProbedFolderEntry(expiresAt: expiry, activeCount: 0)
+            entry.expiresAt = expiry
+            state.probedFolders[canonical] = entry
+        }
+        return canonical
+    }
+
+    /// Strictly validates a destination folder path for `destination == "folder"`.
+    /// Only accepts canonicalized real directories currently present in the live probed-folder TTL allowlist.
+    nonisolated func validateFolderDestination(
+        _ rawPath: String,
+        percentDecode: Bool = true
+    ) throws -> URL {
+        try validateAndOptionallyLeaseFolderDestination(rawPath, percentDecode: percentDecode, acquireLease: false).url
+    }
+
+    private nonisolated func validateAndOptionallyLeaseFolderDestination(
+        _ rawPath: String,
+        percentDecode: Bool,
+        acquireLease: Bool
+    ) throws -> (url: URL, releaseLease: (@Sendable () -> Void)?) {
+        let decoded: String
+        if percentDecode {
+            guard let d = rawPath.removingPercentEncoding else {
+                throw PlatformError("Invalid destination folder.", status: 400)
+            }
+            decoded = d
+        } else {
+            decoded = rawPath
+        }
+        guard !decoded.isEmpty,
+              decoded.utf8.count <= 2048,
+              decoded.hasPrefix("/"),
+              !decoded.contains("\\"),
+              !Self.hasParentTraversalComponent(decoded),
+              decoded.utf8.allSatisfy({ $0 >= 0x20 && $0 != 0x7F }) else {
+            throw PlatformError("Invalid destination folder.", status: 400)
+        }
+        let trimmed = decoded.hasSuffix("/") && decoded.count > 1 ? String(decoded.dropLast()) : decoded
+        // Reject symlinks directly at the requested path.
+        guard Self.lstatMode(at: trimmed) == S_IFDIR else {
+            throw PlatformError("Invalid destination folder.", status: 400)
+        }
+        let canonicalURL = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL
+        let canonical = canonicalURL.path
+        guard Self.lstatMode(at: canonical) == S_IFDIR,
+              FileManager.default.isWritableFile(atPath: canonical) else {
+            throw PlatformError("Destination folder is not writable.", status: 403)
+        }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        let isProbed = cacheLock.withLock { state -> Bool in
+            guard var entry = state.probedFolders[canonical],
+                  entry.activeCount > 0 || entry.expiresAt > now else {
+                return false
+            }
+            entry.expiresAt = now + Self.probedFolderTTL
+            if acquireLease {
+                entry.activeCount += 1
+            }
+            state.probedFolders[canonical] = entry
+            return true
+        }
+        guard isProbed else {
+            throw PlatformError("Destination folder is not permitted.", status: 403)
+        }
+        guard acquireLease else {
+            return (canonicalURL, nil)
+        }
+        let lock = cacheLock
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let release: @Sendable () -> Void = {
+            let shouldRelease = released.withLock { done -> Bool in
+                if done { return false }
+                done = true
+                return true
+            }
+            guard shouldRelease else { return }
+            let finishTime = CFAbsoluteTimeGetCurrent()
+            lock.withLock { state in
+                guard var entry = state.probedFolders[canonical] else { return }
+                entry.activeCount = max(0, entry.activeCount - 1)
+                entry.expiresAt = finishTime + Self.probedFolderTTL
+                state.probedFolders[canonical] = entry
+            }
+        }
+        return (canonicalURL, release)
     }
 
     private nonisolated static func ensureSafeSubdirectories(under root: URL, segments: [String]) throws -> URL {
@@ -260,8 +390,32 @@ final class PlatformTransfer {
         relativePath rawRelativePath: String? = nil,
         transferId: String? = nil,
         isDirectory: Bool = false,
+        destinationPath: String? = nil,
         baseDirectoryOverride: URL? = nil
     ) throws -> (url: URL, handle: FileHandle?, relativePath: String) {
+        let res = try createUploadFileWithLease(
+            filename: rawName,
+            destination: destination,
+            relativePath: rawRelativePath,
+            transferId: transferId,
+            isDirectory: isDirectory,
+            destinationPath: destinationPath,
+            baseDirectoryOverride: baseDirectoryOverride,
+            acquireFolderLease: false
+        )
+        return (res.url, res.handle, res.relativePath)
+    }
+
+    nonisolated func createUploadFileWithLease(
+        filename rawName: String,
+        destination: String,
+        relativePath rawRelativePath: String? = nil,
+        transferId: String? = nil,
+        isDirectory: Bool = false,
+        destinationPath: String? = nil,
+        baseDirectoryOverride: URL? = nil,
+        acquireFolderLease: Bool = true
+    ) throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?) {
         if let transferId, !transferId.isEmpty, !Self.isValidTransferId(transferId) {
             throw PlatformError("Invalid transfer ID.", status: 400)
         }
@@ -291,10 +445,22 @@ final class PlatformTransfer {
         }
 
         let baseDir: URL
+        var releaseLease: (@Sendable () -> Void)?
         if let baseDirectoryOverride {
             baseDir = baseDirectoryOverride
         } else {
             switch destination {
+            case "folder":
+                guard let destinationPath, !destinationPath.isEmpty else {
+                    throw PlatformError("Missing destination folder.", status: 400)
+                }
+                let validated = try validateAndOptionallyLeaseFolderDestination(
+                    destinationPath,
+                    percentDecode: true,
+                    acquireLease: acquireFolderLease && !isDirectory
+                )
+                baseDir = validated.url
+                releaseLease = validated.releaseLease
             case "desktop":
                 baseDir = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
             case "clipboard":
@@ -309,26 +475,32 @@ final class PlatformTransfer {
             }
         }
 
-        if destination == "clipboard" {
-            if let transferId, !transferId.isEmpty {
-                dirSegments.insert(transferId, at: 0)
+        do {
+            if destination == "clipboard" {
+                if let transferId, !transferId.isEmpty {
+                    dirSegments.insert(transferId, at: 0)
+                }
+            } else if let transferId, !transferId.isEmpty, !dirSegments.isEmpty {
+                dirSegments[0] = try resolveOrReserveTopDir(
+                    in: baseDir,
+                    destination: destination,
+                    transferId: transferId,
+                    requestedTopDir: dirSegments[0]
+                )
             }
-        } else if let transferId, !transferId.isEmpty, !dirSegments.isEmpty {
-            dirSegments[0] = try resolveOrReserveTopDir(
-                in: baseDir,
-                destination: destination,
-                transferId: transferId,
-                requestedTopDir: dirSegments[0]
-            )
-        }
 
-        let targetDir = try Self.ensureSafeSubdirectories(under: baseDir, segments: dirSegments)
-        if isDirectory {
-            return (targetDir, nil, dirSegments.joined(separator: "/"))
+            let targetDir = try Self.ensureSafeSubdirectories(under: baseDir, segments: dirSegments)
+            if isDirectory {
+                releaseLease?()
+                return (targetDir, nil, dirSegments.joined(separator: "/"), nil)
+            }
+            let (url, handle) = try Self.createExclusiveFile(in: targetDir, filename: leafName)
+            let storedPath = (dirSegments + [url.lastPathComponent]).joined(separator: "/")
+            return (url, handle, storedPath, releaseLease)
+        } catch {
+            releaseLease?()
+            throw error
         }
-        let (url, handle) = try Self.createExclusiveFile(in: targetDir, filename: leafName)
-        let storedPath = (dirSegments + [url.lastPathComponent]).joined(separator: "/")
-        return (url, handle, storedPath)
     }
 
     func download(for token: String) -> DownloadEntry? {

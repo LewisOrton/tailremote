@@ -113,6 +113,13 @@ enum class Key {
     DeviceOffline,
     DeviceWakeBtn,
     DeviceWakeSentViaFmt,
+    DeviceWakeNoRelay,
+    DeviceWakeFailed,
+
+    TimeJustNow,
+    TimeMinAgoFmt,
+    TimeHourAgoFmt,
+    TimeDayAgoFmt,
 
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
@@ -128,7 +135,6 @@ enum class Key {
     VddFailedBodyFmt, // "Could not set up virtual display: {error}"
     AiDirectFailed,
     AiTailscaleFailed,
-    DeviceWakeFailed,
 
     Count
 };

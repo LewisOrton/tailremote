@@ -295,10 +295,17 @@ private final class ActiveSession {
             guard let self, !self.closed else { throw MediaError("Session closed.") }
             do {
                 try await self.capture.prepare(displayID: displayID, fps: fps, limits: limits, maxSize: maxSize, showCursor: showCursor)
-                guard !self.closed, let stream = self.capture.stream else { throw MediaError("Session closed.") }
+                guard !self.closed, let stream = self.capture.stream else {
+                    if let orphan = self.capture.detachStream() {
+                        self.capture.removeOutput(from: orphan)
+                    }
+                    throw MediaError("Session closed.")
+                }
                 try await stream.startCapture()
                 if self.closed {
                     try? await stream.stopCapture()
+                    let detached = self.capture.detachStream() ?? stream
+                    self.capture.removeOutput(from: detached)
                     throw MediaError("Session closed.")
                 }
                 self.captureStarted = true
@@ -373,17 +380,19 @@ private final class ActiveSession {
         controls.releaseHeld()
         capture.stop()
         transport.close()
-        if captureStarted, let stream = capture.stream {
+        let stream = capture.detachStream()
+        if captureStarted, let stream {
             captureStarted = false
-            #if !TAILREMOTE_RELEASE_APP
             let capture = self.capture
-            #endif
-            Task {
+            Task { @MainActor in
                 try? await stream.stopCapture()
+                capture.removeOutput(from: stream)
                 #if !TAILREMOTE_RELEASE_APP
                 capture.trace?.flush()
                 #endif
             }
+        } else if let stream {
+            capture.removeOutput(from: stream)
         }
     }
 

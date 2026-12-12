@@ -10,6 +10,13 @@ on:
         description: 'Release notes (English default)'
         required: false
         default: ''
+      signing_policy:
+        description: 'SignPath policy (test-signing builds Windows artifacts without publishing)'
+        type: choice
+        options:
+          - test-signing
+          - release-signing
+        default: test-signing
       publish_cloudflare:
         description: 'Upload fallback binaries to R2 and deploy latest.json to Cloudflare Pages'
         type: boolean
@@ -29,20 +36,25 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
+      signing_policy: ${{ steps.v.outputs.signing_policy }}
     steps:
       - id: v
         shell: bash
         run: |
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
             RAW="${{ inputs.version }}"
+            POLICY="${{ inputs.signing_policy }}"
           else
             RAW="${GITHUB_REF_NAME}"
+            POLICY="release-signing"
           fi
           VERSION="${RAW#v}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "signing_policy=${POLICY}" >> "$GITHUB_OUTPUT"
 
   build-macos:
+    if: needs.meta.outputs.signing_policy == 'release-signing'
     needs: meta
     runs-on: macos-15
     steps:
@@ -103,8 +115,41 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: brew install esbuild
 
+      - name: macOS Release GUI smoke & deterministic UI fuzzer
+        run: |
+          ./tailrtc/scripts/build_mbedtls_min.sh
+          TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
+          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+
       - name: Build and package macOS app
         run: ./macos/release.sh
+
+      - name: macOS Release smoke gate
+        run: |
+          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
+          OBJC_META=$(otool -ov "$BIN")
+          for sym in HubWindow MainWindowController; do
+            if ! grep -q "$sym" <<<"$OBJC_META"; then
+              echo "::error::Missing ObjC metadata for ${sym} in ${BIN}."
+              exit 1
+            fi
+          done
+          "$BIN" --headless >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill -TERM "$PID" 2>/dev/null || true' EXIT
+          sleep 3
+          if ! kill -0 "$PID" 2>/dev/null; then
+            STATUS=0
+            wait "$PID" || STATUS=$?
+            cat "$LOG" || true
+            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+            exit 1
+          fi
+          kill -TERM "$PID"
+          wait "$PID" 2>/dev/null || true
+          trap - EXIT
+          echo "macOS Release smoke gate passed (ObjC metadata + headless launch)."
 
       - name: macOS size ledger & budget gate
         run: |
@@ -145,6 +190,9 @@ jobs:
   build-windows:
     needs: meta
     runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -175,6 +223,12 @@ jobs:
         run: |
           ./windows/release.ps1 -Architecture x64 -Version "${{ needs.meta.outputs.version }}"
 
+      - name: Windows Release GUI smoke & deterministic fuzzer
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'TailRemoteBuild\build-x64\Release\TailRemote.exe'
+          ./tests/gui/windows_ui_smoke.ps1 -ExePath $exe
+
       - name: Windows size ledger & budget gate
         shell: pwsh
         run: |
@@ -202,51 +256,49 @@ jobs:
             Write-Host "::warning::Windows setup.exe is $setupBytes bytes (>= 500,000 B budget; allowed via TAILREMOTE_ALLOW_OVER_500KB=1)."
           }
 
-      # Ready for SignPath.io once the open-source signing project is approved:
-      # Configure SIGNPATH_API_TOKEN, SIGNPATH_ORG_ID, SIGNPATH_PROJECT_SLUG in repository secrets.
       - name: Check SignPath secrets
-        id: signpath_cfg
         shell: pwsh
         env:
           SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
-          SIGNPATH_ORG_ID: ${{ secrets.SIGNPATH_ORG_ID }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
         run: |
-          $ready = ($env:SIGNPATH_API_TOKEN -and $env:SIGNPATH_ORG_ID) ? "true" : "false"
-          "enabled=$ready" >> $env:GITHUB_OUTPUT
+          if (-not $env:SIGNPATH_API_TOKEN -or -not $env:SIGNPATH_ORGANIZATION_ID) {
+            throw 'SIGNPATH_API_TOKEN and SIGNPATH_ORGANIZATION_ID are required.'
+          }
 
       - name: Upload unsigned Windows artifacts for SignPath
-        if: steps.signpath_cfg.outputs.enabled == 'true'
+        id: signpath_artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x64-unsigned
           path: |
             dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
             dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
+          if-no-files-found: error
 
-      - name: Submit Windows artifacts to SignPath.io (if configured)
-        if: steps.signpath_cfg.outputs.enabled == 'true'
+      - name: Submit Windows artifacts to SignPath.io
         uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG || 'tailremote' }}
-          signing-policy-slug: release-signing
+          signing-policy-slug: ${{ needs.meta.outputs.signing_policy }}
           artifact-configuration-slug: windows-zip
-          github-artifact-name: windows-x64-unsigned
+          github-artifact-id: ${{ steps.signpath_artifact.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: dist-signed
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.signpath_cfg.outputs.enabled != 'true'
-        with:
-          name: windows-x64
-          path: |
-            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
-            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
-          if-no-files-found: error
+      - name: Signed Windows installer size gate
+        shell: pwsh
+        run: |
+          $setup = 'dist-signed/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe'
+          $setupBytes = (Get-Item -LiteralPath $setup).Length
+          "Signed Windows setup.exe: $setupBytes bytes (budget < 500,000 bytes)." >> $env:GITHUB_STEP_SUMMARY
+          if ($setupBytes -ge 500000) {
+            throw "Signed Windows setup.exe is $setupBytes bytes (>= 500,000 B budget)."
+          }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.signpath_cfg.outputs.enabled == 'true'
         with:
           name: windows-x64
           path: |
@@ -254,8 +306,55 @@ jobs:
             dist-signed/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+  build-linux-arch:
+    if: needs.meta.outputs.signing_policy == 'release-signing'
+    needs: meta
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            cmake ninja pkgconf wayland wayland-protocols libpipewire wl-clipboard \
+            curl bzip2 tar zstd python esbuild nodejs
+
+      - name: Cache Mbed TLS (Linux x86_64)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: tailrtc/.deps/mbedtls-min
+          key: mbedtls-linux-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h') }}
+
+      - name: Build minimal Mbed TLS
+        run: ./tailrtc/scripts/build_mbedtls_min.sh
+
+      - name: Build Arch package
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          PKGVER="${VERSION//-/_}"
+          useradd -m builder
+          WORK_DIR="/tmp/tailremote-arch-pkg"
+          mkdir -p "$WORK_DIR" dist
+          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install "$WORK_DIR/"
+          sed -i "s/^pkgver=.*/pkgver=${PKGVER}/" "$WORK_DIR/PKGBUILD"
+          chown -R builder:builder "$WORK_DIR"
+          chmod -R a+rX "$PWD"
+          echo 'COMPRESSZST=(zstd -c -T0 -19 -)' >> /etc/makepkg.conf
+          su - builder -c "cd '$WORK_DIR' && TAILREMOTE_SRC_DIR='$PWD' makepkg -f --noconfirm"
+          cp "$WORK_DIR"/tailremote-*.pkg.tar.zst dist/
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-arch-x86_64
+          path: dist/tailremote-*.pkg.tar.zst
+          if-no-files-found: error
+
   publish:
-    needs: [meta, build-macos, build-windows]
+    if: needs.meta.outputs.signing_policy == 'release-signing'
+    needs: [meta, build-macos, build-windows, build-linux-arch]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -274,6 +373,12 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-x64
+          path: release-artifacts
+
+      - name: Download final Linux Arch artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-arch-x86_64
           path: release-artifacts
 
       - name: Generate latest.json
@@ -299,8 +404,13 @@ jobs:
           [[ -f "release-artifacts/TailRemote-${V}-arm64.zip" ]] && cp "release-artifacts/TailRemote-${V}-arm64.zip" "latest-aliases/TailRemote-arm64.zip"
           [[ -f "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" "latest-aliases/TailRemote-windows-x64-setup.exe"
           [[ -f "release-artifacts/TailRemote-${V}-windows-x64.zip" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64.zip" "latest-aliases/TailRemote-windows-x64.zip"
-          (cd release-artifacts && sha256sum TailRemote-* > SHA256SUMS.txt)
-          (cd latest-aliases && for f in TailRemote-*; do sha256sum "$f" > "${f}.sha256"; done)
+          shopt -s nullglob
+          for pkg in release-artifacts/tailremote-*.pkg.tar.zst; do
+            cp "$pkg" "latest-aliases/tailremote-x86_64.pkg.tar.zst"
+            break
+          done
+          (cd release-artifacts && shopt -s nullglob && sha256sum TailRemote-* tailremote-*.pkg.tar.zst > SHA256SUMS.txt)
+          (cd latest-aliases && shopt -s nullglob && for f in TailRemote-* tailremote-*; do sha256sum "$f" > "${f}.sha256"; done)
           ls -la release-artifacts latest-aliases
 
       - name: Create GitHub Release
@@ -334,6 +444,7 @@ jobs:
         with:
           subject-path: |
             release-artifacts/TailRemote-*
+            release-artifacts/tailremote-*.pkg.tar.zst
             release-artifacts/SHA256SUMS.txt
 
       - name: Upload fallback binaries to Cloudflare R2 (if configured)

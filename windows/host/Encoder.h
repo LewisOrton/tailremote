@@ -8,6 +8,7 @@
 #include <vector>
 
 struct IMFTransform;
+struct IMFSample;
 struct IMFMediaEventGenerator;
 struct IMFDXGIDeviceManager;
 struct ICodecAPI;
@@ -32,11 +33,16 @@ public:
               ID3D11Device* encodeDevice = nullptr, std::string* err = nullptr,
               H264Profile h264Profile = H264Profile::Baseline);
     using Packet = std::function<void(const EncodedPacket&)>;
-    bool encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback, std::string* err = nullptr);
+    bool encode(ID3D11Texture2D* texture, int64_t pts, bool key, const Packet& callback,
+                std::string* err = nullptr, bool isStaticSettle = false);
+    bool encodeNv12(const uint8_t* nv12, int64_t pts, bool key, const Packet& callback,
+                    std::string* err = nullptr, bool isStaticSettle = false);
     void setBitrate(int bitrate);
     const std::string& friendlyName() const { return friendlyName_; }
 
 private:
+    bool submitSample(IMFSample* sample, int64_t pts, bool key, const Packet& callback,
+                      std::string* err, bool isStaticSettle);
     bool drainOutput(const Packet& callback, std::string* err);
     void applyBitrate(int bitrate);
 
@@ -82,5 +88,9 @@ std::unique_ptr<Encoder> selectEncoder(ID3D11Texture2D* sample, UINT vendor, Vid
                                       std::string& implementation, const std::vector<std::string>& failed,
                                       std::string* err = nullptr,
                                       H264Profile h264Profile = H264Profile::Baseline);
+std::unique_ptr<Encoder> selectSoftwareEncoder(int width, int height, VideoCodec codec, int fps, int bitrate,
+                                               std::string& implementation, const std::vector<std::string>& failed,
+                                               std::string* err = nullptr,
+                                               H264Profile h264Profile = H264Profile::Baseline);
 bool supportsHardwareHEVC();
 } // namespace tv

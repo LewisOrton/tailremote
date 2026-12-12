@@ -377,6 +377,224 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(posted[3].type, .flagsChanged)
         XCTAssertEqual(posted[3].flags, [])
     }
+
+    @MainActor
+    func testBinaryFrameToLegacyJSONAllOpcodesAndSessionRoundTrip() throws {
+        var legacyPosted: [CGEvent] = []
+        let legacySession = PlatformInputSession(bounds: CGRect(x: 10, y: 20, width: 1001, height: 501)) {
+            legacyPosted.append($0)
+        }
+        var binaryPosted: [CGEvent] = []
+        let binarySession = PlatformInputSession(bounds: CGRect(x: 10, y: 20, width: 1001, height: 501)) {
+            binaryPosted.append($0)
+        }
+        var state = PrivilegedInputClient.LegacySessionState()
+
+        func parseDualEnvelope(_ frame: Data) throws -> (payloadObj: [String: Any], legacyData: Data, binaryData: Data) {
+            let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+                sessionID: "s1",
+                display: 1,
+                data: frame,
+                state: &state
+            ))
+            XCTAssertTrue(line.hasSuffix("\n"))
+            let outer = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+            let b64 = try XCTUnwrap(outer["payloadB64"] as? String)
+            let binaryData = try XCTUnwrap(Data(base64Encoded: b64))
+            XCTAssertEqual(binaryData, frame)
+            let payloadObj = try XCTUnwrap(outer["payload"] as? [String: Any])
+            let legacyData = try JSONSerialization.data(withJSONObject: payloadObj)
+            return (payloadObj, legacyData, binaryData)
+        }
+
+        // Coordinate-free wheel before any pointer event resolves current cursor into display bounds and scales line deltas
+        let initialWheel = Self.makeWheelFrame(mods: 0x00, isPixel: false, hasCoords: false, x: 0, y: 0, dx: 0, dy: 5)
+        let (initWheelObj, initWheelLegacy, initWheelBinary) = try parseDualEnvelope(initialWheel)
+        let initX = try XCTUnwrap(initWheelObj["x"] as? Double)
+        let initY = try XCTUnwrap(initWheelObj["y"] as? Double)
+        XCTAssertTrue(initX >= 0.0 && initX <= 1.0)
+        XCTAssertTrue(initY >= 0.0 && initY <= 1.0)
+        XCTAssertEqual(try XCTUnwrap(initWheelObj["dy"] as? Double), 50.0, accuracy: 1e-6)
+        legacySession.handleDirect(initWheelLegacy)
+        binarySession.handleDirect(initWheelBinary)
+        XCTAssertEqual(legacyPosted.last?.type, .scrollWheel)
+        XCTAssertEqual(binaryPosted.last?.type, .scrollWheel)
+        XCTAssertEqual(legacyPosted.last?.getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -50)
+
+        // 0x01: mouse move (no buttons held)
+        legacyPosted.removeAll()
+        binaryPosted.removeAll()
+        let moveFrame = Self.makeMoveFrame(mods: 0x05, x: 0x8000, y: 0x4000, seq: 101)
+        let (moveObj, moveLegacy, moveBinary) = try parseDualEnvelope(moveFrame)
+        XCTAssertEqual(moveObj["type"] as? String, "pointer")
+        XCTAssertEqual(moveObj["action"] as? String, "move")
+        XCTAssertEqual(moveObj["buttons"] as? Int, 0)
+        XCTAssertEqual(try XCTUnwrap(moveObj["x"] as? Double), Double(0x8000) / 65535.0, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(moveObj["y"] as? Double), Double(0x4000) / 65535.0, accuracy: 1e-6)
+        XCTAssertEqual(moveObj["modifiers"] as? Int, 0x05)
+        XCTAssertEqual(moveObj["seq"] as? Int, 101)
+        legacySession.handleDirect(moveLegacy)
+        binarySession.handleDirect(moveBinary)
+        XCTAssertEqual(legacyPosted.count, 1)
+        XCTAssertEqual(legacyPosted[0].type, .mouseMoved)
+        XCTAssertEqual(legacyPosted[0].location.x, 10.0 + Double(0x8000) / 65535.0 * 1000.0, accuracy: 0.5)
+        XCTAssertEqual(legacyPosted[0].location.y, 20.0 + Double(0x4000) / 65535.0 * 500.0, accuracy: 0.5)
+        XCTAssertEqual(legacyPosted[0].flags, [.maskShift, .maskAlternate])
+        XCTAssertEqual(binaryPosted.count, 1)
+        XCTAssertEqual(binaryPosted[0].type, .mouseMoved)
+
+        // 0x02: left mouse down -> 0x01 drag move preserves buttons=1 -> 0x03 left mouse up clears buttons
+        legacyPosted.removeAll()
+        binaryPosted.removeAll()
+        let leftDown = Self.makeButtonFrame(down: true, mods: 0x08, button: 0, x: 0x4000, y: 0xC000, seq: 102)
+        let (downObj, downLegacy, downBinary) = try parseDualEnvelope(leftDown)
+        XCTAssertEqual(downObj["action"] as? String, "down")
+        XCTAssertEqual(downObj["button"] as? Int, 0)
+        legacySession.handleDirect(downLegacy)
+        binarySession.handleDirect(downBinary)
+        XCTAssertEqual(legacyPosted.last?.type, .leftMouseDown)
+        XCTAssertEqual(binaryPosted.last?.type, .leftMouseDown)
+
+        let dragMove = Self.makeMoveFrame(mods: 0x00, x: 0x6000, y: 0xC000, seq: 103)
+        let (dragObj, dragLegacy, dragBinary) = try parseDualEnvelope(dragMove)
+        XCTAssertEqual(dragObj["buttons"] as? Int, 1)
+        legacySession.handleDirect(dragLegacy)
+        binarySession.handleDirect(dragBinary)
+        XCTAssertEqual(legacyPosted.last?.type, .leftMouseDragged)
+        XCTAssertEqual(binaryPosted.last?.type, .leftMouseDragged)
+
+        let leftUp = Self.makeButtonFrame(down: false, mods: 0x00, button: 0, x: 0x6000, y: 0xC000, seq: 104)
+        let (upObj, upLegacy, upBinary) = try parseDualEnvelope(leftUp)
+        XCTAssertEqual(upObj["action"] as? String, "up")
+        XCTAssertEqual(upObj["button"] as? Int, 0)
+        XCTAssertEqual(upObj["clickCount"] as? Int, 1)
+        legacySession.handleDirect(upLegacy)
+        binarySession.handleDirect(upBinary)
+        XCTAssertEqual(legacyPosted.last?.type, .leftMouseUp)
+        XCTAssertEqual(binaryPosted.last?.type, .leftMouseUp)
+
+        // Multi-click: rapid double-click at same point increments clickCount to 2 on both down and up
+        var clickState = PrivilegedInputClient.LegacySessionState()
+        let click1Down = Self.makeButtonFrame(down: true, button: 0, x: 0x5000, y: 0x5000, seq: 200)
+        let click1Up = Self.makeButtonFrame(down: false, button: 0, x: 0x5000, y: 0x5000, seq: 201)
+        let click2Down = Self.makeButtonFrame(down: true, button: 0, x: 0x5010, y: 0x5010, seq: 202)
+        let click2Up = Self.makeButtonFrame(down: false, button: 0, x: 0x5010, y: 0x5010, seq: 203)
+        let c1DownJSON = try XCTUnwrap(PrivilegedInputClient.binaryFrameToLegacyJSON(click1Down, state: &clickState, now: 10.0))
+        let c1DownObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(c1DownJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(c1DownObj["clickCount"] as? Int, 1)
+        _ = try XCTUnwrap(PrivilegedInputClient.binaryFrameToLegacyJSON(click1Up, state: &clickState, now: 10.05))
+        let c2DownJSON = try XCTUnwrap(PrivilegedInputClient.binaryFrameToLegacyJSON(click2Down, state: &clickState, now: 10.20))
+        let c2DownObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(c2DownJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(c2DownObj["clickCount"] as? Int, 2)
+        let c2UpJSON = try XCTUnwrap(PrivilegedInputClient.binaryFrameToLegacyJSON(click2Up, state: &clickState, now: 10.25))
+        let c2UpObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(c2UpJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(c2UpObj["clickCount"] as? Int, 2)
+        var clickPosted: [CGEvent] = []
+        let clickSession = PlatformInputSession(bounds: CGRect(x: 10, y: 20, width: 1001, height: 501)) {
+            clickPosted.append($0)
+        }
+        clickSession.handleDirect(Data(c2DownJSON.utf8))
+        XCTAssertEqual(clickPosted.last?.getIntegerValueField(.mouseEventClickState), 2)
+
+        // Right (button=2 -> mask 2) and middle (button=1 -> mask 4) button drag masks
+        let rightDown = Self.makeButtonFrame(down: true, mods: 0x00, button: 2, x: 0x2000, y: 0x2000, seq: 105)
+        _ = try parseDualEnvelope(rightDown)
+        let (rightDragObj, rightDragLegacy, _) = try parseDualEnvelope(Self.makeMoveFrame(x: 0x3000, y: 0x2000, seq: 106))
+        XCTAssertEqual(rightDragObj["buttons"] as? Int, 2)
+        legacySession.handleDirect(rightDragLegacy)
+        XCTAssertEqual(legacyPosted.last?.type, .rightMouseDragged)
+        _ = try parseDualEnvelope(Self.makeButtonFrame(down: false, button: 2, x: 0x3000, y: 0x2000, seq: 107))
+
+        let midDown = Self.makeButtonFrame(down: true, mods: 0x00, button: 1, x: 0x5000, y: 0x5000, seq: 108)
+        _ = try parseDualEnvelope(midDown)
+        let (midDragObj, midDragLegacy, _) = try parseDualEnvelope(Self.makeMoveFrame(x: 0x5000, y: 0x6000, seq: 109))
+        XCTAssertEqual(midDragObj["buttons"] as? Int, 4)
+        legacySession.handleDirect(midDragLegacy)
+        XCTAssertEqual(legacyPosted.last?.type, .otherMouseDragged)
+        _ = try parseDualEnvelope(Self.makeButtonFrame(down: false, button: 1, x: 0x5000, y: 0x6000, seq: 110))
+
+        // 0x04: wheel with coords updates lastPoint, then coordinate-free wheel reuses lastPoint
+        legacyPosted.removeAll()
+        binaryPosted.removeAll()
+        let wheelFrame = Self.makeWheelFrame(mods: 0x02, isPixel: true, hasCoords: true, x: 0x8000, y: 0x4000, dx: -12.5, dy: 3.25)
+        let (wheelObj, wheelLegacy, wheelBinary) = try parseDualEnvelope(wheelFrame)
+        XCTAssertEqual(wheelObj["type"] as? String, "wheel")
+        XCTAssertEqual(try XCTUnwrap(wheelObj["x"] as? Double), Double(0x8000) / 65535.0, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(wheelObj["y"] as? Double), Double(0x4000) / 65535.0, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(wheelObj["dx"] as? Double), -12.5, accuracy: 1e-5)
+        XCTAssertEqual(try XCTUnwrap(wheelObj["dy"] as? Double), 3.25, accuracy: 1e-5)
+        XCTAssertEqual(wheelObj["modifiers"] as? Int, 0x02)
+        legacySession.handleDirect(wheelLegacy)
+        binarySession.handleDirect(wheelBinary)
+        XCTAssertEqual(legacyPosted.count, 1)
+        XCTAssertEqual(legacyPosted[0].type, .scrollWheel)
+        XCTAssertEqual(legacyPosted[0].flags, [.maskControl])
+        XCTAssertEqual(binaryPosted.count, 1)
+        XCTAssertEqual(binaryPosted[0].type, .scrollWheel)
+
+        let wheelNoCoords = Self.makeWheelFrame(mods: 0x00, isPixel: false, hasCoords: false, x: 0, y: 0, dx: 0, dy: 5)
+        let (wheelNoCoordsObj, wheelNoCoordsLegacy, wheelNoCoordsBinary) = try parseDualEnvelope(wheelNoCoords)
+        XCTAssertEqual(try XCTUnwrap(wheelNoCoordsObj["x"] as? Double), Double(0x8000) / 65535.0, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(wheelNoCoordsObj["y"] as? Double), Double(0x4000) / 65535.0, accuracy: 1e-6)
+        legacySession.handleDirect(wheelNoCoordsLegacy)
+        binarySession.handleDirect(wheelNoCoordsBinary)
+        XCTAssertEqual(legacyPosted.count, 2)
+        XCTAssertEqual(binaryPosted.count, 2)
+
+        // 0x05: key down (with repeat)
+        legacyPosted.removeAll()
+        binaryPosted.removeAll()
+        let keyDownFrame = Self.makeKeyFrame(down: true, mods: 0x09, isRepeat: true, code: "KeyA")
+        let (keyDownObj, keyDownLegacy, keyDownBinary) = try parseDualEnvelope(keyDownFrame)
+        XCTAssertEqual(keyDownObj["type"] as? String, "key")
+        XCTAssertEqual(keyDownObj["action"] as? String, "down")
+        XCTAssertEqual(keyDownObj["code"] as? String, "KeyA")
+        XCTAssertEqual(keyDownObj["modifiers"] as? Int, 0x09)
+        XCTAssertEqual(keyDownObj["repeat"] as? Bool, true)
+        legacySession.handleDirect(keyDownLegacy)
+        binarySession.handleDirect(keyDownBinary)
+        XCTAssertEqual(legacyPosted.count, 1)
+        XCTAssertEqual(legacyPosted[0].type, .keyDown)
+        XCTAssertEqual(legacyPosted[0].getIntegerValueField(.keyboardEventKeycode), 0x00)
+        XCTAssertEqual(legacyPosted[0].getIntegerValueField(.keyboardEventAutorepeat), 1)
+        XCTAssertEqual(legacyPosted[0].flags, [.maskShift, .maskCommand])
+        XCTAssertEqual(binaryPosted.count, 1)
+        XCTAssertEqual(binaryPosted[0].type, .keyDown)
+
+        // 0x06: key up
+        legacyPosted.removeAll()
+        binaryPosted.removeAll()
+        let keyUpFrame = Self.makeKeyFrame(down: false, mods: 0x00, isRepeat: false, code: "Enter")
+        let (keyUpObj, keyUpLegacy, keyUpBinary) = try parseDualEnvelope(keyUpFrame)
+        XCTAssertEqual(keyUpObj["type"] as? String, "key")
+        XCTAssertEqual(keyUpObj["action"] as? String, "up")
+        XCTAssertEqual(keyUpObj["code"] as? String, "Enter")
+        XCTAssertEqual(keyUpObj["modifiers"] as? Int, 0x00)
+        XCTAssertEqual(keyUpObj["repeat"] as? Bool, false)
+        legacySession.handleDirect(keyUpLegacy)
+        binarySession.handleDirect(keyUpBinary)
+        XCTAssertEqual(legacyPosted.count, 1)
+        XCTAssertEqual(legacyPosted[0].type, .keyUp)
+        XCTAssertEqual(legacyPosted[0].getIntegerValueField(.keyboardEventKeycode), 0x24)
+        XCTAssertEqual(binaryPosted.count, 1)
+        XCTAssertEqual(binaryPosted[0].type, .keyUp)
+
+        // Unknown / invalid opcodes return nil from legacy conversion and emit payloadB64 only
+        var unusedState = PrivilegedInputClient.LegacySessionState()
+        XCTAssertNil(PrivilegedInputClient.binaryFrameToLegacyJSON(Data(), state: &unusedState))
+        XCTAssertNil(PrivilegedInputClient.binaryFrameToLegacyJSON(Data([0x07, 0, 0, 0, 0]), state: &unusedState))
+        XCTAssertNil(PrivilegedInputClient.binaryFrameToLegacyJSON(Data([0x01, 0, 0]), state: &unusedState))
+        let unknownFrame = Data([0x07, 0x01, 0x02])
+        let fallbackLine = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+            sessionID: "s1",
+            display: 1,
+            data: unknownFrame,
+            state: &unusedState
+        ))
+        let fallbackOuter = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fallbackLine.utf8)) as? [String: Any])
+        XCTAssertEqual(fallbackOuter["payloadB64"] as? String, unknownFrame.base64EncodedString())
+        XCTAssertNil(fallbackOuter["payload"])
+    }
 }
 
 // MARK: - PlatformTransferTests
@@ -785,8 +1003,8 @@ final class TSAccessTests: XCTestCase {
         )
         model.directEnabled = true
         model.discoveryError = "Connect Tailscale to continue."
-        model.onChange = {
-            observingDiscovering.append(model.discovering)
+        model.onChange = { state in
+            observingDiscovering.append(state.discovering)
         }
 
         await model.refreshPeers(background: true)
@@ -822,9 +1040,9 @@ final class TSAccessTests: XCTestCase {
         modelRef = model
         model.directEnabled = false
         model.discoveryError = "Connect Tailscale to continue."
-        model.onChange = {
+        model.onChange = { state in
             changeCount += 1
-            if model.discovering { sawDiscoveringTrue = true }
+            if state.discovering { sawDiscoveringTrue = true }
         }
 
         await model.refreshPeers(background: true)
@@ -865,6 +1083,249 @@ final class TSAccessTests: XCTestCase {
         XCTAssertTrue(sawDiscoveringTrue)
         XCTAssertFalse(model.discovering)
         XCTAssertEqual(model.discoveryError, "Connect Tailscale to continue.")
+    }
+
+    @MainActor
+    func testTailnetRecoveryRetriesFastThenSlowAndStopsWhenConnected() async {
+        var sleeps: [Duration] = []
+        var attempts = 0
+        let done = expectation(description: "recovery connected")
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(5),
+            fastRetryCount: 3,
+            slowRetryInterval: .milliseconds(30),
+            sync: {
+                attempts += 1
+                if attempts == 5 {
+                    done.fulfill()
+                    return true
+                }
+                return false
+            },
+            sleep: { duration in
+                sleeps.append(duration)
+                await Task.yield()
+            }
+        )
+
+        controller.updateConnectionState(connected: false)
+        // Duplicate disconnected notification while loop is running must not spawn a second loop.
+        controller.updateConnectionState(connected: false)
+        XCTAssertTrue(controller.isRecovering)
+
+        await fulfillment(of: [done], timeout: 2.0)
+        await Task.yield()
+
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 5)
+        XCTAssertEqual(sleeps, [
+            .milliseconds(5),
+            .milliseconds(5),
+            .milliseconds(5),
+            .milliseconds(30),
+            .milliseconds(30)
+        ])
+    }
+
+    @MainActor
+    func testTailnetRecoveryWakeDelaysThenRetriesUntilConnected() async {
+        var sleeps: [Duration] = []
+        var attempts = 0
+        let done = expectation(description: "wake recovery connected")
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(5),
+            fastRetryCount: 2,
+            slowRetryInterval: .milliseconds(30),
+            sync: {
+                attempts += 1
+                if attempts == 2 {
+                    done.fulfill()
+                    return true
+                }
+                return false
+            },
+            sleep: { duration in
+                sleeps.append(duration)
+                await Task.yield()
+            }
+        )
+
+        controller.handleWake()
+        await fulfillment(of: [done], timeout: 2.0)
+        await Task.yield()
+
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(sleeps, [.milliseconds(2), .milliseconds(5)])
+    }
+
+    @MainActor
+    func testTailnetRecoveryNetworkSatisfiedRespectsConnectionState() async {
+        var sleeps: [Duration] = []
+        var attempts = 0
+        let done = expectation(description: "network recovery connected")
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(5),
+            fastRetryCount: 2,
+            slowRetryInterval: .milliseconds(30),
+            sync: {
+                attempts += 1
+                done.fulfill()
+                return true
+            },
+            sleep: { duration in
+                sleeps.append(duration)
+                await Task.yield()
+            }
+        )
+
+        controller.handleNetworkSatisfied(isConnected: true)
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 0)
+
+        controller.handleNetworkSatisfied(isConnected: false)
+        await fulfillment(of: [done], timeout: 2.0)
+        await Task.yield()
+
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertEqual(sleeps, [.milliseconds(1)])
+    }
+
+    @MainActor
+    func testTailnetRecoveryStopCancelsAndPreventsRearm() async {
+        var attempts = 0
+        let enteredSleep = expectation(description: "entered sleep")
+        let cancelled = expectation(description: "sleep cancelled")
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .seconds(60),
+            fastRetryCount: 2,
+            slowRetryInterval: .seconds(60),
+            sync: {
+                attempts += 1
+                return false
+            },
+            sleep: { duration in
+                enteredSleep.fulfill()
+                do {
+                    try await Task.sleep(for: duration)
+                } catch {
+                    cancelled.fulfill()
+                    throw error
+                }
+            }
+        )
+
+        controller.updateConnectionState(connected: false)
+        await fulfillment(of: [enteredSleep], timeout: 2.0)
+        XCTAssertTrue(controller.isRecovering)
+
+        controller.stop()
+        await fulfillment(of: [cancelled], timeout: 2.0)
+        XCTAssertFalse(controller.isRecovering)
+
+        controller.handleWake()
+        controller.updateConnectionState(connected: false)
+        controller.handleNetworkSatisfied(isConnected: false)
+        XCTAssertFalse(controller.isRecovering)
+        XCTAssertEqual(attempts, 0)
+    }
+
+    @MainActor
+    func testTailnetRecoveryPreWakeSyncDoesNotCancelPendingWakeCheck() async {
+        var attempts = 0
+        let wakeSleepEntered = expectation(description: "wake sleep entered")
+        let wakeSyncDone = expectation(description: "wake sync completed")
+        var resumeWakeSleep: CheckedContinuation<Void, Error>?
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .seconds(2),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(1),
+            fastRetryCount: 2,
+            slowRetryInterval: .milliseconds(5),
+            sync: {
+                attempts += 1
+                wakeSyncDone.fulfill()
+                return true
+            },
+            sleep: { _ in
+                wakeSleepEntered.fulfill()
+                try await withCheckedThrowingContinuation { cont in
+                    resumeWakeSleep = cont
+                }
+            }
+        )
+
+        let preWakeGeneration = controller.currentGeneration
+        controller.handleWake()
+        await fulfillment(of: [wakeSleepEntered], timeout: 2.0)
+        XCTAssertTrue(controller.isRecovering)
+
+        // An older sync started before handleWake() finishes with connected=true:
+        // it must not cancel the pending post-wake check.
+        controller.updateConnectionState(connected: true, generation: preWakeGeneration)
+        XCTAssertTrue(controller.isRecovering)
+        XCTAssertEqual(attempts, 0)
+
+        resumeWakeSleep?.resume()
+        await fulfillment(of: [wakeSyncDone], timeout: 2.0)
+        XCTAssertEqual(attempts, 1)
+    }
+
+    @MainActor
+    func testTailnetRecoveryWakeRunsFreshSyncAfterPreWakeSyncCompletes() async {
+        var attempts = 0
+        let firstSyncStarted = expectation(description: "first sync started")
+        let secondSyncDone = expectation(description: "fresh post-wake sync ran")
+        var releaseFirstSync: CheckedContinuation<Void, Never>?
+
+        let controller = TailnetRecoveryController(
+            wakeDelay: .milliseconds(1),
+            networkDebounceDelay: .milliseconds(1),
+            fastRetryInterval: .milliseconds(1),
+            fastRetryCount: 2,
+            slowRetryInterval: .milliseconds(5),
+            sync: {
+                attempts += 1
+                if attempts == 1 {
+                    firstSyncStarted.fulfill()
+                    await withCheckedContinuation { cont in
+                        releaseFirstSync = cont
+                    }
+                    return true
+                }
+                secondSyncDone.fulfill()
+                return true
+            },
+            sleep: { _ in }
+        )
+
+        let preWakeTask = Task { @MainActor in
+            await controller.performSync()
+        }
+        await fulfillment(of: [firstSyncStarted], timeout: 2.0)
+
+        // Wake fires while the pre-wake sync is still in flight; wake delay finishes before pre-wake sync returns.
+        controller.handleWake()
+        await Task.yield()
+
+        releaseFirstSync?.resume()
+        _ = await preWakeTask.value
+        await fulfillment(of: [secondSyncDone], timeout: 2.0)
+        XCTAssertEqual(attempts, 2)
     }
 }
 
@@ -1224,14 +1685,14 @@ final class WakeOnLANTests: XCTestCase {
                 if i % 2 == 0 {
                     WakeOnLAN.cacheOnlinePeers([peer], to: url)
                 } else {
-                    SettingsStore.saveLanguage("ja", to: url)
+                    SettingsStore.saveSkippedUpdateVersion("1.2.3", to: url)
                 }
                 group.leave()
             }
         }
         group.wait()
 
-        XCTAssertEqual(SettingsStore.loadLanguage(from: url), "ja")
+        XCTAssertEqual(SettingsStore.loadSkippedUpdateVersion(from: url), "1.2.3")
         XCTAssertEqual(WakeOnLAN.loadCachedPeers(from: url)["node-1"]?.mac, "10:20:30:40:50:60")
     }
 }
@@ -1313,5 +1774,233 @@ final class ViewerBrowserSelectionTests: XCTestCase {
             bundleIDForAppURL: bundleID(for:)
         )
         XCTAssertNil(target)
+    }
+}
+
+final class DropTargetTests: XCTestCase {
+    @MainActor
+    func testValidateFolderDestinationRequiresLiveProbeAndRejectsUnprobedHomeTraversalAndSymlinks() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("tailremote-drop-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let projectsDir = root.appendingPathComponent("Projects", isDirectory: true)
+        let unprobedDir = root.appendingPathComponent("Unprobed", isDirectory: true)
+        let symlinkDir = root.appendingPathComponent("link-to-projects", isDirectory: true)
+
+        try fm.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: unprobedDir, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: symlinkDir, withDestinationURL: projectsDir)
+
+        let transfer = PlatformTransfer()
+
+        // 1. Unprobed directory (even inside real $HOME like NSHomeDirectory()) must be REJECTED.
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(NSHomeDirectory(), percentDecode: false)
+        ) { err in
+            XCTAssertEqual((err as? PlatformError)?.status, 403)
+        }
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(projectsDir.path, percentDecode: false)
+        ) { err in
+            XCTAssertEqual((err as? PlatformError)?.status, 403)
+        }
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(unprobedDir.path, percentDecode: false)
+        )
+
+        // 2. Registering the probed folder permits ONLY that canonical directory.
+        XCTAssertNotNil(transfer.registerProbedFolder(projectsDir.path))
+        let resolvedProbed = try transfer.validateFolderDestination(projectsDir.path, percentDecode: false)
+        XCTAssertEqual(resolvedProbed.path, projectsDir.resolvingSymlinksInPath().standardizedFileURL.path)
+
+        // Sibling unprobed directory remains rejected.
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(unprobedDir.path, percentDecode: false)
+        )
+
+        // 3. Rejects .. traversal, relative paths, symlinks (even to a probed target), and missing paths.
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(root.path + "/Projects/../Projects", percentDecode: false)
+        )
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination("relative/path", percentDecode: false)
+        )
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(symlinkDir.path, percentDecode: false)
+        )
+        XCTAssertThrowsError(
+            try transfer.validateFolderDestination(root.path + "/does-not-exist", percentDecode: false)
+        )
+    }
+
+    @MainActor
+    func testCreateUploadFileToProbedFolderWritesIntoExactDirectory() throws {
+        let fm = FileManager.default
+        let targetDir = fm.temporaryDirectory.appendingPathComponent("tailremote-folder-upload-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: targetDir) }
+        try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+
+        let transfer = PlatformTransfer()
+        let encodedPath = targetDir.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!
+
+        // Missing destinationPath for destination=folder must fail with 400.
+        XCTAssertThrowsError(
+            try transfer.createUploadFile(filename: "note.txt", destination: "folder", destinationPath: nil)
+        )
+
+        // Register probed folder and upload into it.
+        XCTAssertNotNil(transfer.registerProbedFolder(targetDir.path))
+        let (fileURL, handle, relPath) = try transfer.createUploadFile(
+            filename: "report.pdf",
+            destination: "folder",
+            destinationPath: encodedPath
+        )
+        try handle?.write(contentsOf: Data("hello".utf8))
+        try handle?.close()
+        XCTAssertEqual(fileURL.deletingLastPathComponent().resolvingSymlinksInPath().path, targetDir.resolvingSymlinksInPath().path)
+        XCTAssertEqual(relPath, "report.pdf")
+        XCTAssertEqual(try Data(contentsOf: fileURL), Data("hello".utf8))
+    }
+
+    @MainActor
+    func testDropTargetEndpointValidatesCoordsAndReturnsPayload() async throws {
+        let host = HostController()
+
+        // Missing query params -> 400.
+        let badGet = HostRequest(
+            method: "GET",
+            path: "/api/drop-target",
+            body: Data(),
+            local: true,
+            direct: false,
+            directToken: nil,
+            clientIP: nil,
+            hostHeader: "127.0.0.1:17581",
+            query: ["x": "0.5"]
+        )
+        let badGetResp = await host.handle(badGet)
+        XCTAssertEqual(badGetResp.status, 400)
+
+        // NaN coordinate -> 400.
+        let nanGet = HostRequest(
+            method: "GET",
+            path: "/api/drop-target",
+            body: Data(),
+            local: true,
+            direct: false,
+            directToken: nil,
+            clientIP: nil,
+            hostHeader: "127.0.0.1:17581",
+            query: ["x": "nan", "y": "0.5"]
+        )
+        let nanGetResp = await host.handle(nanGet)
+        XCTAssertEqual(nanGetResp.status, 400)
+
+        // Valid GET -> 200 with kind, label, pasteShortcut.
+        let okGet = HostRequest(
+            method: "GET",
+            path: "/api/drop-target",
+            body: Data(),
+            local: true,
+            direct: false,
+            directToken: nil,
+            clientIP: nil,
+            hostHeader: "127.0.0.1:17581",
+            query: ["x": "0.5", "y": "0.5"]
+        )
+        let okGetResp = await host.handle(okGet)
+        XCTAssertEqual(okGetResp.status, 200)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: okGetResp.body) as? [String: Any])
+        let kind = try XCTUnwrap(json["kind"] as? String)
+        XCTAssertTrue(["folder", "desktop", "app", "downloads"].contains(kind), "Unexpected kind: \(kind)")
+        XCTAssertNotNil(json["label"] as? String)
+        XCTAssertEqual(json["pasteShortcut"] as? String, "⌘V")
+
+        // Valid POST -> 200.
+        let okPost = HostRequest(
+            method: "POST",
+            path: "/api/drop-target",
+            body: Data("{\"x\":0.25,\"y\":0.75}".utf8),
+            local: true,
+            direct: false,
+            directToken: nil,
+            clientIP: nil,
+            hostHeader: "127.0.0.1:17581"
+        )
+        let okPostResp = await host.handle(okPost)
+        XCTAssertEqual(okPostResp.status, 200)
+    }
+
+    func testParseRFC3339AndRelativeTime() async {
+        XCTAssertNil(PeerDiscovery.parseRFC3339(nil))
+        XCTAssertNil(PeerDiscovery.parseRFC3339(""))
+        XCTAssertNil(PeerDiscovery.parseRFC3339("0001-01-01T00:00:00Z"))
+        XCTAssertNil(PeerDiscovery.parseRFC3339("not-a-timestamp"))
+
+        let d1 = PeerDiscovery.parseRFC3339("2026-04-10T14:23:45Z")
+        let d2 = PeerDiscovery.parseRFC3339("2026-04-10T14:23:45.123456Z")
+        let d3 = PeerDiscovery.parseRFC3339("2026-04-10T16:23:45+02:00")
+        XCTAssertNotNil(d1)
+        XCTAssertEqual(d1, d2)
+        XCTAssertEqual(d1, d3)
+
+        await MainActor.run {
+            let lang = AppLanguage.shared
+            let saved = lang.overrideCode
+            defer { lang.overrideCode = saved }
+            let now = Date(timeIntervalSince1970: 1_775_831_025)
+
+            lang.overrideCode = "en"
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-30), now: now), "just now")
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-300), now: now), "5m ago")
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-7200), now: now), "2h ago")
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-172_800), now: now), "2d ago")
+
+            lang.overrideCode = "zh-Hans"
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-7200), now: now), "2 小时前")
+
+            lang.overrideCode = "ja"
+            XCTAssertEqual(lang.relativeTime(from: now.addingTimeInterval(-7200), now: now), "2時間前")
+        }
+    }
+
+    func testCompatibleDisplayModesFilteringAndDedup() {
+        let current = PlatformDisplayMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refreshRate: 120)
+        let candidates: [(mode: PlatformDisplayMode, usable: Bool)] = [
+            // Duplicate of current at another rate
+            (PlatformDisplayMode(width: 1920, height: 1080, pixelWidth: 3840, pixelHeight: 2160, refreshRate: 60), true),
+            // Compatible 1x mode at 60 Hz
+            (PlatformDisplayMode(width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 60), true),
+            // Duplicate 1x mode at 120 Hz
+            (PlatformDisplayMode(width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 120), true),
+            // Incompatible 30 Hz mode (below 60 Hz floor)
+            (PlatformDisplayMode(width: 2560, height: 1440, pixelWidth: 5120, pixelHeight: 2880, refreshRate: 30), true),
+            // Unusable for desktop GUI
+            (PlatformDisplayMode(width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refreshRate: 60), false),
+            // Non-1x/2x fractional scale
+            (PlatformDisplayMode(width: 1000, height: 500, pixelWidth: 1500, pixelHeight: 750, refreshRate: 60), true),
+            // Compatible 2x mode at 60 Hz
+            (PlatformDisplayMode(width: 1440, height: 900, pixelWidth: 2880, pixelHeight: 1800, refreshRate: 60), true),
+        ]
+
+        let modes = PlatformDisplayMode.compatibleModes(current: current, candidates: candidates, swap: false)
+        XCTAssertEqual(modes, [
+            [1920, 1080, 2],
+            [1920, 1080, 1],
+            [1440, 900, 2],
+        ])
+
+        let swapped = PlatformDisplayMode.compatibleModes(current: current, candidates: candidates, swap: true)
+        XCTAssertEqual(swapped, [
+            [1080, 1920, 2],
+            [1080, 1920, 1],
+            [900, 1440, 2],
+        ])
+
+        // 0 Hz (unspecified) matches 0 Hz and >= 60 Hz, rejects 30 Hz
+        XCTAssertTrue(PlatformDisplayMode.isRefreshRateCompatible(0, with: 0))
+        XCTAssertTrue(PlatformDisplayMode.isRefreshRateCompatible(60, with: 0))
+        XCTAssertFalse(PlatformDisplayMode.isRefreshRateCompatible(30, with: 0))
     }
 }

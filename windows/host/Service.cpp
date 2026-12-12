@@ -1,5 +1,6 @@
 #include "Service.h"
 #include "DesktopSync.h"
+#include "Firewall.h"
 #include "Tailnet.h"
 #include "WinFs.h"
 #include <wtsapi32.h>
@@ -165,6 +166,7 @@ VOID WINAPI serviceMain(DWORD, LPWSTR*) {
     }
 
     reportStatus(SERVICE_RUNNING);
+    ensureFirewallRules(fs::join(executableDirectory(), L"TailRemote.exe"));
 
     HANDLE child = nullptr;
     DWORD childSession = 0xFFFFFFFF;
@@ -283,6 +285,7 @@ bool serviceManaged() {
 
 int installService() {
     stopUserHost();
+    ensureFirewallRules(fs::join(executableDirectory(), L"TailRemote.exe"));
     ScHandle scm{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)};
     if (!scm) return 1;
     std::wstring binPath = L"\"" + fs::join(executableDirectory(), L"TailRemote.exe") + L"\" --service";

@@ -196,7 +196,6 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         doc.root().set("service", "tailremote")
                   .set("name", deviceName())
                   .set("deviceType", deviceType())
-                  .set("language", resolvedLanguage())
                   .set("viewing", viewing);
         if (!isDirect) {
             writeLanList(doc.root().addArr("lan"), wol::activeLanInterfaces());
@@ -207,14 +206,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
         auto doc = MutJsonDoc::object();
         auto payload = doc.root();
         const bool hostLocal = !isDirect && local(r);
-        const std::string langPref = languagePreference();
-        const std::string langResolved = resolvedLanguage();
         auto outputs = available();
         std::lock_guard lock(mutex);
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())
-               .set("language", langResolved)
                .set("url", net.authority.empty() ? std::string() : "https://" + net.authority)
                .set("screenRecording", !outputs.empty())
                .set("accessibility", true);
@@ -288,21 +284,26 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
             auto cached = wol::loadCachedPeers();
             if (!cached.empty()) {
                 struct WakeableRow {
-                    std::string id, name, deviceType, mac, broadcast, subnet;
+                    std::string id, name, deviceType, mac, broadcast, subnet, lastSeen;
                 };
                 std::vector<WakeableRow> wakeable;
                 for (const auto& entry : cached) {
                     bool isOnline = false;
+                    std::string lastSeen;
                     for (const auto& p : net.peers) {
                         if (p.id == entry.id || (!entry.dns.empty() && p.dns == entry.dns)) {
-                            isOnline = true;
+                            if (p.online) {
+                                isOnline = true;
+                            } else {
+                                lastSeen = p.lastSeen;
+                            }
                             break;
                         }
                     }
                     if (isOnline) continue;
                     for (const auto& iface : entry.lan) {
                         if (wol::matchesSubnet(localLans, iface.subnet, iface.ip)) {
-                            wakeable.push_back({entry.id, entry.name, entry.deviceType, iface.mac, iface.broadcast, iface.subnet});
+                            wakeable.push_back({entry.id, entry.name, entry.deviceType, iface.mac, iface.broadcast, iface.subnet, std::move(lastSeen)});
                             break;
                         }
                     }
@@ -320,13 +321,13 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, const bool& test,
                            .set("broadcast", w.broadcast)
                            .set("subnet", w.subnet);
                         if (!w.deviceType.empty()) row.set("deviceType", w.deviceType);
+                        if (!w.lastSeen.empty() && w.lastSeen.rfind("0001-", 0) != 0) row.set("lastSeen", w.lastSeen);
                     }
                 }
             }
         }
         if (hostLocal) {
-            payload.set("languagePreference", langPref)
-                   .set("skippedUpdateVersion", skippedUpdateVersion());
+            payload.set("skippedUpdateVersion", skippedUpdateVersion());
         }
         return doc;
     };

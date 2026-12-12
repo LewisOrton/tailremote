@@ -57,7 +57,6 @@ enum ID {
     Copy = 11,
     Login = 13,
     RemoteUnlock = 15,
-    LangMenu = 17,
     TabTailscale = 20,
     TabDirect = 21,
     DirToggle = 22,
@@ -140,7 +139,8 @@ extern ShareTab shareTab;
 std::wstring T(tv::i18n::Key k);
 std::wstring getText(HWND h);
 void refresh();
-void syncDirectControls();
+void render(bool forceLayout = false);
+void resetRenderCache();
 void sendDirectAction(std::string payload);
 LRESULT CALLBACK hoverProc(HWND w, UINT msg, WPARAM a, LPARAM b, UINT_PTR, DWORD_PTR);
 
@@ -167,7 +167,6 @@ void drawLinkIcon(float cx, float cy, COLORREF color);
 void drawCheckIcon(float cx, float cy, COLORREF color);
 void drawArrowUpRight(float cx, float cy, COLORREF color);
 void drawCheckbox(float x, float y, float size, bool checked, bool hot, bool enabled);
-void drawGlobeIcon(float cx, float cy, float rad, COLORREF color);
 void drawRotateIcon(float cx, float cy, COLORREF color);
 void drawUpdateArrowCircle(float cx, float cy, float r, COLORREF circleColor, COLORREF arrowColor);
 void drawUpdateProgressRing(float cx, float cy, float r, bool determinate, float progress, float spinDeg,

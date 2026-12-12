@@ -77,6 +77,7 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor private var pendingConnectedCallback = false
     @MainActor private var connected = false
     @MainActor private var negotiatedHostIPs: [String] = []
+    @MainActor private var livenessTask: Task<Void, Never>?
     @MainActor var systemAudioOutput: TailRTCSystemAudioOutput?
     @MainActor var systemAudioCaptureTask: Task<SCStream, Error>?
 
@@ -97,6 +98,7 @@ final class TailRTCSession: MediaTransportSession {
         var width: Int = 0
         var height: Int = 0
         var framesEncoded: Int = 0
+        var totalEncodeNs: UInt64 = 0
         var firstFrameUptimeNs: UInt64 = 0
         var lastFrameUptimeNs: UInt64 = 0
         var encoderDisplayName: String = "VideoToolbox Low Latency"
@@ -105,6 +107,9 @@ final class TailRTCSession: MediaTransportSession {
     private static let logger = Logger(subsystem: "com.reddawn.tailremote", category: "TailRTC")
     private static let maxPendingInboundDCBytes = 4 * 1024 * 1024
     private static let maxPendingInboundDCItems: Int = 256
+    private static let livenessPollIntervalNs: UInt64 = 1_000_000_000
+    private static let connectedInactivityTimeoutNs: UInt64 = 7_500_000_000
+    private static let handshakeTimeoutNs: UInt64 = 15_000_000_000
 
     let encodeLock = NSLock()
     let packetizeLock = NSLock()
@@ -113,6 +118,7 @@ final class TailRTCSession: MediaTransportSession {
     let keyFrameLock = NSLock()
     let bitrateLock = NSLock()
     let statsLock = OSAllocatedUnfairLock(initialState: VideoStats())
+    private let livenessLock = OSAllocatedUnfairLock(initialState: UInt64(0))
     private let pacerActive = OSAllocatedUnfairLock(initialState: false)
     var isClosed = false
     var packetizeRTC: OpaquePointer?
@@ -128,6 +134,7 @@ final class TailRTCSession: MediaTransportSession {
     var targetFps: Int = 30
     var lastEncodeTimestampNs: Int64 = 0
     var appliedExpectedFps: Int = 30
+    var appliedSettleActive: Bool = false
     var isPostStopSettle: Bool = false
     var targetBitrateBps: Int = 4_000_000
     var maxBitrateCapBps: Int = 25_000_000
@@ -287,7 +294,7 @@ final class TailRTCSession: MediaTransportSession {
     }
 
     private func refreshCachedRttFromIOThread() {
-        // Called only from on_target_bitrate (io_thread), never from tailrtc_send_video_frame_ex.
+        // Invoked from on_target_bitrate on io_thread.
         let rttMs: Double = packetizeLock.withLock {
             guard let activeRTC = self.packetizeRTC else { return 0.0 }
             var st = tailrtc_stats_t()
@@ -297,11 +304,16 @@ final class TailRTCSession: MediaTransportSession {
         updateCachedRttMs(rttMs)
     }
 
+    func noteInboundActivity() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        livenessLock.withLock { last in
+            if now > last { last = now }
+        }
+    }
+
     private func handleKeyframeRequestFromC() {
         let nowNs = DispatchTime.now().uptimeNanoseconds
-        // Read cachedRttMs under keyFrameLock (leaf lock) ONLY — never acquire packetizeLock here,
-        // because tailrtc_send_video_frame_ex() can invoke on_request_keyframe synchronously while
-        // packetizeLock is already held on the VT encoder callback thread.
+        // Read cachedRttMs under keyFrameLock.
         let callback: (() -> Void)? = keyFrameLock.withLock {
             let minIntervalNs = max(
                 150_000_000,
@@ -320,6 +332,7 @@ final class TailRTCSession: MediaTransportSession {
     private func handleConnectedFromC() {
         guard !closed else { return }
         connected = true
+        noteInboundActivity()
         keyFrameLock.withLock {
             pendingKeyFrame = true
         }
@@ -333,6 +346,8 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor
     private func handleDisconnectedFromC() {
         guard !closed else { return }
+        livenessTask?.cancel()
+        livenessTask = nil
         connected = false
         pendingConnectedCallback = false
         onDisconnected?()
@@ -341,13 +356,64 @@ final class TailRTCSession: MediaTransportSession {
     @MainActor
     private func handleDataChannelOpenFromC(_ label: String) {
         guard !closed else { return }
+        noteInboundActivity()
         onDataChannelOpen?(label)
     }
 
     @MainActor
     private func handleDataChannelMessageFromC(_ data: Data) {
         guard !closed else { return }
+        noteInboundActivity()
         onDataChannelMessage?(data)
+    }
+
+    @MainActor
+    private func startLivenessWatchdog() {
+        livenessTask?.cancel()
+        let startedNs = DispatchTime.now().uptimeNanoseconds
+        noteInboundActivity()
+        var lastRtcpRR: UInt64 = 0
+        var lastFeedback: UInt64 = 0
+        var sawPeerRTCP = false
+
+        livenessTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.livenessPollIntervalNs)
+                guard !Task.isCancelled, let self, !self.closed, let activeRTC = self.rtc else {
+                    return
+                }
+                var st = tailrtc_stats_t()
+                tailrtc_get_stats(activeRTC, &st)
+                let nowNs = DispatchTime.now().uptimeNanoseconds
+
+                if st.connected == 0 {
+                    if !self.connected && nowNs >= startedNs && (nowNs - startedNs) >= Self.handshakeTimeoutNs {
+                        self.handleDisconnectedFromC()
+                        return
+                    }
+                    continue
+                }
+
+                let feedback = st.pli_count &+ st.fir_count &+ st.nack_count
+                if st.rtcp_rr_received != lastRtcpRR || feedback != lastFeedback {
+                    if st.rtcp_rr_received > 0 {
+                        sawPeerRTCP = true
+                    }
+                    lastRtcpRR = st.rtcp_rr_received
+                    lastFeedback = feedback
+                    self.noteInboundActivity()
+                    continue
+                }
+
+                let lastActivityNs = self.livenessLock.withLock { $0 }
+                guard nowNs >= lastActivityNs else { continue }
+                let silentNs = nowNs - lastActivityNs
+                if sawPeerRTCP && silentNs >= Self.connectedInactivityTimeoutNs {
+                    self.handleDisconnectedFromC()
+                    return
+                }
+            }
+        }
     }
 
     private func reserveInboundDCBudget(bytes: Int) -> Bool {
@@ -485,6 +551,7 @@ final class TailRTCSession: MediaTransportSession {
         }
 
         negotiationComplete = true
+        startLivenessWatchdog()
         let fireConnected = pendingConnectedCallback && connected
         pendingConnectedCallback = false
         if fireConnected {
@@ -567,13 +634,17 @@ final class TailRTCSession: MediaTransportSession {
         }
     }
 
-    private func encoderSnapshot() -> (width: Int, height: Int, frames: Int, fps: Double, name: String) {
+    private func encoderSnapshot() -> (width: Int, height: Int, frames: Int, fps: Double, totalEncodeSec: Double, avgEncodeMs: Double, name: String) {
         statsLock.withLock { st in
             let elapsedSec = st.lastFrameUptimeNs > st.firstFrameUptimeNs
                 ? Double(st.lastFrameUptimeNs - st.firstFrameUptimeNs) / 1_000_000_000.0
                 : 0.0
             let avgFps = elapsedSec > 0.05 ? Double(st.framesEncoded) / elapsedSec : 0.0
-            return (st.width, st.height, st.framesEncoded, avgFps, st.encoderDisplayName)
+            let totalEncodeSec = Double(st.totalEncodeNs) / 1_000_000_000.0
+            let avgEncodeMs = st.framesEncoded > 0
+                ? (Double(st.totalEncodeNs) / 1_000_000.0) / Double(st.framesEncoded)
+                : 0.0
+            return (st.width, st.height, st.framesEncoded, avgFps, totalEncodeSec, avgEncodeMs, st.encoderDisplayName)
         }
     }
 
@@ -621,6 +692,8 @@ final class TailRTCSession: MediaTransportSession {
             "frameWidth": encSnap.width,
             "frameHeight": encSnap.height,
             "framesEncoded": encSnap.frames,
+            "totalEncodeTime": encSnap.totalEncodeSec,
+            "avgEncodeMs": encSnap.avgEncodeMs,
             "qualityLimitationReason": "none"
         ]
         if includeExtended {
@@ -647,6 +720,8 @@ final class TailRTCSession: MediaTransportSession {
     func close() {
         guard !closed else { return }
         closed = true
+        livenessTask?.cancel()
+        livenessTask = nil
         endPacerSessionIfNeeded()
         connected = false
         pendingConnectedCallback = false

@@ -69,7 +69,7 @@ export function installPanels({
   getPrefs,
   getCurrent,
   save,
-  availableFps,
+  streamMode,
   codecName,
   selectDisplay,
   beginSelection,
@@ -320,7 +320,7 @@ export function installPanels({
       listBox.replaceChildren(...nodes);
     };
 
-    // Render cached displays immediately so the popover opens at its final height with no jump.
+    // Render cached displays immediately on open.
     renderDisplayList(hostSnapshot);
 
     const showModes = !phoneViewer && hostSnapshot.displayModes !== false;
@@ -453,42 +453,28 @@ export function installPanels({
     }
     segmentedField(
       content,
-      t('panel.maxBitrate'),
+      t('panel.streamMode'),
       [
         ['auto', t('panel.auto')],
-        ['20', '20M'],
-        ['6', '6M'],
-        ['1', '1M'],
+        ['saver', t('panel.dataSaver')],
       ],
-      String(prefs.maxBitrate),
+      prefs.dataSaver ? 'saver' : 'auto',
       (value) => {
         const currentPrefs = getPrefs();
         if (!currentPrefs) return;
-        currentPrefs.maxBitrate = value;
+        currentPrefs.dataSaver = value === 'saver';
+        const mode = streamMode(currentPrefs);
+        currentPrefs.fps = mode.fps;
         save();
         refreshBadges();
         updateLiveStream({
+          fps: mode.fps,
           updateBitrate: true,
-          maxBitrateMbps: value === 'auto' ? null : Number(value),
+          maxBitrateMbps: mode.maxBitrateMbps,
         });
       },
     );
-    content.append(el('p', t('panel.bitrateDesc'), 'sub'));
-    const fpsTiers = availableFps().slice().reverse();
-    segmentedField(
-      content,
-      t('panel.frameRate'),
-      fpsTiers.map((f) => [String(f), fpsTiers.length <= 2 ? f + ' fps' : String(f)]),
-      String(prefs.fps),
-      (v) => {
-        const currentPrefs = getPrefs();
-        if (!currentPrefs) return;
-        currentPrefs.fps = Number(v);
-        save();
-        refreshBadges();
-        updateLiveStream({ fps: currentPrefs.fps });
-      },
-    );
+    content.append(el('p', t('panel.streamModeDesc'), 'sub'));
     segmentedField(
       content,
       t('panel.statsHud'),
@@ -566,11 +552,23 @@ export function installPanels({
       const wolSection = el('div', null, 'wolSection');
       wolSection.append(el('div', t('wol.section'), 'wolTitle'));
       const wolList = el('div', null, 'wolList');
+      const formatLastSeen = (raw) => {
+        if (!raw || typeof raw !== 'string') return '';
+        const ts = Date.parse(raw);
+        if (!Number.isFinite(ts) || new Date(ts).getUTCFullYear() < 2000) return '';
+        const elapsed = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+        if (elapsed < 60) return t('time.justNow');
+        if (elapsed < 3600) return t('time.minAgo', { n: Math.floor(elapsed / 60) });
+        if (elapsed < 86400) return t('time.hourAgo', { n: Math.floor(elapsed / 3600) });
+        return t('time.dayAgo', { n: Math.floor(elapsed / 86400) });
+      };
       for (const peer of wakeablePeers) {
         if (!peer?.mac) continue;
         const row = el('div', null, 'wolRow');
         const info = el('div', null, 'wolInfo');
-        info.append(el('span', peer.name || peer.mac, 'wolName'), el('span', t('wol.offline'), 'wolMeta'));
+        const rel = formatLastSeen(peer.lastSeen);
+        const meta = rel ? `${t('wol.offline')} · ${rel}` : t('wol.offline');
+        info.append(el('span', peer.name || peer.mac, 'wolName'), el('span', meta, 'wolMeta'));
         const btn = el('button', t('wol.wake'), 'wolBtn');
         btn.type = 'button';
         btn.onclick = async () => {

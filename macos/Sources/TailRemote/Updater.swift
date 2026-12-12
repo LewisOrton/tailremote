@@ -4,12 +4,15 @@ import Foundation
 
 struct UpdateManifest: Sendable {
     struct PlatformAsset: Sendable {
+        let version: String?
         let urls: [String]?
         let url: String?
         let sha256: String
 
         init?(dictionary dict: [String: Any]) {
             guard let sha256 = dict["sha256"] as? String else { return nil }
+            let rawVersion = (dict["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.version = rawVersion?.isEmpty == false ? rawVersion : nil
             self.urls = dict["urls"] as? [String]
             self.url = dict["url"] as? String
             self.sha256 = sha256
@@ -21,15 +24,16 @@ struct UpdateManifest: Sendable {
         }
     }
 
-    let version: String
+    let version: String?
     let notes: String?
     let notesI18n: [String: String]?
     let platforms: [String: PlatformAsset]
 
     init(data: Data) throws {
         let dict = try JSONObject.decode(data)
-        guard let version = dict["version"] as? String,
-              let rawPlatforms = dict["platforms"] as? [String: Any] else {
+        let rawVersion = (dict["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let topVersion = rawVersion?.isEmpty == false ? rawVersion : nil
+        guard let rawPlatforms = dict["platforms"] as? [String: Any] else {
             throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "Invalid update manifest."
             ])
@@ -38,7 +42,12 @@ struct UpdateManifest: Sendable {
         for (k, v) in rawPlatforms {
             if let obj = v as? [String: Any], let asset = PlatformAsset(dictionary: obj) { parsedPlatforms[k] = asset }
         }
-        self.version = version
+        guard topVersion != nil || parsedPlatforms.values.contains(where: { $0.version != nil }) else {
+            throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid update manifest."
+            ])
+        }
+        self.version = topVersion
         self.notes = dict["notes"] as? String
         self.notesI18n = dict["notesI18n"] as? [String: String]
         self.platforms = parsedPlatforms
@@ -283,13 +292,14 @@ final class AppUpdater {
 
     @inline(never)
     private func release(from manifest: UpdateManifest) -> UpdateRelease? {
-        guard SemVer.isNewer(manifest.version, than: currentVersion),
-              let asset = manifest.assetForCurrentMac(),
+        guard let asset = manifest.assetForCurrentMac(),
+              let version = asset.version ?? manifest.version,
+              SemVer.isNewer(version, than: currentVersion),
               !asset.resolvedURLs.isEmpty else {
             return nil
         }
         return UpdateRelease(
-            version: manifest.version,
+            version: version,
             notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
             urls: asset.resolvedURLs,
             sha256: asset.sha256.lowercased()
@@ -362,8 +372,7 @@ final class AppUpdater {
     }
 }
 
-/// Presents an `NSAlert` without calling `runModal()`, avoiding nested modal run-loops
-/// that freeze Swift Concurrency's `@MainActor` executor (and thus HTTP / stats / CLI).
+/// Presents an `NSAlert` asynchronously without `runModal()`.
 @MainActor
 final class NonModalAlert: NSObject {
     private static var active: [NonModalAlert] = []

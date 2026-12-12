@@ -137,6 +137,21 @@ PeerDiscovery discoverPeerLines() {
     return out;
 }
 
+std::string windowsVersionString() {
+    using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+    OSVERSIONINFOW vi{};
+    vi.dwOSVersionInfoSize = sizeof(vi);
+    if (HMODULE nt = GetModuleHandleW(L"ntdll.dll")) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(nt, "RtlGetVersion"));
+        if (fn && fn(&vi) == 0) {
+            return std::to_string(vi.dwMajorVersion) + "." +
+                   std::to_string(vi.dwMinorVersion) + "." +
+                   std::to_string(vi.dwBuildNumber);
+        }
+    }
+    return "unknown";
+}
+
 int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
     auto status = statusDoc.root();
     std::string url = status.str("url");
@@ -203,6 +218,33 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             std::fprintf(stdout, "Version:  %s\n", version.c_str());
         }
     }
+    {
+        std::string codecs;
+        status["codecs"].forEachArray([&](JsonVal c) {
+            if (c.isString()) {
+                if (!codecs.empty()) codecs += ",";
+                codecs += c.str();
+            }
+        });
+        if (codecs.empty()) codecs = "none";
+        const char* service = status.boolean("remoteUnlock", false) ? "installed" : "none";
+        const char* vdd = status.boolean("virtualDisplayDriverInstalled", false) ? "installed" : "none";
+#if defined(_M_ARM64) || defined(__aarch64__)
+        const char* arch = "arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+        const char* arch = "x64";
+#else
+        const char* arch = "x86";
+#endif
+        std::string hostLine = "Windows " + windowsVersionString() + " (" + arch +
+                               "), service=" + service + ", codecs=" + codecs + ", vdd=" + vdd;
+        if (status["lastServiceChildExitCode"].isNum()) {
+            hostLine += ", lastChildExit=" + std::to_string(status.i64("lastServiceChildExitCode", 0));
+            const std::string exitAt = status.str("lastServiceChildExitAt");
+            if (!exitAt.empty()) hostLine += " @ " + exitAt;
+        }
+        std::fprintf(stdout, "Host:     %s\n", hostLine.c_str());
+    }
     std::fprintf(stdout, "Status:   %s\n", ready ? "Ready" : "Action required");
     std::fprintf(stdout, "URL:      %s\n", url.empty() ? "(unavailable)" : url.c_str());
     if (directEnabled) {
@@ -266,9 +308,14 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             const int fps = static_cast<int>(std::lround(sess.num("fps", 0.0)));
             const std::string encoder = sess.str("encoder");
             const std::string codec = sess.str("codec");
+            const std::string capture = sess.str("capture");
+            const std::string colorConvert = sess.str("colorConvert");
             const std::string networkPath = sess.str("networkPath");
             const bool isDirect = sess.boolean("direct", false);
             const std::string connState = sess.str("connectionState");
+            const std::string iceState = sess.str("iceState");
+            const bool hasFrames = sess["framesEncoded"].isNum();
+            const int64_t framesEncoded = sess.i64("framesEncoded", 0);
 
             std::vector<std::string> meta;
             if (width > 0 && height > 0) {
@@ -282,6 +329,12 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             } else if (!codec.empty()) {
                 meta.push_back(codec);
             }
+            if (!capture.empty()) {
+                meta.push_back(capture);
+            }
+            if (!colorConvert.empty()) {
+                meta.push_back(colorConvert);
+            }
             if (!networkPath.empty()) {
                 meta.push_back(networkPath);
             } else if (isDirect) {
@@ -289,6 +342,12 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
             }
             if (!connState.empty()) {
                 meta.push_back(connState);
+            }
+            if (!iceState.empty() && iceState != "connected") {
+                meta.push_back("ice=" + iceState);
+            }
+            if (hasFrames) {
+                meta.push_back("frames=" + std::to_string(framesEncoded));
             }
 
             if (!meta.empty()) {
@@ -307,6 +366,10 @@ int emitStatus(const JsonDoc& statusDoc, bool includePeers) {
         std::fprintf(stdout, "Sessions: %d\n", connections);
     } else {
         std::fputs("Sessions: none\n", stdout);
+    }
+    const std::string lastSessionErr = status.str("lastSessionError");
+    if (!lastSessionErr.empty()) {
+        std::fprintf(stdout, "LastError: %s\n", lastSessionErr.c_str());
     }
     if (includePeers) {
         auto peers = discoverPeerLines();

@@ -32,9 +32,14 @@ option(TAILRTC_DTLS_SERVER_ONLY "Build TailRTC with DTLS server role only (size 
 
 if(MBEDTLS_PREFIX)
     find_path(MBEDTLS_INCLUDE_DIR mbedtls/ssl.h PATHS "${MBEDTLS_PREFIX}/include" NO_DEFAULT_PATH)
-    if((WIN32 OR APPLE) AND TAILRTC_DTLS_SERVER_ONLY)
+    if(TAILRTC_DTLS_SERVER_ONLY)
         find_library(MBEDTLS_SRV_LIB mbedtls_srv PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
-        set(MBEDTLS_SSL_LIB "${MBEDTLS_SRV_LIB}")
+        if(MBEDTLS_SRV_LIB)
+            set(MBEDTLS_SSL_LIB "${MBEDTLS_SRV_LIB}")
+        else()
+            find_library(MBEDTLS_LIB mbedtls PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
+            set(MBEDTLS_SSL_LIB "${MBEDTLS_LIB}")
+        endif()
     else()
         find_library(MBEDTLS_LIB mbedtls PATHS "${MBEDTLS_PREFIX}/lib" NO_DEFAULT_PATH)
         set(MBEDTLS_SSL_LIB "${MBEDTLS_LIB}")
@@ -88,8 +93,17 @@ else()
     target_compile_options(tailrtc PRIVATE /W3 /experimental:c11atomics)
     target_compile_definitions(tailrtc PRIVATE _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
-if((WIN32 OR APPLE) AND TAILRTC_DTLS_SERVER_ONLY)
+if(TAILRTC_DTLS_SERVER_ONLY)
     target_compile_definitions(tailrtc PRIVATE TAILRTC_DTLS_SERVER_ONLY=1)
+endif()
+if(UNIX AND NOT APPLE AND NOT TAILRTC_ENABLE_SANITIZERS)
+    target_compile_options(tailrtc PRIVATE
+        $<$<CONFIG:Release>:-Os -ffunction-sections -fdata-sections -fvisibility=hidden -fno-exceptions -fno-unwind-tables -fno-asynchronous-unwind-tables -fomit-frame-pointer -fno-ident -fmerge-all-constants>
+        $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
+    )
+    target_link_options(tailrtc INTERFACE
+        $<$<AND:$<CONFIG:Release>,$<C_COMPILER_ID:GNU>>:-flto=auto>
+    )
 endif()
 target_link_libraries(tailrtc PUBLIC ${MBEDTLS_SSL_LIB} ${MBEDX509_LIB} ${MBEDCRYPTO_LIB})
 

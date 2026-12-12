@@ -14,6 +14,7 @@ body:
       options:
         - macOS (Apple Silicon)
         - Windows 10 / 11 (x64)
+        - Omarchy / Arch Linux (Hyprland x86_64)
     validations:
       required: true
   - type: dropdown

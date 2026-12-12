@@ -20,6 +20,7 @@ struct Peer {
     bool available = true;
     bool canWake = false;
     std::string mac;
+    std::string lastSeen;
     bool operator==(const Peer &) const = default;
 };
 struct DirectAddress {
@@ -36,14 +37,40 @@ struct Snapshot {
     std::wstring directError;
     std::vector<DirectAddress> directAddresses;
     std::string language = tv::i18n::detectSystemLanguage();
-    std::string languagePreference = "system";
     std::string deviceType = tv::deviceType();
     std::string skippedUpdateVersion;
     std::string updateState = "idle";
     std::string updateCurrent, updateAvailable;
     double updateProgress = 0.0;
 };
+inline INTERNET_PORT apiPort() {
+    static const INTERNET_PORT cached = []() -> INTERNET_PORT {
+        wchar_t buf[16]{};
+        DWORD n = GetEnvironmentVariableW(L"TAILREMOTE_PANEL_PORT", buf, ARRAYSIZE(buf));
+        if (n > 0 && n < ARRAYSIZE(buf)) {
+            wchar_t *end = nullptr;
+            unsigned long v = wcstoul(buf, &end, 10);
+            if (end && *end == L'\0' && v >= 1024 && v <= 65535)
+                return static_cast<INTERNET_PORT>(v);
+        }
+        return 17581;
+    }();
+    return cached;
+}
+inline bool isIsolated() {
+    return apiPort() != 17581;
+}
+inline const std::wstring &originHeader() {
+    static const std::wstring hdr = L"Origin: http://127.0.0.1:" + std::to_wstring(apiPort()) + L"\r\n";
+    return hdr;
+}
+inline const std::wstring &jsonHeaders() {
+    static const std::wstring hdr = originHeader() + L"Content-Type: application/json\r\n";
+    return hdr;
+}
 inline bool serviceInstalled() {
+    if (isIsolated())
+        return false;
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
     if (!scm)
         return false;
@@ -73,7 +100,7 @@ inline tv::JsonDoc request(HINTERNET connection, const wchar_t *path, std::strin
                  WinHttpCloseHandle);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
-        !WinHttpSendRequest(req.get(), L"Origin: http://127.0.0.1:17581\r\nContent-Type: application/json\r\n",
+        !WinHttpSendRequest(req.get(), jsonHeaders().c_str(),
                             -1, body.empty() ? nullptr : body.data(), DWORD(body.size()), DWORD(body.size()),
                             0) ||
         !WinHttpReceiveResponse(req.get(), nullptr))
@@ -105,7 +132,7 @@ inline Snapshot fetch(std::optional<bool> setting) {
     if (!http)
         return s;
     WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn)
         return s;
     if (setting) {
@@ -118,8 +145,6 @@ inline Snapshot fetch(std::optional<bool> setting) {
     if (!statusDoc)
         return s;
     auto status = statusDoc.root();
-    s.language = tv::i18n::resolveLanguage(status.str("language", s.language));
-    s.languagePreference = tv::i18n::normalizePreference(status.str("languagePreference", "system"));
     s.skippedUpdateVersion = status.str("skippedUpdateVersion");
     s.name = wide(status.str("name"));
     if (auto dt = status.str("deviceType"); !dt.empty()) s.deviceType = std::move(dt);
@@ -165,7 +190,7 @@ inline bool postSettings(const std::string &payload) {
     if (!http)
         return false;
     WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn)
         return false;
     return static_cast<bool>(request(conn.get(), L"/api/settings", payload));
@@ -175,7 +200,7 @@ inline std::optional<std::wstring> createVirtualDisplay(int width = 1920, int he
                   WinHttpCloseHandle);
     if (!http) return L"Host unavailable";
     WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 15000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) return L"Host unavailable";
     auto body = tv::MutJsonDoc::object();
     body.root().set("width", width).set("height", height).set("hiDPI", hiDPI);
@@ -189,7 +214,7 @@ inline std::optional<std::wstring> removeVirtualDisplay(const std::string &id = 
                   WinHttpCloseHandle);
     if (!http) return L"Host unavailable";
     WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 15000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) return L"Host unavailable";
     std::wstring path = L"/api/displays/" + wide(id.empty() ? "virtual" : id);
     Internet req(WinHttpOpenRequest(conn.get(), L"DELETE", path.c_str(), nullptr,
@@ -197,7 +222,7 @@ inline std::optional<std::wstring> removeVirtualDisplay(const std::string &id = 
                  WinHttpCloseHandle);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
-        !WinHttpSendRequest(req.get(), L"Origin: http://127.0.0.1:17581\r\n", -1, nullptr, 0, 0, 0) ||
+        !WinHttpSendRequest(req.get(), originHeader().c_str(), -1, nullptr, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr))
         return L"Host unavailable";
     DWORD status = 0, size = sizeof status;
@@ -213,7 +238,7 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
     if (!http)
         return L"Host unavailable";
     WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 4000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn)
         return L"Host unavailable";
     std::string err;
@@ -226,7 +251,7 @@ inline std::optional<tv::JsonDoc> fetchHostUpdateState() {
                   WinHttpCloseHandle);
     if (!http) return std::nullopt;
     WinHttpSetTimeouts(http.get(), 1500, 1500, 1500, 3000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) return std::nullopt;
     auto doc = request(conn.get(), L"/api/status");
     if (!doc) return std::nullopt;
@@ -238,7 +263,7 @@ inline std::optional<tv::JsonDoc> requestHostUpdateCheck(bool manual, bool &host
                   WinHttpCloseHandle);
     if (!http) return std::nullopt;
     WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 20000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) return std::nullopt;
     auto body = tv::MutJsonDoc::object();
     body.root().set("manual", manual);
@@ -257,7 +282,7 @@ inline std::optional<tv::JsonDoc> startHostUpdateInstall(bool relaunchPanel, DWO
                   WinHttpCloseHandle);
     if (!http) return std::nullopt;
     WinHttpSetTimeouts(http.get(), 2000, 2000, 5000, 20000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) return std::nullopt;
     auto body = tv::MutJsonDoc::object();
     body.root()
@@ -283,7 +308,7 @@ inline std::optional<DiscoverResult> discover(bool progressive = false, size_t s
     if (!http)
         return {};
     WinHttpSetTimeouts(http.get(), 2000, 2000, 2000, 30000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn)
         return {};
     std::wstring path = progressive ? (L"/api/peers?progressive=1&seen=" + std::to_wstring(seen)) : L"/api/peers";
@@ -292,7 +317,7 @@ inline std::optional<DiscoverResult> discover(bool progressive = false, size_t s
                  WinHttpCloseHandle);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
-        !WinHttpSendRequest(req.get(), L"Origin: http://127.0.0.1:17581\r\n", -1, nullptr, 0, 0, 0) ||
+        !WinHttpSendRequest(req.get(), originHeader().c_str(), -1, nullptr, 0, 0, 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr))
         return {};
     DWORD status = 0, size = sizeof status;
@@ -338,8 +363,9 @@ inline std::optional<DiscoverResult> discover(bool progressive = false, size_t s
         bool available = p.boolean("available", true);
         bool canWake = p.boolean("canWake", false);
         std::string mac = p.str("mac");
+        std::string lastSeen = p.str("lastSeen");
         out.peers.push_back({wide(p.str("name", p.str("dns"))), dns, std::move(url), latencyMs, p.str("networkPath"),
-                             std::move(dtype), viewing, std::move(idStr), available, canWake, std::move(mac)});
+                             std::move(dtype), viewing, std::move(idStr), available, canWake, std::move(mac), std::move(lastSeen)});
     });
     return out;
 }
@@ -357,7 +383,7 @@ inline WakeCallResult wakePeer(const std::string &peerKey) {
         return res;
     }
     WinHttpSetTimeouts(http.get(), 2000, 2000, 3000, 12000);
-    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", 17581, 0), WinHttpCloseHandle);
+    Internet conn(WinHttpConnect(http.get(), L"127.0.0.1", apiPort(), 0), WinHttpCloseHandle);
     if (!conn) {
         res.error = "Could not connect to TailRemote host.";
         return res;
@@ -369,7 +395,7 @@ inline WakeCallResult wakePeer(const std::string &peerKey) {
                                     WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0),
                  WinHttpCloseHandle);
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-    const wchar_t *headers = L"Origin: http://127.0.0.1:17581\r\nContent-Type: application/json\r\n";
+    const wchar_t *headers = jsonHeaders().c_str();
     if (!req || !WinHttpSetOption(req.get(), WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof redirects) ||
         !WinHttpSendRequest(req.get(), headers, -1, body.data(), DWORD(body.size()), DWORD(body.size()), 0) ||
         !WinHttpReceiveResponse(req.get(), nullptr)) {

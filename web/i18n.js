@@ -12,6 +12,10 @@ const DICT = {
     'drop.clipboard.title': 'Clipboard',
     'drop.clipboard.desc': 'Copy to remote clipboard immediately',
     'drop.default': 'Default',
+    'drop.copyToDesktop': 'Copy to Desktop',
+    'drop.copyToFolder': 'Copy to {name}',
+    'drop.copyToDownloads': 'Copy to Downloads',
+    'drop.pasteInto': 'Drop to paste into {name}',
     'mouse.controls': 'Mouse controls',
     'mouse.left.aria': 'Left click or hold to drag',
     'mouse.mid.aria': 'Middle click or hold to drag',
@@ -74,10 +78,10 @@ const DICT = {
     'panel.addVirtualRow': '+ Add virtual display',
     'panel.addingVirtualDriver': 'Setting up virtual display… approve any Windows driver prompt if shown',
     'panel.addVirtualTitle': 'Create a virtual display matched 1:1 to this screen',
-    'panel.maxBitrate': 'Max bitrate',
-    'panel.auto': 'Auto',
-    'panel.bitrateDesc': 'Streams native display resolution; adjusts bitrate automatically up to this limit.',
-    'panel.frameRate': 'Frame rate',
+    'panel.streamMode': 'Mode',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': 'Data Saver',
+    'panel.streamModeDesc': 'Sharp image with best smoothness when possible. Data Saver uses less bandwidth.',
     'panel.statsHud': 'Stats HUD',
     'panel.off': 'Off',
     'panel.on': 'On',
@@ -90,6 +94,10 @@ const DICT = {
     'wol.section': 'Offline devices on this LAN',
     'wol.offline': 'Offline',
     'wol.wake': 'Wake',
+    'time.justNow': 'just now',
+    'time.minAgo': '{n}m ago',
+    'time.hourAgo': '{n}h ago',
+    'time.dayAgo': '{n}d ago',
     'wol.sentVia': 'Wake packet sent via {host}',
     'wol.failed': 'Could not wake device',
     'panel.relayFixPrompt': 'Read https://tailremote.com/SKILL.md and diagnose why TailRemote on {host} is relayed via {path}{detail}, then help me switch to a direct P2P connection.',
@@ -132,6 +140,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'Saved to Downloads · {summary}',
     'transfer.toastSavedDesktop': 'Saved to Desktop · {summary}',
     'transfer.toastCopiedClipboard': 'Copied to remote clipboard · {summary}',
+    'transfer.savedToFolder': 'Saved to {name}',
+    'transfer.toastSavedFolder': 'Saved to {name} · {summary}',
+    'transfer.toastPastedInto': 'Pasted into {name} · {summary}',
+    'transfer.toastPasteManual': 'Copied to remote clipboard — press {shortcut}',
     'transfer.etaSeconds': '{s}s left',
     'transfer.etaMinutes': '{m}m {s}s left',
     'transfer.folderProgress': '{name}/ ({done}/{total} files)',
@@ -150,6 +162,10 @@ const DICT = {
     'drop.clipboard.title': '剪贴板',
     'drop.clipboard.desc': '立即复制到远程剪贴板',
     'drop.default': '默认',
+    'drop.copyToDesktop': '复制到桌面',
+    'drop.copyToFolder': '复制到 {name}',
+    'drop.copyToDownloads': '复制到下载',
+    'drop.pasteInto': '松开粘贴到 {name}',
     'mouse.controls': '鼠标控制',
     'mouse.left.aria': '左键点击或按住拖动',
     'mouse.mid.aria': '中键点击或按住拖动',
@@ -208,10 +224,10 @@ const DICT = {
     'panel.addVirtualRow': '+ 添加虚拟显示器',
     'panel.addingVirtualDriver': '正在配置虚拟显示器… 如弹出 Windows 驱动安装窗口请点击安装',
     'panel.addVirtualTitle': '创建与当前屏幕 1:1 匹配的虚拟显示器',
-    'panel.maxBitrate': '最大码率',
-    'panel.auto': '自动',
-    'panel.bitrateDesc': '以原生分辨率传输，在上限内自动调节码率。',
-    'panel.frameRate': '帧率',
+    'panel.streamMode': '模式',
+    'panel.auto': '拉满',
+    'panel.dataSaver': '省流',
+    'panel.streamModeDesc': '尽可能提供清晰画面与顺滑帧率；省流模式减少流量占用。',
     'panel.statsHud': '性能浮窗',
     'panel.off': '关',
     'panel.on': '开',
@@ -224,6 +240,10 @@ const DICT = {
     'wol.section': '同局域网离线设备',
     'wol.offline': '离线',
     'wol.wake': '唤醒',
+    'time.justNow': '刚刚',
+    'time.minAgo': '{n} 分钟前',
+    'time.hourAgo': '{n} 小时前',
+    'time.dayAgo': '{n} 天前',
     'wol.sentVia': '已通过 {host} 发送唤醒包',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Retina 缩放',
@@ -263,6 +283,10 @@ const DICT = {
     'transfer.toastSavedDownloads': '已保存到下载文件夹 · {summary}',
     'transfer.toastSavedDesktop': '已保存到桌面 · {summary}',
     'transfer.toastCopiedClipboard': '已复制到远程剪贴板 · {summary}',
+    'transfer.savedToFolder': '已保存到 {name}',
+    'transfer.toastSavedFolder': '已保存到 {name} · {summary}',
+    'transfer.toastPastedInto': '已粘贴到 {name} · {summary}',
+    'transfer.toastPasteManual': '已复制到远程剪贴板 — 按 {shortcut} 粘贴',
     'transfer.etaSeconds': '剩余 {s} 秒',
     'transfer.etaMinutes': '剩余 {m} 分 {s} 秒',
     'transfer.folderProgress': '{name}/（{done}/{total} 个文件）',
@@ -281,6 +305,10 @@ const DICT = {
     'drop.clipboard.title': '剪貼簿',
     'drop.clipboard.desc': '立即複製到遠端剪貼簿',
     'drop.default': '預設',
+    'drop.copyToDesktop': '複製到桌面',
+    'drop.copyToFolder': '複製到 {name}',
+    'drop.copyToDownloads': '複製到下載項目',
+    'drop.pasteInto': '放開以貼上至 {name}',
     'mouse.controls': '滑鼠控制',
     'mouse.left.aria': '左鍵點擊或長按拖曳',
     'mouse.mid.aria': '中鍵點擊或長按拖曳',
@@ -339,10 +367,10 @@ const DICT = {
     'panel.addVirtualRow': '+ 新增虛擬顯示器',
     'panel.addingVirtualDriver': '正在設定虛擬顯示器… 若彈出 Windows 驅動安裝視窗請點擊安裝',
     'panel.addVirtualTitle': '建立與目前螢幕 1:1 匹配的虛擬顯示器',
-    'panel.maxBitrate': '最大位元率',
-    'panel.auto': '自動',
-    'panel.bitrateDesc': '以原生解析度串流，並在上限內自動調整位元率。',
-    'panel.frameRate': '影格率',
+    'panel.streamMode': '模式',
+    'panel.auto': '拉滿',
+    'panel.dataSaver': '省流量',
+    'panel.streamModeDesc': '盡可能提供清晰畫面與順滑影格率；省流量模式減少流量佔用。',
     'panel.statsHud': '效能資訊',
     'panel.off': '關',
     'panel.on': '開',
@@ -355,6 +383,10 @@ const DICT = {
     'wol.section': '同區域網路離線裝置',
     'wol.offline': '離線',
     'wol.wake': '喚醒',
+    'time.justNow': '剛剛',
+    'time.minAgo': '{n} 分鐘前',
+    'time.hourAgo': '{n} 小時前',
+    'time.dayAgo': '{n} 天前',
     'wol.sentVia': '已透過 {host} 傳送喚醒封包',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Retina 縮放',
@@ -394,6 +426,10 @@ const DICT = {
     'transfer.toastSavedDownloads': '已儲存至下載資料夾 · {summary}',
     'transfer.toastSavedDesktop': '已儲存至桌面 · {summary}',
     'transfer.toastCopiedClipboard': '已複製至遠端剪貼簿 · {summary}',
+    'transfer.savedToFolder': '已儲存至 {name}',
+    'transfer.toastSavedFolder': '已儲存至 {name} · {summary}',
+    'transfer.toastPastedInto': '已貼上至 {name} · {summary}',
+    'transfer.toastPasteManual': '已複製至遠端剪貼簿 — 按 {shortcut} 貼上',
     'transfer.etaSeconds': '剩餘 {s} 秒',
     'transfer.etaMinutes': '剩餘 {m} 分 {s} 秒',
     'transfer.folderProgress': '{name}/（{done}/{total} 個檔案）',
@@ -412,6 +448,10 @@ const DICT = {
     'drop.clipboard.title': 'クリップボード',
     'drop.clipboard.desc': 'リモートクリップボードにすぐコピー',
     'drop.default': '既定',
+    'drop.copyToDesktop': 'デスクトップにコピー',
+    'drop.copyToFolder': '{name} にコピー',
+    'drop.copyToDownloads': 'ダウンロードにコピー',
+    'drop.pasteInto': 'ドロップして {name} にペースト',
     'mouse.controls': 'マウス操作',
     'mouse.left.aria': '左クリックまたは長押しでドラッグ',
     'mouse.mid.aria': '中クリックまたは長押しでドラッグ',
@@ -470,10 +510,10 @@ const DICT = {
     'panel.addVirtualRow': '+ 仮想ディスプレイを追加',
     'panel.addingVirtualDriver': '仮想ディスプレイを設定中… Windowsのドライバー確認が表示されたら許可してください',
     'panel.addVirtualTitle': 'この画面と 1:1 で一致する仮想ディスプレイを作成',
-    'panel.maxBitrate': '最大ビットレート',
-    'panel.auto': '自動',
-    'panel.bitrateDesc': 'ネイティブ解像度で配信し、上限内でビットレートを自動調整します。',
-    'panel.frameRate': 'フレームレート',
+    'panel.streamMode': 'モード',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': '省データ',
+    'panel.streamModeDesc': '可能な限り鮮明で滑らかに表示します。省データは通信量を抑えます。',
     'panel.statsHud': '統計 HUD',
     'panel.off': 'オフ',
     'panel.on': 'オン',
@@ -486,6 +526,10 @@ const DICT = {
     'wol.section': '同じ LAN 上のオフラインデバイス',
     'wol.offline': 'オフライン',
     'wol.wake': 'スリープ解除',
+    'time.justNow': 'たった今',
+    'time.minAgo': '{n}分前',
+    'time.hourAgo': '{n}時間前',
+    'time.dayAgo': '{n}日前',
     'wol.sentVia': '{host} 経由でウェイクパケットを送信しました',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Retina スケーリング',
@@ -525,6 +569,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'ダウンロードに保存 · {summary}',
     'transfer.toastSavedDesktop': 'デスクトップに保存 · {summary}',
     'transfer.toastCopiedClipboard': 'リモートクリップボードにコピー · {summary}',
+    'transfer.savedToFolder': '{name} に保存',
+    'transfer.toastSavedFolder': '{name} に保存 · {summary}',
+    'transfer.toastPastedInto': '{name} にペースト · {summary}',
+    'transfer.toastPasteManual': 'リモートクリップボードにコピーしました — {shortcut} でペースト',
     'transfer.etaSeconds': '残り {s}秒',
     'transfer.etaMinutes': '残り {m}分 {s}秒',
     'transfer.folderProgress': '{name}/ ({done}/{total} 件)',
@@ -543,6 +591,10 @@ const DICT = {
     'drop.clipboard.title': '클립보드',
     'drop.clipboard.desc': '원격 클립보드에 즉시 복사',
     'drop.default': '기본',
+    'drop.copyToDesktop': '바탕 화면에 복사',
+    'drop.copyToFolder': '{name}에 복사',
+    'drop.copyToDownloads': '다운로드에 복사',
+    'drop.pasteInto': '놓아서 {name}에 붙여넣기',
     'mouse.controls': '마우스 제어',
     'mouse.left.aria': '왼쪽 클릭 또는 길게 눌러 드래그',
     'mouse.mid.aria': '가운데 클릭 또는 길게 눌러 드래그',
@@ -601,10 +653,10 @@ const DICT = {
     'panel.addVirtualRow': '+ 가상 디스플레이 추가',
     'panel.addingVirtualDriver': '가상 디스플레이 설정 중… Windows 드라이버 설치 창이 나타나면 허용해 주세요',
     'panel.addVirtualTitle': '이 화면에 1:1로 맞춘 가상 디스플레이 생성',
-    'panel.maxBitrate': '최대 비트레이트',
-    'panel.auto': '자동',
-    'panel.bitrateDesc': '기본 해상도로 스트리밍하며 한도 내에서 비트레이트를 자동 조절합니다.',
-    'panel.frameRate': '프레임률',
+    'panel.streamMode': '모드',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': '데이터 절약',
+    'panel.streamModeDesc': '가능한 한 선명하고 부드럽게 표시합니다. 데이터 절약은 대역폭을 줄입니다.',
     'panel.statsHud': '통계 HUD',
     'panel.off': '끄기',
     'panel.on': '켜기',
@@ -617,6 +669,10 @@ const DICT = {
     'wol.section': '같은 LAN의 오프라인 기기',
     'wol.offline': '오프라인',
     'wol.wake': '깨우기',
+    'time.justNow': '방금 전',
+    'time.minAgo': '{n}분 전',
+    'time.hourAgo': '{n}시간 전',
+    'time.dayAgo': '{n}일 전',
     'wol.sentVia': '{host}을(를) 통해 깨우기 패킷을 보냈습니다',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Retina 배율',
@@ -656,6 +712,10 @@ const DICT = {
     'transfer.toastSavedDownloads': '다운로드에 저장됨 · {summary}',
     'transfer.toastSavedDesktop': '데스크탑에 저장됨 · {summary}',
     'transfer.toastCopiedClipboard': '원격 클립보드에 복사됨 · {summary}',
+    'transfer.savedToFolder': '{name}에 저장됨',
+    'transfer.toastSavedFolder': '{name}에 저장됨 · {summary}',
+    'transfer.toastPastedInto': '{name}에 붙여넣음 · {summary}',
+    'transfer.toastPasteManual': '원격 클립보드에 복사됨 — {shortcut}로 붙여넣기',
     'transfer.etaSeconds': '{s}초 남음',
     'transfer.etaMinutes': '{m}분 {s}초 남음',
     'transfer.folderProgress': '{name}/ ({done}/{total}개 파일)',
@@ -674,6 +734,10 @@ const DICT = {
     'drop.clipboard.title': 'Zwischenablage',
     'drop.clipboard.desc': 'Sofort in die Remote-Zwischenablage kopieren',
     'drop.default': 'Standard',
+    'drop.copyToDesktop': 'Auf Schreibtisch kopieren',
+    'drop.copyToFolder': 'Nach {name} kopieren',
+    'drop.copyToDownloads': 'In Downloads kopieren',
+    'drop.pasteInto': 'Zum Einfügen in {name} ablegen',
     'mouse.controls': 'Maussteuerung',
     'mouse.left.aria': 'Linksklick oder halten zum Ziehen',
     'mouse.mid.aria': 'Mittelklick oder halten zum Ziehen',
@@ -732,10 +796,10 @@ const DICT = {
     'panel.addVirtualRow': '+ Virtuellen Bildschirm hinzufügen',
     'panel.addingVirtualDriver': 'Virtuellen Bildschirm einrichten… Windows-Treiberabfrage ggf. bestätigen',
     'panel.addVirtualTitle': 'Virtuellen Bildschirm 1:1 an diesen Bildschirm anpassen',
-    'panel.maxBitrate': 'Max. Bitrate',
-    'panel.auto': 'Auto',
-    'panel.bitrateDesc': 'Streamt in nativer Auflösung und regelt die Bitrate automatisch bis zu diesem Limit.',
-    'panel.frameRate': 'Bildrate',
+    'panel.streamMode': 'Modus',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': 'Datensparmodus',
+    'panel.streamModeDesc': 'Scharfes Bild und flüssige Darstellung, wann immer möglich. Datensparmodus reduziert die Bandbreite.',
     'panel.statsHud': 'Statistik-HUD',
     'panel.off': 'Aus',
     'panel.on': 'Ein',
@@ -748,6 +812,10 @@ const DICT = {
     'wol.section': 'Offline-Geräte im selben LAN',
     'wol.offline': 'Offline',
     'wol.wake': 'Aufwecken',
+    'time.justNow': 'gerade eben',
+    'time.minAgo': 'vor {n} Min.',
+    'time.hourAgo': 'vor {n} Std.',
+    'time.dayAgo': 'vor {n} T.',
     'wol.sentVia': 'Wake-Paket über {host} gesendet',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Retina-Skalierung',
@@ -787,6 +855,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'In Downloads gespeichert · {summary}',
     'transfer.toastSavedDesktop': 'Auf dem Schreibtisch gespeichert · {summary}',
     'transfer.toastCopiedClipboard': 'In Remote-Zwischenablage kopiert · {summary}',
+    'transfer.savedToFolder': 'In {name} gespeichert',
+    'transfer.toastSavedFolder': 'In {name} gespeichert · {summary}',
+    'transfer.toastPastedInto': 'In {name} eingefügt · {summary}',
+    'transfer.toastPasteManual': 'In Remote-Zwischenablage kopiert — {shortcut} drücken',
     'transfer.etaSeconds': 'noch {s}s',
     'transfer.etaMinutes': 'noch {m}m {s}s',
     'transfer.folderProgress': '{name}/ ({done}/{total} Dateien)',
@@ -805,6 +877,10 @@ const DICT = {
     'drop.clipboard.title': 'Presse-papiers',
     'drop.clipboard.desc': 'Copier immédiatement dans le presse-papiers distant',
     'drop.default': 'Par défaut',
+    'drop.copyToDesktop': 'Copier sur le Bureau',
+    'drop.copyToFolder': 'Copier dans {name}',
+    'drop.copyToDownloads': 'Copier dans Téléchargements',
+    'drop.pasteInto': 'Déposer pour coller dans {name}',
     'mouse.controls': 'Contrôles souris',
     'mouse.left.aria': 'Clic gauche ou maintenir pour glisser',
     'mouse.mid.aria': 'Clic milieu ou maintenir pour glisser',
@@ -863,10 +939,10 @@ const DICT = {
     'panel.addVirtualRow': '+ Ajouter un écran virtuel',
     'panel.addingVirtualDriver': 'Configuration de l’écran virtuel… validez l’invite de pilote Windows si elle s’affiche',
     'panel.addVirtualTitle': 'Créer un écran virtuel adapté 1:1 à cet écran',
-    'panel.maxBitrate': 'Débit max',
-    'panel.auto': 'Auto',
-    'panel.bitrateDesc': 'Diffuse en résolution native et ajuste le débit automatiquement jusqu’à cette limite.',
-    'panel.frameRate': 'Fréquence',
+    'panel.streamMode': 'Mode',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': 'Éco données',
+    'panel.streamModeDesc': 'Image nette et fluidité optimale dès que possible. Éco données réduit la bande passante.',
     'panel.statsHud': 'Stats HUD',
     'panel.off': 'Non',
     'panel.on': 'Oui',
@@ -879,6 +955,10 @@ const DICT = {
     'wol.section': 'Appareils hors ligne sur ce LAN',
     'wol.offline': 'Hors ligne',
     'wol.wake': 'Réveiller',
+    'time.justNow': 'à l’instant',
+    'time.minAgo': 'il y a {n} min',
+    'time.hourAgo': 'il y a {n} h',
+    'time.dayAgo': 'il y a {n} j',
     'wol.sentVia': 'Paquet d’éveil envoyé via {host}',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Mise à l’échelle Retina',
@@ -918,6 +998,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'Enregistré dans Téléchargements · {summary}',
     'transfer.toastSavedDesktop': 'Enregistré sur le Bureau · {summary}',
     'transfer.toastCopiedClipboard': 'Copié dans le presse-papiers distant · {summary}',
+    'transfer.savedToFolder': 'Enregistré dans {name}',
+    'transfer.toastSavedFolder': 'Enregistré dans {name} · {summary}',
+    'transfer.toastPastedInto': 'Collé dans {name} · {summary}',
+    'transfer.toastPasteManual': 'Copié dans le presse-papiers distant — appuyez sur {shortcut}',
     'transfer.etaSeconds': '{s}s restantes',
     'transfer.etaMinutes': '{m}m {s}s restantes',
     'transfer.folderProgress': '{name}/ ({done}/{total} fichiers)',
@@ -936,6 +1020,10 @@ const DICT = {
     'drop.clipboard.title': 'Portapapeles',
     'drop.clipboard.desc': 'Copiar inmediatamente al portapapeles remoto',
     'drop.default': 'Predeterminado',
+    'drop.copyToDesktop': 'Copiar al Escritorio',
+    'drop.copyToFolder': 'Copiar a {name}',
+    'drop.copyToDownloads': 'Copiar a Descargas',
+    'drop.pasteInto': 'Soltar para pegar en {name}',
     'mouse.controls': 'Controles del ratón',
     'mouse.left.aria': 'Clic izquierdo o mantener para arrastrar',
     'mouse.mid.aria': 'Clic central o mantener para arrastrar',
@@ -994,10 +1082,10 @@ const DICT = {
     'panel.addVirtualRow': '+ Añadir pantalla virtual',
     'panel.addingVirtualDriver': 'Configurando pantalla virtual… aprueba el aviso de controlador de Windows si aparece',
     'panel.addVirtualTitle': 'Crear una pantalla virtual 1:1 para esta pantalla',
-    'panel.maxBitrate': 'Tasa máx.',
-    'panel.auto': 'Auto',
-    'panel.bitrateDesc': 'Transmite a resolución nativa y ajusta la tasa de bits automáticamente hasta este límite.',
-    'panel.frameRate': 'Fotogramas',
+    'panel.streamMode': 'Modo',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': 'Ahorro de datos',
+    'panel.streamModeDesc': 'Imagen nítida y máxima fluidez siempre que sea posible. Ahorro de datos usa menos ancho de banda.',
     'panel.statsHud': 'HUD de stats',
     'panel.off': 'No',
     'panel.on': 'Sí',
@@ -1010,6 +1098,10 @@ const DICT = {
     'wol.section': 'Dispositivos sin conexión en esta LAN',
     'wol.offline': 'Sin conexión',
     'wol.wake': 'Despertar',
+    'time.justNow': 'ahora mismo',
+    'time.minAgo': 'hace {n} min',
+    'time.hourAgo': 'hace {n} h',
+    'time.dayAgo': 'hace {n} d',
     'wol.sentVia': 'Paquete de activación enviado mediante {host}',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Escala Retina',
@@ -1049,6 +1141,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'Guardado en Descargas · {summary}',
     'transfer.toastSavedDesktop': 'Guardado en el Escritorio · {summary}',
     'transfer.toastCopiedClipboard': 'Copiado al portapapeles remoto · {summary}',
+    'transfer.savedToFolder': 'Guardado en {name}',
+    'transfer.toastSavedFolder': 'Guardado en {name} · {summary}',
+    'transfer.toastPastedInto': 'Pegado en {name} · {summary}',
+    'transfer.toastPasteManual': 'Copiado al portapapeles remoto — pulsa {shortcut}',
     'transfer.etaSeconds': 'quedan {s}s',
     'transfer.etaMinutes': 'quedan {m}m {s}s',
     'transfer.folderProgress': '{name}/ ({done}/{total} archivos)',
@@ -1067,6 +1163,10 @@ const DICT = {
     'drop.clipboard.title': 'Área de transferência',
     'drop.clipboard.desc': 'Copiar imediatamente para a área de transferência remota',
     'drop.default': 'Padrão',
+    'drop.copyToDesktop': 'Copiar para a Mesa',
+    'drop.copyToFolder': 'Copiar para {name}',
+    'drop.copyToDownloads': 'Copiar para Transferências',
+    'drop.pasteInto': 'Soltar para colar em {name}',
     'mouse.controls': 'Controles do mouse',
     'mouse.left.aria': 'Clique esquerdo ou segure para arrastar',
     'mouse.mid.aria': 'Clique do meio ou segure para arrastar',
@@ -1125,10 +1225,10 @@ const DICT = {
     'panel.addVirtualRow': '+ Adicionar tela virtual',
     'panel.addingVirtualDriver': 'Configurando tela virtual… aprove o aviso de driver do Windows se aparecer',
     'panel.addVirtualTitle': 'Criar uma tela virtual em escala 1:1 para este visor',
-    'panel.maxBitrate': 'Taxa máx. de bits',
-    'panel.auto': 'Auto',
-    'panel.bitrateDesc': 'Transmite na resolução nativa; ajusta a taxa de bits automaticamente até este limite.',
-    'panel.frameRate': 'Taxa de quadros',
+    'panel.streamMode': 'Modo',
+    'panel.auto': 'Maxxing',
+    'panel.dataSaver': 'Economia',
+    'panel.streamModeDesc': 'Imagem nítida e máxima fluidez sempre que possível. Economia usa menos banda.',
     'panel.statsHud': 'HUD de status',
     'panel.off': 'Desligado',
     'panel.on': 'Ligado',
@@ -1141,6 +1241,10 @@ const DICT = {
     'wol.section': 'Dispositivos offline nesta LAN',
     'wol.offline': 'Offline',
     'wol.wake': 'Acordar',
+    'time.justNow': 'agora',
+    'time.minAgo': 'há {n} min',
+    'time.hourAgo': 'há {n} h',
+    'time.dayAgo': 'há {n} d',
     'wol.sentVia': 'Pacote de ativação enviado via {host}',
     'mode.retina': 'Retina',
     'mode.retinaAria': 'Escala Retina',
@@ -1180,6 +1284,10 @@ const DICT = {
     'transfer.toastSavedDownloads': 'Salvo em Downloads · {summary}',
     'transfer.toastSavedDesktop': 'Salvo na Área de Trabalho · {summary}',
     'transfer.toastCopiedClipboard': 'Copiado para a área de transferência remota · {summary}',
+    'transfer.savedToFolder': 'Salvo em {name}',
+    'transfer.toastSavedFolder': 'Salvo em {name} · {summary}',
+    'transfer.toastPastedInto': 'Colado em {name} · {summary}',
+    'transfer.toastPasteManual': 'Copiado para a área de transferência remota — pressione {shortcut}',
     'transfer.etaSeconds': 'restam {s}s',
     'transfer.etaMinutes': 'restam {m}m {s}s',
     'transfer.folderProgress': '{name}/ ({done}/{total} arquivos)',
@@ -1330,6 +1438,36 @@ export function normalizeLanguage(raw) {
   return 'en';
 }
 
+function matchSupportedLanguage(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (!s) return null;
+  if (DICT[s]) return s;
+  const lower = s.toLowerCase();
+  if (lower.startsWith('zh')) {
+    if (lower.includes('hant') || lower.includes('tw') || lower.includes('hk') || lower.includes('mo')) {
+      return 'zh-Hant';
+    }
+    return 'zh-Hans';
+  }
+  const base = lower.split(/[-_]/)[0];
+  return DICT[base] ? base : null;
+}
+
+export function detectBrowserLanguage() {
+  if (typeof navigator === 'undefined') return 'en';
+  const list = Array.isArray(navigator.languages) && navigator.languages.length
+    ? navigator.languages
+    : (navigator.language ? [navigator.language] : []);
+  for (const raw of list) {
+    const matched = matchSupportedLanguage(raw);
+    if (matched) return matched;
+  }
+  return 'en';
+}
+
+currentLang = detectBrowserLanguage();
+
 export function t(key, vars) {
   const table = DICT[currentLang] || DICT.en;
   let text = table[key] ?? DICT.en[key] ?? key;
@@ -1365,16 +1503,27 @@ export function onLanguageChange(fn) {
   return () => listeners.delete(fn);
 }
 
-export function setHostLanguage(raw) {
-  const next = normalizeLanguage(raw);
-  const changed = next !== currentLang;
-  currentLang = next;
-  document.documentElement.lang = next;
-  applyDomI18n(document);
-  if (changed) {
-    for (const fn of listeners) {
-      try { fn(next); } catch {}
+let languageListenerBound = false;
+
+export function initLanguage() {
+  const apply = () => {
+    const next = detectBrowserLanguage();
+    const changed = next !== currentLang;
+    currentLang = next;
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = next;
+      applyDomI18n(document);
     }
+    if (changed) {
+      for (const fn of listeners) {
+        try { fn(next); } catch {}
+      }
+    }
+  };
+  apply();
+  if (!languageListenerBound && typeof window !== 'undefined') {
+    languageListenerBound = true;
+    window.addEventListener('languagechange', apply);
   }
 }
 

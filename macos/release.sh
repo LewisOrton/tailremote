@@ -22,7 +22,7 @@ if [[ -n "$SIGN_IDENTITY" ]]; then
 fi
 
 ../tailrtc/scripts/build_mbedtls_min.sh
-./build.sh
+TAILREMOTE_UI_TEST=0 ./build.sh
 app="$PWD/.build/TailRemote.app"
 base="TailRemote-${version}-${arch}"
 zip_path="$dist/${base}.zip"

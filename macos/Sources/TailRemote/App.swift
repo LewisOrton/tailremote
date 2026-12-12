@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Network
 import ServiceManagement
 
 @main
@@ -26,19 +27,24 @@ enum TailRemoteApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let host = HostController()
-    private var statusItem: NSStatusItem!
+    var statusItem: NSStatusItem!
     private var server: HostHTTPServer!
     private var startupError: String?
     private var peers: [DesktopPeer] = []
     private var discoveryMessage: String = AppLanguage.t("menu.looking")
     private var discoveryTask: Task<Void, Never>?
-    private var mainWindow: MainWindowController?
+    var mainWindow: MainWindowController?
     private var recent: [String: String] {
         get { UserDefaults.standard.dictionary(forKey: "RecentDesktopNames") as? [String: String] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: "RecentDesktopNames") }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
+        #else
+        let uiTestMode = false
+        #endif
         let headlessLaunch = CommandLine.arguments.contains("--headless")
         let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
@@ -50,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         let defaults = UserDefaults.standard
-        if !defaults.bool(forKey: "ConfiguredLoginItem") {
+        if !uiTestMode && !defaults.bool(forKey: "ConfiguredLoginItem") {
             let loginItem = SMAppService.mainApp
             do {
                 if loginItem.status != .enabled && loginItem.status != .requiresApproval {
@@ -65,17 +71,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
         server = HostHTTPServer(
             webRoot: resources,
+            port: uiTestMode ? 0 : TSAccess.localPort,
             handler: { [host] request in
                 await host.handle(request)
             },
-            createUpload: { [host] filename, destination, relativePath, transferId, isDirectory in
+            createUpload: { [host] filename, destination, relativePath, transferId, isDirectory, destinationPath in
                 try await MainActor.run {
-                    try host.transfer.createUploadFile(
+                    try host.transfer.createUploadFileWithLease(
                         filename: filename,
                         destination: destination,
                         relativePath: relativePath,
                         transferId: transferId,
-                        isDirectory: isDirectory
+                        isDirectory: isDirectory,
+                        destinationPath: destinationPath
                     )
                 }
             },
@@ -98,6 +106,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         if !loginLaunch { showMainWindow(refreshPeers: false) }
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        if uiTestMode {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do { try await self.server.waitUntilListening() }
+                catch {
+                    fputs("[ui-test] server failed\n", stderr)
+                    exit(1)
+                }
+                UITestHarness.run(delegate: self, args: CommandLine.arguments)
+            }
+            return
+        }
+        #endif
         Task {
             do {
                 try await server.waitUntilListening()
@@ -115,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     mainWindow?.model.refreshLocal()
                 }
                 AppUpdater.shared.startAutomaticChecks()
+                startTailnetObservers()
                 await connectTailnet()
             } catch {
                 startupError = error.localizedDescription
@@ -122,7 +145,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private var tailnetSyncTask: Task<Void, Never>?
+    private var logTailnetErrors = false
+    private lazy var tailnetRecovery = TailnetRecoveryController(
+        sync: { [weak self] in
+            guard let self else { return true }
+            return await self.executeTailnetSync(logErrors: self.logTailnetErrors)
+        }
+    )
+    private var wakeObserver: NSObjectProtocol?
+    private var pathMonitor: NWPathMonitor?
+    private let pathMonitorQueue = DispatchQueue(label: "com.reddawn.tailremote.path-monitor", qos: .utility)
+    private var lastNetworkPathStatus: NWPath.Status?
+
+    private func startTailnetObservers() {
+        if wakeObserver == nil {
+            wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didWakeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.tailnetRecovery.handleWake()
+                }
+            }
+        }
+        if pathMonitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                let status = path.status
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let hadInitialSnapshot = self.lastNetworkPathStatus != nil
+                    self.lastNetworkPathStatus = status
+                    if hadInitialSnapshot && status == .satisfied {
+                        self.tailnetRecovery.handleNetworkSatisfied(isConnected: self.host.access != nil)
+                    }
+                }
+            }
+            monitor.start(queue: pathMonitorQueue)
+            pathMonitor = monitor
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        tailnetRecovery.stop()
+        discoveryTask?.cancel()
+        discoveryTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
 
     private func connectTailnet() async {
         await syncTailnetStatus(logErrors: true)
@@ -132,30 +207,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func syncTailnetStatus(logErrors: Bool = false) async {
-        if let existing = tailnetSyncTask {
-            await existing.value
-            return
-        }
-        let task = Task {
-            defer { tailnetSyncTask = nil }
-            let wasConnected = host.access != nil
-            do {
-                let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
-                await server.setRemoteURL(access.url)
-                host.access = access
-                host.networkError = nil
-            } catch {
-                await server.setRemoteURL(nil)
-                host.access = nil
-                host.networkError = error.localizedDescription
-                if logErrors {
-                    NSLog("TailRemote Tailscale: %@", error.localizedDescription)
-                }
+        #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
+        if UITestHarness.isEnabled(CommandLine.arguments) { return }
+        #endif
+        if logErrors { logTailnetErrors = true }
+        await tailnetRecovery.performSync()
+    }
+
+    private func executeTailnetSync(logErrors: Bool) async -> Bool {
+        let wasConnected = host.access != nil
+        do {
+            let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
+            guard !Task.isCancelled else { return host.access != nil }
+            await server.setRemoteURL(access.url)
+            host.access = access
+            host.networkError = nil
+        } catch is CancellationError {
+            return host.access != nil
+        } catch {
+            guard !Task.isCancelled else { return host.access != nil }
+            await server.setRemoteURL(nil)
+            host.access = nil
+            host.networkError = error.localizedDescription
+            if logErrors {
+                NSLog("TailRemote Tailscale: %@", error.localizedDescription)
             }
-            mainWindow?.model.refreshLocal()
         }
-        tailnetSyncTask = task
-        await task.value
+        mainWindow?.model.refreshLocal()
+        return host.access != nil
     }
 
     private static let peerItemTag = 100
@@ -384,8 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return true
                 }
             }
-            // Windows in native macOS fullscreen Spaces are omitted from kAXWindowsAttribute,
-            // but remain listed in the app's Window menu across all Spaces.
+            // Check the app's Window menu for windows in fullscreen Spaces.
             if focusViewerWindowViaWindowMenu(axApp: axApp, app: app, prefixes: prefixes) {
                 return true
             }
@@ -404,11 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let target = Self.resolveViewerAppModeTarget(for: url),
            let bundle = Bundle(url: target.appURL) {
-            // When Chromium is already running, launching its executable directly
-            // forwards `--app=` to the existing instance (LaunchServices ignores
-            // arguments for running apps). When it is NOT running, use LaunchServices
-            // (`openApplication`) so macOS initializes the app bundle properly instead
-            // of bouncing once and exiting without a window.
+            // Launch Chromium's executable directly when running; otherwise open via LaunchServices.
             let isRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleID).isEmpty
             if isRunning, let executable = bundle.executableURL {
                 let proc = Process()
@@ -462,11 +536,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openMainWindow() {
+    @objc func openMainWindow() {
         showMainWindow(refreshPeers: true)
     }
 
-    private func showMainWindow(refreshPeers: Bool) {
+    func showMainWindow(refreshPeers: Bool) {
         if mainWindow == nil {
             let model = HubViewModel(
                 host: host,
@@ -496,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             NSColor.black.setFill()
+            NSColor.black.setStroke()
             // Map official TailRemote icon geometry (combined bbox x:245.2..799, y:294.4..785)
             // cleanly into an 18x18pt monochrome menu bar template icon.
             let scale: CGFloat = 16.0 / 554.0
@@ -531,6 +606,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             bezel.closeSubpath()
             ctx.addPath(bezel)
             ctx.fillPath()
+
+            // Minimalist smiling face inside screen
+            ctx.setLineCap(.round)
+            let eyes = CGMutablePath()
+            eyes.move(to: CGPoint(x: 374, y: 474))
+            eyes.addLine(to: CGPoint(x: 374, y: 482))
+            eyes.move(to: CGPoint(x: 634, y: 474))
+            eyes.addLine(to: CGPoint(x: 634, y: 482))
+            ctx.setLineWidth(38)
+            ctx.addPath(eyes)
+            ctx.strokePath()
+
+            let smile = CGMutablePath()
+            smile.move(to: CGPoint(x: 468, y: 506))
+            smile.addQuadCurve(to: CGPoint(x: 540, y: 506), control: CGPoint(x: 504, y: 548))
+            ctx.setLineWidth(28)
+            ctx.addPath(smile)
+            ctx.strokePath()
             ctx.restoreGState()
 
             // Angled pointer
