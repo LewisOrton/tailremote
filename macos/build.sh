@@ -35,8 +35,6 @@ if [[ "$configuration" == "release" ]]; then
         -experimental-hermetic-seal-at-link \
         -disable-preallocated-instantiation-caches \
         -disable-cond-fail-message-annotation \
-        -enable-type-layout \
-        -force-struct-type-layouts \
         -mergeable-traps \
         -disable-async-frame-pointer-all; do
         if grep -Eq -- "(^|[[:space:]])${flag}([[:space:]]|$)" <<< "$swift_frontend_help"; then

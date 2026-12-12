@@ -87,17 +87,12 @@ extension AppLanguage {
     footer.remoteUnlock
     footer.remoteUnlockHelp
     footer.launchAtLogin
-    update.now
-    update.later
-    update.skip
     update.downloading
     update.verifying
     update.installing
     update.upToDateTitle
     update.upToDateBody
     update.ok
-    update.alertTitle
-    update.alertBody
     ai.copy
     ai.copied
     devices.wake
@@ -163,17 +158,12 @@ extension AppLanguage {
         Remote unlock
         Allow typing your password remotely on the macOS Lock Screen
         Launch at login
-        Update Now
-        Later
-        Skip This Version
         Downloading v{version}… {pct}%
         Verifying update…
         Installing & restarting…
         You’re up to date
         TailRemote {version} is currently the newest version available.
         OK
-        A new version of TailRemote is available
-        TailRemote {version} is now available (you have {current}).
         Copy for AI
         Copied · Paste to AI
         Wake
@@ -237,17 +227,12 @@ extension AppLanguage {
         远程解锁
         允许在 macOS 锁屏界面远程输入密码
         开机自启
-        立即更新
-        稍后提醒
-        跳过此版本
         正在下载 v{version}… {pct}%
         正在校验安装包…
         正在安装并重启…
         已是最新版本
         TailRemote {version} 已是当前最新版本。
         好
-        发现新版 TailRemote
-        TailRemote {version} 已发布（当前版本 {current}）。
         复制给 AI 排错
         已复制 · 粘贴给 AI
         唤醒
@@ -311,17 +296,12 @@ extension AppLanguage {
         遠端解鎖
         允許在 macOS 鎖定畫面遠端輸入密碼
         登入時啟動
-        立即更新
-        稍後提醒
-        略過此版本
         正在下載 v{version}… {pct}%
         正在驗證更新…
         正在安裝並重新啟動…
         已是最新版本
         TailRemote {version} 已是目前最新版本。
         好
-        有新版 TailRemote 可用
-        TailRemote {version} 已推出（目前版本 {current}）。
         複製給 AI 排錯
         已複製 · 貼給 AI
         喚醒
@@ -385,17 +365,12 @@ extension AppLanguage {
         リモートロック解除
         macOS のロック画面でリモートからパスワード入力を許可
         ログイン時に起動
-        今すぐ更新
-        後で
-        このバージョンをスキップ
         v{version} をダウンロード中… {pct}%
         アップデートを検証中…
         インストールして再起動中…
         最新バージョンです
         TailRemote {version} は現在最新です。
         OK
-        TailRemote の新しいバージョンがあります
-        TailRemote {version} が利用可能です（現在 {current}）。
         AI にコピーして診断
         コピー済み · AI に貼り付け
         スリープ解除
@@ -459,17 +434,12 @@ extension AppLanguage {
         원격 잠금 해제
         macOS 잠금 화면에서 원격으로 암호 입력 허용
         로그인 시 실행
-        지금 업데이트
-        나중에
-        이 버전 건너뛰기
         v{version} 다운로드 중… {pct}%
         업데이트 확인 중…
         설치 및 재시작 중…
         최신 버전입니다
         TailRemote {version}은(는) 현재 최신 버전입니다.
         확인
-        새 버전의 TailRemote가 있습니다
-        TailRemote {version}을(를) 사용할 수 있습니다 (현재 {current}).
         AI에 복사하여 해결
         복사됨 · AI에 붙여넣기
         깨우기
@@ -533,17 +503,12 @@ extension AppLanguage {
         Fernentsperrung
         Passworteingabe auf dem macOS-Sperrbildschirm erlauben
         Beim Start öffnen
-        Jetzt aktualisieren
-        Später
-        Version überspringen
         Lade v{version}… {pct}%
         Überprüfe Update…
         Installiere & starte neu…
         Aktuell
         TailRemote {version} ist die neueste Version.
         OK
-        Eine neue Version von TailRemote ist verfügbar
-        TailRemote {version} ist verfügbar (installiert: {current}).
         Für KI kopieren
         Kopiert · In KI einfügen
         Aufwecken
@@ -607,17 +572,12 @@ extension AppLanguage {
         Déverrouillage distant
         Autoriser la saisie du mot de passe sur l’écran verrouillé
         Ouvrir au démarrage
-        Mettre à jour
-        Plus tard
-        Ignorer cette version
         Téléchargement v{version}… {pct}%
         Vérification…
         Installation et redémarrage…
         À jour
         TailRemote {version} est la dernière version disponible.
         OK
-        Une nouvelle version de TailRemote est disponible
-        TailRemote {version} est disponible (version actuelle : {current}).
         Copier pour l’IA
         Copié · Coller dans l’IA
         Réveiller
@@ -681,17 +641,12 @@ extension AppLanguage {
         Desbloqueo remoto
         Permitir escribir la contraseña en la pantalla bloqueada de macOS
         Iniciar al encender
-        Actualizar ahora
-        Más tarde
-        Omitir esta versión
         Descargando v{version}… {pct}%
         Verificando actualización…
         Instalando y reiniciando…
         Estás al día
         TailRemote {version} es la versión más reciente.
         Aceptar
-        Hay una nueva versión de TailRemote disponible
-        TailRemote {version} ya está disponible (tienes {current}).
         Copiar para IA
         Copiado · Pegar en IA
         Despertar
@@ -755,17 +710,12 @@ extension AppLanguage {
         Desbloqueio remoto
         Permitir digitar sua senha na tela bloqueada do macOS
         Iniciar com o sistema
-        Atualizar agora
-        Depois
-        Ignorar esta versão
         Baixando v{version}… {pct}%
         Verificando atualização…
         Instalando e reiniciando…
         Você está atualizado
         TailRemote {version} já é a versão mais recente.
         OK
-        Uma nova versão do TailRemote está disponível
-        TailRemote {version} já está disponível (você tem {current}).
         Copiar para IA
         Copiado · Colar na IA
         Acordar
