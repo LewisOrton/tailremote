@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**0.4 MB native remote desktop (macOS · Windows · Omarchy), ultra-low-latency, butter smooth, built on Tailscale.**
+**0.5 MB native remote desktop (macOS · Windows · Omarchy), ultra-low-latency, butter smooth, built on Tailscale.**
 
 **[Website](https://tailremote.com)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/docs)** &nbsp;·&nbsp; **[SKILL.md](SKILL.md)** &nbsp;·&nbsp; **[Support](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > Every modern browser already decodes hardware HEVC over WebRTC. Your devices already share an encrypted WireGuard tunnel. Yet remote desktop software still demands 100 MB Electron clients, cloud accounts, and third-party relays.
 >
-> **TailRemote is the missing 0.4 MB native host.** Install it on macOS, Windows, or Omarchy (Arch Linux · Hyprland), open a link or scan a QR code on any desktop, iPad, or phone, and your screen is right there - at up to 120fps, peer-to-peer.
+> **TailRemote is the missing 0.5 MB native host.** Install it on macOS, Windows, or Omarchy (Arch Linux · Hyprland), open a link or scan a QR code on any desktop, iPad, or phone, and your screen is right there - at up to 120fps, peer-to-peer.
 
 <br />
 

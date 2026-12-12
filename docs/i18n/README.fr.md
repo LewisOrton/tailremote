@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**Bureau à distance natif de 0,4 Mo (macOS · Windows · Omarchy), latence ultra-faible, ultra-fluide, basé sur Tailscale.**
+**Bureau à distance natif de 0,5 Mo (macOS · Windows · Omarchy), latence ultra-faible, ultra-fluide, basé sur Tailscale.**
 
 **[Site web](https://tailremote.com/fr)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/fr/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[Soutenir](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > Chaque navigateur moderne décode déjà le HEVC matériel via WebRTC. Vos appareils partagent déjà un tunnel WireGuard chiffré. Pourtant, les logiciels de bureau à distance exigent encore des clients Electron de 100 Mo, des comptes cloud et des relais tiers.
 >
-> **TailRemote est l'hôte natif de 0,4 Mo qui manquait.** Installez-le sur macOS, Windows ou Omarchy (Arch Linux · Hyprland), ouvrez un lien ou scannez un QR code depuis un ordinateur, un iPad ou un téléphone, et votre écran est là - jusqu'à 120fps, en pair-à-pair.
+> **TailRemote est l'hôte natif de 0,5 Mo qui manquait.** Installez-le sur macOS, Windows ou Omarchy (Arch Linux · Hyprland), ouvrez un lien ou scannez un QR code depuis un ordinateur, un iPad ou un téléphone, et votre écran est là - jusqu'à 120fps, en pair-à-pair.
 
 <br />
 

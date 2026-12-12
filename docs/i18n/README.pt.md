@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**Acesso remoto nativo de 0,4 MB (macOS · Windows · Omarchy), latência ultrabaixa, super fluido, construído sobre Tailscale.**
+**Acesso remoto nativo de 0,5 MB (macOS · Windows · Omarchy), latência ultrabaixa, super fluido, construído sobre Tailscale.**
 
 **[Site](https://tailremote.com/pt)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/pt/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[Apoiar](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > Todo navegador moderno já decodifica HEVC por hardware sobre WebRTC. Seus dispositivos já compartilham um túnel criptografado do WireGuard. Ainda assim, softwares de acesso remoto continuam exigindo clientes Electron de 100 MB, contas na nuvem e servidores de relay de terceiros.
 >
-> **TailRemote é o host nativo de 0,4 MB que faltava.** Instale no macOS, Windows ou Omarchy (Arch Linux · Hyprland), abra um link ou escaneie o QR code em qualquer computador, iPad ou celular, e sua tela está ali - até 120fps, ponto a ponto.
+> **TailRemote é o host nativo de 0,5 MB que faltava.** Instale no macOS, Windows ou Omarchy (Arch Linux · Hyprland), abra um link ou escaneie o QR code em qualquer computador, iPad ou celular, e sua tela está ali - até 120fps, ponto a ponto.
 
 <br />
 

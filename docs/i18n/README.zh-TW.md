@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**0.4 MB 原生遠端桌面（macOS · Windows · Omarchy），超低延遲、絲滑流暢，基於 Tailscale 打造。**
+**0.5 MB 原生遠端桌面（macOS · Windows · Omarchy），超低延遲、絲滑流暢，基於 Tailscale 打造。**
 
 **[官方網站](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[贊助支持](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > 現代瀏覽器早已原生支援 WebRTC 硬體 HEVC 解碼，你的裝置之間也早有加密的 WireGuard 通道。但遠端桌面軟體仍然要求安裝上百 MB 的 Electron 客戶端、註冊雲端帳號與第三方中繼伺服器。
 >
-> **TailRemote 就是那塊缺失的 0.4 MB 原生主機端。** 在 macOS、Windows 或 Omarchy（Arch Linux · Hyprland）上安裝後，用任意電腦、iPad 或手機瀏覽器開啟連結或掃描 QR Code 即可直連 - 最高 120fps，點對點 P2P。
+> **TailRemote 就是那塊缺失的 0.5 MB 原生主機端。** 在 macOS、Windows 或 Omarchy（Arch Linux · Hyprland）上安裝後，用任意電腦、iPad 或手機瀏覽器開啟連結或掃描 QR Code 即可直連 - 最高 120fps，點對點 P2P。
 
 <br />
 

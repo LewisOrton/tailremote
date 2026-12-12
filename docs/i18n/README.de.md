@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**0,4 MB nativer Remote-Desktop (macOS · Windows · Omarchy), extrem niedrige Latenz, butterweich, auf Basis von Tailscale.**
+**0,5 MB nativer Remote-Desktop (macOS · Windows · Omarchy), extrem niedrige Latenz, butterweich, auf Basis von Tailscale.**
 
 **[Website](https://tailremote.com/de)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/de/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[Unterstützen](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > Jeder moderne Browser dekodiert bereits Hardware-HEVC über WebRTC. Deine Geräte teilen sich bereits einen verschlüsselten WireGuard-Tunnel. Dennoch verlangen Remote-Desktop-Tools immer noch 100 MB Electron-Clients, Cloud-Konten und Drittanbieter-Relays.
 >
-> **TailRemote ist der fehlende 0,4 MB native Host.** Installiere ihn auf macOS, Windows oder Omarchy (Arch Linux · Hyprland), öffne einen Link oder scanne den QR-Code auf Desktop, iPad oder Smartphone, und dein Bildschirm ist sofort da - mit bis zu 120fps, Peer-to-Peer.
+> **TailRemote ist der fehlende 0,5 MB native Host.** Installiere ihn auf macOS, Windows oder Omarchy (Arch Linux · Hyprland), öffne einen Link oder scanne den QR-Code auf Desktop, iPad oder Smartphone, und dein Bildschirm ist sofort da - mit bis zu 120fps, Peer-to-Peer.
 
 <br />
 

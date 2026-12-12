@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**0.4 MB ネイティブリモートデスクトップ（macOS · Windows · Omarchy）、超低遅延・滑らか、Tailscale ベース。**
+**0.5 MB ネイティブリモートデスクトップ（macOS · Windows · Omarchy）、超低遅延・滑らか、Tailscale ベース。**
 
 **[ウェブサイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[サポート](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > 現代のブラウザはすでに WebRTC 上でハードウェア HEVC デコードに対応し、端末間には暗号化された WireGuard トンネルがあります。それでも従来のリモートデスクトップは、100 MB の Electron クライアントやクラウドアカウント、第三者リレーを要求します。
 >
-> **TailRemote は、そこに欠けていた 0.4 MB のネイティブホストです。** macOS、Windows、または Omarchy（Arch Linux · Hyprland）に導入し、PC・iPad・スマートフォンのブラウザでリンクを開くか QR コードを読み取るだけで、最大 120fps の P2P 接続が始まります。
+> **TailRemote は、そこに欠けていた 0.5 MB のネイティブホストです。** macOS、Windows、または Omarchy（Arch Linux · Hyprland）に導入し、PC・iPad・スマートフォンのブラウザでリンクを開くか QR コードを読み取るだけで、最大 120fps の P2P 接続が始まります。
 
 <br />
 

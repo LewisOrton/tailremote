@@ -270,7 +270,7 @@
 
     <rect x="367" y="150" width="120" height="40" rx="12" fill="#ffffff" stroke="#2563eb" stroke-opacity="0.28"/>
     <text x="427" y="167" text-anchor="middle" class="sans" font-size="10.5" font-weight="650" fill="#0f172a">P2P WebRTC UDP</text>
-    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#2563eb">HEVC 120fps · 0.4 MB</text>
+    <text x="427" y="181" text-anchor="middle" class="mono" font-size="8.8" fill="#2563eb">HEVC 120fps · 0.5 MB</text>
 
     <text x="427" y="208" text-anchor="middle" class="sans" font-size="9" fill="#64748b">Zero Relay · Any Browser</text>
   </g>

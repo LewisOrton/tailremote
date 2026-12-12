@@ -6,7 +6,7 @@
 
 # TailRemote
 
-**0.4 MB 네이티브 원격 데스크톱 (macOS · Windows · Omarchy), 초저지연, 부드러운 화면, Tailscale 기반.**
+**0.5 MB 네이티브 원격 데스크톱 (macOS · Windows · Omarchy), 초저지연, 부드러운 화면, Tailscale 기반.**
 
 **[웹사이트](https://tailremote.com/ko)** &nbsp;·&nbsp; **[문서](https://tailremote.com/ko/docs)** &nbsp;·&nbsp; **[SKILL.md](../../SKILL.md)** &nbsp;·&nbsp; **[후원하기](https://buymeacoffee.com/lewisorton)**
 
@@ -36,7 +36,7 @@
 
 > 최신 브라우저는 이미 WebRTC 위에서 하드웨어 HEVC 디코딩을 지원하고, 기기 간에는 암호화된 WireGuard 터널이 있습니다. 그럼에도 원격 데스크톱 소프트웨어는 여전히 100 MB짜리 Electron 클라이언트, 클라우드 계정, 제3자 릴레이를 요구합니다.
 >
-> **TailRemote는 그 빈자리를 채우는 0.4 MB 네이티브 호스트입니다.** macOS, Windows 또는 Omarchy(Arch Linux · Hyprland)에 설치하고 PC, iPad, 스마트폰 브라우저에서 링크를 열거나 QR 코드를 스캔하면 최대 120fps P2P로 바로 연결됩니다.
+> **TailRemote는 그 빈자리를 채우는 0.5 MB 네이티브 호스트입니다.** macOS, Windows 또는 Omarchy(Arch Linux · Hyprland)에 설치하고 PC, iPad, 스마트폰 브라우저에서 링크를 열거나 QR 코드를 스캔하면 최대 120fps P2P로 바로 연결됩니다.
 
 <br />
 
