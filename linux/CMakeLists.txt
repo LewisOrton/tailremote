@@ -717,4 +717,17 @@ if(BUILD_TESTING)
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
   target_link_libraries(test_transfer_export PRIVATE tailhttp pthread)
   add_test(NAME test_transfer_export COMMAND test_transfer_export)
+
+  add_executable(test_vaapi_dmabuf_import
+    tests/contracts/test_vaapi_dmabuf_import.c
+    src/encoder/tr_vaapi_device.c
+    src/encoder/tr_vaapi_upload.c
+  )
+  target_include_directories(test_vaapi_dmabuf_import PRIVATE include src)
+  target_compile_definitions(test_vaapi_dmabuf_import PRIVATE _GNU_SOURCE)
+  target_compile_options(test_vaapi_dmabuf_import PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
+  target_link_libraries(test_vaapi_dmabuf_import PRIVATE dl pthread)
+  add_test(NAME test_vaapi_dmabuf_import COMMAND test_vaapi_dmabuf_import)
 endif()
