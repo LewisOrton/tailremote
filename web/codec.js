@@ -394,13 +394,29 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false,
 
 export function createJitterBufferController(pc, isActive) {
   let videoReceiver = null;
-  let targetMs = null;
+  let audioReceiver = null;
+  let videoTargetMs;
+  let audioTargetMs;
+  let desiredVideoMs;
+  let desiredAudioMs;
   let timer = null;
-  const apply = (ms) => {
-    if (!videoReceiver || targetMs === ms) return;
-    targetMs = ms;
-    if ('playoutDelayHint' in videoReceiver) videoReceiver.playoutDelayHint = ms === null ? null : ms / 1000;
-    if ('jitterBufferTarget' in videoReceiver) videoReceiver.jitterBufferTarget = ms;
+  const applyReceiver = (receiver, currentMs, nextMs) => {
+    if (!receiver || nextMs === undefined || currentMs === nextMs) return currentMs;
+    try {
+      if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = nextMs === null ? null : nextMs / 1000;
+    } catch {}
+    try {
+      if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = nextMs;
+    } catch {}
+    return nextMs;
+  };
+  const applyVideo = (ms) => {
+    desiredVideoMs = ms;
+    videoTargetMs = applyReceiver(videoReceiver, videoTargetMs, ms);
+  };
+  const applyAudio = (ms) => {
+    desiredAudioMs = ms;
+    audioTargetMs = applyReceiver(audioReceiver, audioTargetMs, ms);
   };
   const stop = () => {
     if (timer) {
@@ -409,23 +425,36 @@ export function createJitterBufferController(pc, isActive) {
     }
   };
   const probe = async () => {
-    if (!isActive() || !videoReceiver || pc.connectionState !== 'connected') return;
+    if (!isActive() || (!videoReceiver && !audioReceiver) || pc.connectionState !== 'connected') return;
     try {
       const report = await pc.getStats();
       if (!isActive()) return;
-      let pair = null;
+      let selectedPairId = null;
+      let fallbackPair = null;
+      let audioJitterMs = 0;
       for (const r of report.values()) {
-        if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) {
-          pair = r;
-          break;
+        if (r.type === 'transport' && r.selectedCandidatePairId) {
+          selectedPairId = r.selectedCandidatePairId;
+        } else if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) {
+          fallbackPair = r;
+        } else if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+          if (Number.isFinite(r.jitter)) audioJitterMs = r.jitter * 1000;
         }
       }
+      const pair = (selectedPairId && report.get?.(selectedPairId)) || fallbackPair;
       const rttMs = Number.isFinite(pair?.currentRoundTripTime) ? pair.currentRoundTripTime * 1000 : null;
       if (rttMs !== null) {
-        if (rttMs >= 80) apply(50);
-        else if (rttMs >= 20) apply(30);
-        else if (rttMs < 3) apply(0);
-        else if (rttMs < 15) apply(null);
+        if (rttMs >= 80) applyVideo(50);
+        else if (rttMs >= 20) applyVideo(30);
+        else if (rttMs < 3) applyVideo(0);
+        else if (rttMs < 15) applyVideo(null);
+
+        if (rttMs < 15 && audioJitterMs < 10) {
+          applyAudio(0);
+        } else if (rttMs >= 20 || audioJitterMs >= 12) {
+          const scaled = Math.round(Math.min(80, rttMs * 0.5) + Math.min(40, audioJitterMs * 1.5));
+          applyAudio(Math.max(20, Math.min(120, scaled)));
+        }
       }
     } catch {}
   };
@@ -439,7 +468,19 @@ export function createJitterBufferController(pc, isActive) {
     }, delayMs);
   };
   return {
-    setReceiver(receiver) { videoReceiver = receiver || null; },
+    setReceiver(receiver) {
+      videoReceiver = receiver || null;
+      videoTargetMs = undefined;
+      if (videoReceiver && desiredVideoMs !== undefined) applyVideo(desiredVideoMs);
+    },
+    setAudioReceiver(receiver) {
+      audioReceiver = receiver || null;
+      audioTargetMs = undefined;
+      if (audioReceiver) {
+        if (desiredAudioMs !== undefined) applyAudio(desiredAudioMs);
+        if (isActive() && pc.connectionState === 'connected') schedule(50, 0);
+      }
+    },
     start() { schedule(200, 0); },
     stop,
   };

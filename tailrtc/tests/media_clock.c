@@ -2,6 +2,7 @@
 #include "test_common.h"
 
 #include <stdlib.h>
+#include <string.h>
 #if defined(__APPLE__)
 #include <time.h>
 #endif
@@ -40,8 +41,84 @@ static void check_playout(tailrtc_t *rtc, unsigned max_10ms)
     CHECK(packet.count == 1);
 }
 
+static void test_clean_lan_post_idr_pacer_debt_bound(void)
+{
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+
+    tailrtc_srtp_keys_t keys;
+    memset(&keys, 0x33, sizeof(keys));
+    keys.profile = TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80;
+    keys.local_key_len = 30u;
+    keys.remote_key_len = 30u;
+    tailrtc_srtp_t *srtp = tailrtc_srtp_create(&keys);
+    CHECK(srtp != NULL);
+
+    struct sockaddr_storage norm;
+    socklen_t norm_len = 0;
+    struct sockaddr_in dst4;
+    memset(&dst4, 0, sizeof(dst4));
+    dst4.sin_family = AF_INET;
+    dst4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    dst4.sin_port = htons(tailrtc_local_port(rtc));
+    struct sockaddr_storage raw;
+    memset(&raw, 0, sizeof(raw));
+    memcpy(&raw, &dst4, sizeof(dst4));
+    CHECK(tailrtc_normalize_peer_addr(rtc, &raw, &norm, &norm_len) == 0);
+
+    rtc->remote_addr = norm;
+    rtc->remote_addr_len = norm_len;
+    rtc->has_remote_addr = 1;
+    rtc->io_rtt_ms = 2.0;
+    rtc->bwe.min_rtt_ms = 2.0;
+    rtc->bwe.target_bps = 4000000u;
+    atomic_store(&rtc->srtp, srtp);
+    atomic_store(&rtc->connected, 1);
+    atomic_store(&rtc->video_enabled, 1);
+    tailrtc_rtp_sender_init(&rtc->rtp_sender, 0x11223344u, 96u, 1180u);
+
+    const size_t idr_len = 560000u;
+    uint8_t *idr = (uint8_t *)calloc(1, 4u + idr_len);
+    CHECK(idr != NULL);
+    idr[3] = 1u;
+    idr[4] = 0x65u;
+    tailrtc_video_frame_t vf;
+    memset(&vf, 0, sizeof(vf));
+    vf.codec = TAILRTC_CODEC_H264;
+    vf.data = idr;
+    vf.len = 4u + idr_len;
+    vf.rtp_timestamp_90khz = 90000u;
+    vf.is_keyframe = 1;
+
+    CHECK(tailrtc_send_video_frame_ex(rtc, &vf) > 450);
+    CHECK(tailrtc_drain_tx_slab(rtc) == 0);
+    CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
+    CHECK(rtc->pacer_tokens_bytes >= -32768.0);
+
+    uint8_t sink[2048];
+    while (tailrtc_recvfrom(rtc->sock, sink, sizeof(sink), 0, NULL, NULL) > 0) {}
+
+    rtc->pacer_last_us -= 5000ULL;
+    const size_t p_len = 16000u;
+    idr[4] = 0x41u;
+    vf.len = 4u + p_len;
+    vf.rtp_timestamp_90khz = 91500u;
+    vf.is_keyframe = 0;
+    CHECK(tailrtc_send_video_frame_ex(rtc, &vf) > 10);
+    CHECK(tailrtc_drain_tx_slab(rtc) == 0);
+    CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
+    CHECK(rtc->pacer_next_wait_us == 0ULL);
+
+    free(idr);
+    tailrtc_destroy(rtc);
+}
+
 void test_media_clock_contract(void)
 {
+    test_clean_lan_post_idr_pacer_debt_bound();
+
     tailrtc_t *rtc = calloc(1, sizeof(*rtc));
     CHECK(rtc != NULL);
     tailrtc_mutex_init(&rtc->send_lock);
@@ -52,8 +129,19 @@ void test_media_clock_contract(void)
     check_playout(rtc, 0u);
 
     rtc->last_audio_send_us = tailrtc_now_us();
+    tailrtc_update_playout_delay(rtc, 1.0);
+    check_playout(rtc, 8u);
     tailrtc_update_playout_delay(rtc, 16.0);
+    check_playout(rtc, 11u);
+    tailrtc_update_playout_delay(rtc, 60.0);
+    check_playout(rtc, 20u);
+    tailrtc_update_playout_delay(rtc, 140.0);
     check_playout(rtc, 35u);
+    rtc->bwe.qdelay_ms = 25.0;
+    tailrtc_update_playout_delay(rtc, 2.0);
+    check_playout(rtc, 35u);
+    rtc->bwe.qdelay_ms = 0.0;
+
     atomic_store(&rtc->audio_enabled, 0);
     tailrtc_drain_audio_ring(rtc);
     check_playout(rtc, 0u);
@@ -63,7 +151,7 @@ void test_media_clock_contract(void)
     atomic_store(&rtc->audio_enabled, 1);
     rtc->last_audio_send_us = tailrtc_now_us();
     tailrtc_update_playout_delay(rtc, 16.0);
-    check_playout(rtc, 35u);
+    check_playout(rtc, 11u);
     rtc->last_audio_send_us = tailrtc_now_us() - 2000001ULL;
     tailrtc_drain_audio_ring(rtc);
     check_playout(rtc, 0u);

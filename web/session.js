@@ -484,6 +484,8 @@ export function initSession({
           track.onunmute = () => {
             if (current === session && video.paused) ensureVideoPlaying();
           };
+        } else if (track.kind === 'audio') {
+          jb.setAudioReceiver(receiver);
         }
       };
       pc.oniceconnectionstatechange = () => {

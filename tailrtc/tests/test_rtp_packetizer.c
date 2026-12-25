@@ -472,9 +472,7 @@ static tailrtc_t *alloc_test_rtc(slab_cb_state_t *cb)
     tailrtc_t *rtc = (tailrtc_t *)calloc(1, sizeof(*rtc));
     CHECK(rtc != NULL);
     rtc->sock = TAILRTC_INVALID_SOCK;
-#if defined(_WIN32)
-    rtc->wake_sock = TAILRTC_INVALID_SOCK;
-#else
+#if !defined(_WIN32)
     rtc->wake_pipe[0] = -1;
     rtc->wake_pipe[1] = -1;
 #endif
