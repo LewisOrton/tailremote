@@ -8,6 +8,17 @@ enum BinaryInputFrame: Equatable {
     case key(down: Bool, modifiers: UInt8, isRepeat: Bool, code: String)
     case text(String)
     case magnify(phase: UInt8, hasPos: Bool, x: UInt16, y: UInt16, amount: Float)
+    case pen(BinaryPenFrame)
+
+    @inline(__always)
+    private static func readU16(_ base: UnsafePointer<UInt8>, _ off: Int) -> UInt16 {
+        UInt16(base[off]) | (UInt16(base[off + 1]) << 8)
+    }
+
+    @inline(__always)
+    private static func readU32(_ base: UnsafePointer<UInt8>, _ off: Int) -> UInt32 {
+        UInt32(base[off]) | (UInt32(base[off + 1]) << 8) | (UInt32(base[off + 2]) << 16) | (UInt32(base[off + 3]) << 24)
+    }
 
     static func decode(_ data: Data) -> BinaryInputFrame? {
         data.withUnsafeBytes { decode($0) }
@@ -21,63 +32,34 @@ enum BinaryInputFrame: Equatable {
         switch tag {
         case 0x01:
             guard count == 10 else { return nil }
-            let mods = base[1]
-            let x = UInt16(base[2]) | (UInt16(base[3]) << 8)
-            let y = UInt16(base[4]) | (UInt16(base[5]) << 8)
-            let seq = UInt32(base[6])
-                | (UInt32(base[7]) << 8)
-                | (UInt32(base[8]) << 16)
-                | (UInt32(base[9]) << 24)
-            return .mouseMove(modifiers: mods, x: x, y: y, seq: seq)
+            return .mouseMove(modifiers: base[1], x: readU16(base, 2), y: readU16(base, 4), seq: readU32(base, 6))
         case 0x02, 0x03:
             guard count == 11 else { return nil }
-            let mods = base[1]
-            let button = base[2]
-            let x = UInt16(base[3]) | (UInt16(base[4]) << 8)
-            let y = UInt16(base[5]) | (UInt16(base[6]) << 8)
-            let seq = UInt32(base[7])
-                | (UInt32(base[8]) << 8)
-                | (UInt32(base[9]) << 16)
-                | (UInt32(base[10]) << 24)
-            return .mouseButton(down: tag == 0x02, modifiers: mods, button: button, x: x, y: y, seq: seq)
+            return .mouseButton(
+                down: tag == 0x02, modifiers: base[1], button: base[2],
+                x: readU16(base, 3), y: readU16(base, 5), seq: readU32(base, 7)
+            )
         case 0x04:
             guard count == 15 else { return nil }
             let mods = base[1]
             let flags = base[2]
-            let x = UInt16(base[3]) | (UInt16(base[4]) << 8)
-            let y = UInt16(base[5]) | (UInt16(base[6]) << 8)
-            let dxBits = UInt32(base[7])
-                | (UInt32(base[8]) << 8)
-                | (UInt32(base[9]) << 16)
-                | (UInt32(base[10]) << 24)
-            let dyBits = UInt32(base[11])
-                | (UInt32(base[12]) << 8)
-                | (UInt32(base[13]) << 16)
-                | (UInt32(base[14]) << 24)
-            let dx = Float(bitPattern: dxBits)
-            let dy = Float(bitPattern: dyBits)
+            let dx = Float(bitPattern: readU32(base, 7))
+            let dy = Float(bitPattern: readU32(base, 11))
             guard dx.isFinite, dy.isFinite else { return nil }
             return .wheel(
-                modifiers: mods,
-                isPixel: (flags & 1) != 0,
-                hasCoords: (flags & 2) != 0,
-                x: x,
-                y: y,
-                dx: dx,
-                dy: dy
+                modifiers: mods, isPixel: (flags & 1) != 0, hasCoords: (flags & 2) != 0,
+                x: readU16(base, 3), y: readU16(base, 5), dx: dx, dy: dy
             )
         case 0x05, 0x06:
             guard count >= 4 else { return nil }
-            let mods = base[1]
-            let isRepeat = base[2] != 0
             let codeLen = Int(base[3])
             guard codeLen > 0, count == 4 + codeLen else { return nil }
             let codeBuf = UnsafeBufferPointer(start: base.advanced(by: 4), count: codeLen)
             guard let code = String(bytes: codeBuf, encoding: .utf8) else { return nil }
-            return .key(down: tag == 0x05, modifiers: mods, isRepeat: isRepeat, code: code)
+            return .key(down: tag == 0x05, modifiers: base[1], isRepeat: base[2] != 0, code: code)
         case 0x07:
             guard count >= 3 else { return nil }
-            let byteLen = Int(UInt16(base[1]) | (UInt16(base[2]) << 8))
+            let byteLen = Int(readU16(base, 1))
             guard byteLen > 0, count >= 3 + byteLen else { return nil }
             let textBuf = UnsafeBufferPointer(start: base.advanced(by: 3), count: byteLen)
             guard let text = String(bytes: textBuf, encoding: .utf8) else { return nil }
@@ -86,16 +68,14 @@ enum BinaryInputFrame: Equatable {
             guard count == 11 else { return nil }
             let phase = base[1]
             guard phase <= 2 else { return nil }
-            let hasPos = (base[2] & 1) != 0
-            let x = UInt16(base[3]) | (UInt16(base[4]) << 8)
-            let y = UInt16(base[5]) | (UInt16(base[6]) << 8)
-            let amountBits = UInt32(base[7])
-                | (UInt32(base[8]) << 8)
-                | (UInt32(base[9]) << 16)
-                | (UInt32(base[10]) << 24)
-            let amount = Float(bitPattern: amountBits)
+            let amount = Float(bitPattern: readU32(base, 7))
             guard amount.isFinite else { return nil }
-            return .magnify(phase: phase, hasPos: hasPos, x: x, y: y, amount: amount)
+            return .magnify(
+                phase: phase, hasPos: (base[2] & 1) != 0,
+                x: readU16(base, 3), y: readU16(base, 5), amount: amount
+            )
+        case 0x09:
+            return BinaryPenFrame.decode(raw).map(BinaryInputFrame.pen)
         default:
             return nil
         }
@@ -141,23 +121,36 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var wheelAccX: Double = 0
     private var wheelAccY: Double = 0
     private var lastWheelIsPixel: Bool?
+    private let stylus: PlatformStylusState
     let postEvent: (CGEvent) -> Void
+    var isSecureEventInputEnabled: () -> Bool = { IsSecureEventInputEnabled() }
+    var forwardPrivilegedInput: (String, CGDirectDisplayID, Data, (() -> Void)?) -> Bool = {
+        PrivilegedInputClient.shared.forward(sessionID: $0, display: $1, data: $2, willSend: $3)
+    }
+    var releasePrivilegedInput: (String) -> Void = {
+        PrivilegedInputClient.shared.release(sessionID: $0)
+    }
+    var currentDisplayID: CGDirectDisplayID { Self.perform { display } }
 
     init(display: CGDirectDisplayID) {
         self.display = display
         bounds = CGDisplayBounds(display)
+        stylus = PlatformStylusState(queue: Self.queue)
         postEvent = { $0.post(tap: .cghidEventTap) }
         super.init()
+        stylus.modifierFlagsProvider = { [weak self] in self?.activeModifierFlags() ?? [] }
         Self.primeKeyboardLayoutSnapshot()
         NotificationCenter.default.addObserver(self, selector: #selector(updateBounds),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
-    init(bounds: CGRect, postEvent: @escaping (CGEvent) -> Void) {
+    init(bounds: CGRect, stylusTimeoutNs: UInt64 = 1_500_000_000, postEvent: @escaping (CGEvent) -> Void) {
         self.display = kCGNullDirectDisplay
         self.bounds = bounds
+        self.stylus = PlatformStylusState(queue: Self.queue, inactivityTimeoutNs: stylusTimeoutNs)
         self.postEvent = postEvent
         super.init()
+        stylus.modifierFlagsProvider = { [weak self] in self?.activeModifierFlags() ?? [] }
     }
 
     @objc private func updateBounds(_ notification: Notification) {
@@ -209,12 +202,13 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             }
         }
         buttonsDown.removeAll()
+        stylus.release(fallbackLocation: CGEvent(source: nil)?.location ?? lastPointerLocation, postEvent: postEvent)
         wheelAccX = 0
         wheelAccY = 0
         lastWheelIsPixel = nil
         if forwardedToDaemon {
             forwardedToDaemon = false
-            PrivilegedInputClient.shared.release(sessionID: sessionID)
+            releasePrivilegedInput(sessionID)
         }
     }
 
@@ -231,14 +225,30 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 handleBinary(frame)
                 return
             }
-            if IsSecureEventInputEnabled(),
-               PrivilegedInputClient.shared.forward(sessionID: sessionID, display: display, data: Data(bytes)) {
+            if isSecureEventInputEnabled(),
+               forwardPrivilegedInput(sessionID, display, Data(bytes), {
+                   self.stylus.leaveProximity(
+                       fallbackLocation: self.lastPointerLocation,
+                       modifierFlags: self.activeModifierFlags(),
+                       postEvent: self.postEvent
+                   )
+               }) {
                 forwardedToDaemon = true
-                if case .mouseButton(let down, _, let button, _, _, _) = frame, !down, button == 0,
-                   let completion = onTextFocus {
-                    textFocus.request(bounds: bounds, completion: completion)
+                if let frame, let completion = onTextFocus {
+                    switch frame {
+                    case .mouseButton(let down, _, let button, _, _, _) where !down && button == 0:
+                        textFocus.request(bounds: bounds, completion: completion)
+                    case .pen(let pen) where pen.phase == .up:
+                        textFocus.request(bounds: bounds, completion: completion)
+                    default:
+                        break
+                    }
                 }
                 return
+            }
+            if forwardedToDaemon {
+                forwardedToDaemon = false
+                releasePrivilegedInput(sessionID)
             }
             guard let frame else { return }
             handleBinary(frame)
@@ -263,6 +273,11 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             let nx = Double(xRaw) / 65535.0
             let ny = Double(yRaw) / 65535.0
             guard let point = point(normalizedX: nx, normalizedY: ny) else { return }
+            stylus.leaveProximity(
+                fallbackLocation: point,
+                modifierFlags: activeModifierFlags(),
+                postEvent: postEvent
+            )
             let previousLocation = lastPointerLocation
             let buttonNumber: Int64
             let type: CGEventType
@@ -312,6 +327,11 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             guard let point = point(normalizedX: nx, normalizedY: ny) else { return }
             lastPointerLocation = point
             guard let buttonNumber = Self.cgButtonNumber(for: Int(buttonCode)) else { return }
+            stylus.leaveProximity(
+                fallbackLocation: point,
+                modifierFlags: activeModifierFlags(),
+                postEvent: postEvent
+            )
             let type: CGEventType = buttonNumber == 0 ? (down ? .leftMouseDown : .leftMouseUp)
                                   : buttonNumber == 1 ? (down ? .rightMouseDown : .rightMouseUp)
                                   : (down ? .otherMouseDown : .otherMouseUp)
@@ -357,6 +377,11 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             let wheel1 = Self.stepWheelAxis(&wheelAccY, delta: -Double(dy))
             let wheel2 = Self.stepWheelAxis(&wheelAccX, delta: -Double(dx))
             guard wheel1 != 0 || wheel2 != 0 else { return }
+            stylus.leaveProximity(
+                fallbackLocation: location,
+                modifierFlags: activeModifierFlags(),
+                postEvent: postEvent
+            )
             let units: CGScrollEventUnit = isPixel ? .pixel : .line
             guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
                                       wheel1: wheel1, wheel2: wheel2, wheel3: 0) else { return }
@@ -385,16 +410,45 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             }
             switch phase {
             case 0:
+                stylus.leaveProximity(
+                    fallbackLocation: location,
+                    modifierFlags: activeModifierFlags(),
+                    postEvent: postEvent
+                )
                 pinchLocation = location
                 postMagnify(at: location, phase: 1, amount: 0)
             case 1 where pinchLocation != nil:
+                stylus.leaveProximity(
+                    fallbackLocation: location,
+                    modifierFlags: activeModifierFlags(),
+                    postEvent: postEvent
+                )
                 pinchLocation = location
                 postMagnify(at: location, phase: 2, amount: Double(amount))
             case 2 where pinchLocation != nil:
+                stylus.leaveProximity(
+                    fallbackLocation: location,
+                    modifierFlags: activeModifierFlags(),
+                    postEvent: postEvent
+                )
                 postMagnify(at: location, phase: 4, amount: 0)
                 pinchLocation = nil
             default:
                 return
+            }
+
+        case .pen(let pen):
+            let nx = Double(pen.x) / 65535.0
+            let ny = Double(pen.y) / 65535.0
+            guard let pt = point(normalizedX: nx, normalizedY: ny) else { return }
+            lastPointerLocation = pt
+            if stylus.handle(
+                pen,
+                point: pt,
+                modifierFlags: activeModifierFlags(),
+                postEvent: postEvent
+            ), pen.phase == .up, let completion = onTextFocus {
+                textFocus.request(bounds: bounds, completion: completion)
             }
         }
     }
@@ -583,6 +637,21 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         for key in keysDown {
             if let side = Self.sideModifiers[key], flags.contains(side.generic) {
                 flags.insert(side.device)
+            }
+        }
+        return flags
+    }
+
+    private func activeModifierFlags() -> CGEventFlags {
+        var flags: CGEventFlags = []
+        for key in keysDown {
+            if let side = Self.sideModifiers[key] {
+                flags.insert(side.generic)
+                flags.insert(side.device)
+            } else if key == Self.fnKeyCode {
+                flags.insert(.maskSecondaryFn)
+            } else if key == 0x39 {
+                flags.insert(.maskAlphaShift)
             }
         }
         return flags

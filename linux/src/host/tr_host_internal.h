@@ -10,6 +10,7 @@
 #include "tr_encoder.h"
 #include "tailhttp/tailhttp.h"
 #include "tr_input.h"
+#include "input/tr_stylus_uinput.h"
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "tr_tailscale.h"
@@ -99,6 +100,7 @@ typedef struct tr_session {
     char last_error[128];
     bool codec_renegotiate_sent;
     uint32_t last_pointer_seq;
+    tr_stylus_uinput_t stylus;
 } tr_session_t;
 
 struct tr_host_lock;

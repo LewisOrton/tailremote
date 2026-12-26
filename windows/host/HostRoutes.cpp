@@ -1,5 +1,6 @@
 #include "HostInternal.h"
 #include "DisplayModes.h"
+#include "input/Stylus.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
 #include "SettingsStore.h"
@@ -290,7 +291,8 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                .set("deviceType", deviceType())
                .set("url", netAuthority.empty() ? std::string() : "https://" + netAuthority)
                .set("screenRecording", !outputs.empty())
-               .set("accessibility", true);
+               .set("accessibility", true)
+               .set("stylus", stylusSupported());
         auto codecs = payload.addArr("codecs");
         if (rtc.hevcSupported()) codecs.push("H265");
         codecs.push("H264");

@@ -186,6 +186,7 @@ set(TR_LINUX_SOURCES
   src/input/tr_input_portal.c
   src/input/tr_input_xkb.c
   src/input/tr_input_hypr.c
+  src/input/tr_stylus_uinput.c
   src/tr_clipboard_wayland.c
   src/tr_wayland_dnd.c
   src/tr_wayland_dnd_protocol.c
@@ -655,6 +656,7 @@ if(BUILD_TESTING)
     tests/test_host_media_wire.c
     src/host/focus/tr_host_focus.c
     src/host/tr_host_media.c
+    src/input/tr_stylus_uinput.c
     src/capture/tr_cursor_hash.c
   )
   target_include_directories(test_host_media_wire PRIVATE
@@ -670,6 +672,27 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_host_media_wire PRIVATE pthread m)
   add_test(NAME test_host_media_wire COMMAND test_host_media_wire)
+
+  add_executable(test_stylus_wire
+    tests/contracts/test_stylus_wire.c
+    src/host/focus/tr_host_focus.c
+    src/host/tr_host_media.c
+    src/input/tr_stylus_uinput.c
+    src/capture/tr_cursor_hash.c
+  )
+  target_include_directories(test_stylus_wire PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${TR_SHARED_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/include"
+  )
+  target_compile_definitions(test_stylus_wire PRIVATE _GNU_SOURCE)
+  target_compile_options(test_stylus_wire PRIVATE
+    -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
+  )
+  target_link_libraries(test_stylus_wire PRIVATE pthread m)
+  add_test(NAME test_stylus_wire COMMAND test_stylus_wire)
 
   add_executable(test_encoder_color
     tests/hardware/encode_color.c

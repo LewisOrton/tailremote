@@ -140,6 +140,7 @@ void tr_input_set_portal_session(tr_input_t *in, struct tr_portal_session *porta
 void tr_input_destroy(tr_input_t *in) { (void)in; }
 
 tr_capture_t *tr_capture_create(const char *display_id, int fps, tr_frame_cb cb, void *userdata) { (void)display_id; (void)fps; (void)cb; (void)userdata; return NULL; }
+int tr_capture_list_displays_cached(tr_display_t *out, int max_out) { (void)out; (void)max_out; return 0; }
 void tr_capture_set_hdr(tr_capture_t *cap, bool hdr) { (void)cap; (void)hdr; }
 void tr_capture_set_show_cursor(tr_capture_t *cap, bool show_cursor) { (void)cap; (void)show_cursor; }
 void tr_capture_stop(tr_capture_t *cap) { (void)cap; }
@@ -189,6 +190,7 @@ int main(void) {
     memset(&s, 0, sizeof(s));
     s.host = &host;
     pthread_mutex_init(&s.media_mu, NULL);
+    tr_stylus_uinput_init(&s.stylus);
     int dummy_rtc = 1;
     int dummy_input = 1;
     int dummy_cap = 1;
@@ -311,6 +313,7 @@ int main(void) {
     CHECK(atomic_load(&s.force_idr) == true);
     CHECK(g_rec.settle_calls == 1);
 
+    tr_stylus_uinput_destroy(&s.stylus, NULL);
     pthread_mutex_destroy(&s.media_mu);
     pthread_mutex_destroy(&host.mu);
     puts("test_host_media_wire: all checks passed");
