@@ -448,6 +448,7 @@ function startViewer() {
           if (prevSession.switching) prevSession.switching = null;
         }
         if (!isSelectionCurrent(generation) || getCurrent() !== prevSession) return;
+        overlay.refreshHud();
         session.claimTab(display.id);
         prevSession.applyAudio?.();
         prevSession.sendRaw?.('request-keyframe');

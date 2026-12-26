@@ -200,7 +200,7 @@ export function initOverlay({
   let hudTimer;
   let hudPrev = null;
   let hudPath = '';
-  let hudPathSession = null;
+  let hudGeneration = 0;
   let hudPathFetchedAt = 0;
   const statsListeners = new Set();
   let latestStats = null;
@@ -360,25 +360,29 @@ export function initOverlay({
     weakNetSession = getCurrent() || null;
   };
 
+  const resetHud = () => {
+    ++hudGeneration;
+    hudPrev = null;
+    hudPath = '';
+    hudPathFetchedAt = 0;
+    const current = getCurrent();
+    if (current) current.hdr = false;
+    $('statsHudText').textContent = t('hud.connecting');
+    $('statsHudDot').className = 'hudDot';
+  };
+
   const refreshHud = () => {
     clearInterval(hudTimer);
-    hudPrev = null;
-    const hud = $('statsHud');
-    const showHud = Boolean(getPrefs()?.hud);
-    hud.hidden = !showHud;
-    if (showHud) {
-      $('statsHudText').textContent = t('hud.connecting');
-      $('statsHudDot').className = 'hudDot';
-    }
+    resetHud();
+    $('statsHud').hidden = !getPrefs()?.hud;
     const sampleHud = async () => {
       if (document.visibilityState !== 'visible') return;
+      const generation = hudGeneration;
       const curSession = getCurrent();
       if (!curSession) {
         latestStats = null;
         setRevealNetState('ok');
         setRevealRelayState('');
-        hudPath = '';
-        hudPathSession = null;
         if (weakNetSession !== null) {
           weakNet.reset();
           weakNetSession = null;
@@ -409,12 +413,13 @@ export function initOverlay({
       }
       if (curSession.id && curSession.pc.connectionState === 'connected') {
         const nowMs = Date.now();
-        if (hudPathSession !== curSession || nowMs - hudPathFetchedAt >= 5000) {
-          hudPathSession = curSession;
+        if (nowMs - hudPathFetchedAt >= 5000) {
           hudPathFetchedAt = nowMs;
           api('/api/sessions/' + encodeURIComponent(curSession.id) + '/stats')
             .then((rec) => {
-              if (getCurrent() !== curSession) return;
+              if (generation !== hudGeneration || getCurrent() !== curSession) return;
+              if (rec.framesEncoded === 0) hudPathFetchedAt = 0;
+              curSession.hdr = rec.hdr === true;
               hudPath = rec.networkPath || '';
               setRevealRelayState(hudPath);
             })
@@ -431,7 +436,7 @@ export function initOverlay({
       }
       try {
         const report = await curSession.pc.getStats();
-        if (curSession !== getCurrent()) return;
+        if (generation !== hudGeneration || curSession !== getCurrent()) return;
         latestStats = { session: curSession, report, at: performance.now() };
         recordRtcStats?.(report, curSession.pc);
         notifyStats(curSession, report, null);
@@ -499,8 +504,9 @@ export function initOverlay({
           hudPath.startsWith('relay:') || hudPath === 'peer-relay'
             ? formatNetworkPath(hudPath)
             : null;
+        const name = codec?.mimeType?.split('/')[1]?.toUpperCase();
         const parts = [
-          codec?.mimeType ? codec.mimeType.split('/')[1]?.toUpperCase() : null,
+          /^(H\.?265|HEVC)$/.test(name) ? (curSession.hdr ? 'H.265 HDR' : 'H.265') : name,
           fps !== null ? fps + ' fps' : null,
           rtt !== null ? rtt + ' ms' : null,
           relayLabel,
@@ -710,6 +716,7 @@ export function initOverlay({
     clearCompletedUpdateVersion,
     receiveHostUpdate,
     refreshHud,
+    resetHud,
     resetWeakNetworkDetector,
     showConnection,
     clearSlowConnect,

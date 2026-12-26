@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { probeHEVCLevel, setAudioOffer, setViewerOffer } from '../web/codec.js';
+import { hasMain10HEVC, probeHEVCLevel, setAudioOffer, setViewerOffer } from '../web/codec.js';
 
 function makePc(offerSdp, failPredicate = null) {
   const calls = [];
@@ -16,6 +16,7 @@ function makePc(offerSdp, failPredicate = null) {
         err.name = 'InvalidModificationError';
         throw err;
       }
+      this.localDescription = desc;
     },
   };
 }
@@ -224,6 +225,52 @@ const SAFARI_HEVC_SDP = [
   'a=rtpmap:35 H265/90000',
   '',
 ].join('\r\n');
+
+test('bare HEVC uses cached WebRTC HDR10 support and offers Main10 even without a level result', async () => {
+  let probes = 0;
+  await withMockMediaCapabilities(async ({ type, video }) => {
+    if (video.contentType !== 'video/H265; profile-id=2') return { supported: false };
+    probes++;
+    assert.equal(type, 'webrtc');
+    assert.equal(video.transferFunction, 'pq');
+    assert.equal(video.colorGamut, 'rec2020');
+    assert.equal(video.hdrMetadataType, 'smpteSt2086');
+    return { supported: true, smooth: false, powerEfficient: false };
+  }, async () => {
+    const bare = { mimeType: 'video/H265' };
+    assert.equal(await hasMain10HEVC([{ ...bare, sdpFmtpLine: 'profile-id=1' }, bare]), false);
+    assert.equal(await hasMain10HEVC([{ ...bare, sdpFmtpLine: 'profile-id=2' }]), true);
+    assert.equal(probes, 0);
+    assert.equal(await hasMain10HEVC([bare]), true);
+    assert.equal(await hasMain10HEVC([{ ...bare, sdpFmtpLine: '' }]), true);
+    assert.equal(probes, 1);
+    const pc = makePc(SAFARI_HEVC_SDP);
+    const meta = await setViewerOffer(pc, { pixelWidth: 1920, pixelHeight: 1080 }, 60, 'auto', true);
+    assert.equal(meta.hdr, true);
+    assert.match(pc.localDescription.sdp, /a=rtpmap:35 H265\/90000\r\na=fmtp:35 profile-id=2;/);
+  });
+});
+
+test('rejected Main10 preserves the verified SDR HEVC level', async () => {
+  await withMockMediaCapabilities(async () => ({ supported: true, smooth: true, powerEfficient: true }), async () => {
+    const pc = makePc(SAFARI_HEVC_SDP, sdp => sdp.includes('profile-id=2'));
+    const meta = await setViewerOffer(pc, { pixelWidth: 1920, pixelHeight: 1080 }, 60, 'auto', true);
+    assert.match(pc.calls[0], /a=fmtp:35 profile-id=2;/);
+    assert.match(pc.localDescription.sdp, /a=fmtp:35 level-id=123;tx-mode=SRST/);
+    assert.deepEqual(meta, { hdr: false, hevcLevel: 123 });
+  });
+});
+
+test('rejected Main10 fmtp falls back to SDR even with VP9 profile 2', async () => {
+  await withMockMediaCapabilities(async () => ({ supported: true, smooth: true, powerEfficient: true }), async () => {
+    const pc = makePc(SAFARI_HEVC_SDP + 'a=rtpmap:98 VP9/90000\r\na=fmtp:98 profile-id=2\r\n',
+      sdp => sdp.includes('a=fmtp:35'));
+    const meta = await setViewerOffer(pc, { pixelWidth: 1920, pixelHeight: 1080 }, 60, 'auto', true);
+    assert.match(pc.calls[0], /a=fmtp:35 profile-id=2;level-id=123;/);
+    assert.doesNotMatch(pc.localDescription.sdp, /a=fmtp:35/);
+    assert.equal(meta.hdr, false);
+  });
+});
 
 test('setViewerOffer inserts H265 fmtp when offer omits it and falls back to supported-only on explicit H265', async () => {
   await withMockMediaCapabilities(async (cfg) => {

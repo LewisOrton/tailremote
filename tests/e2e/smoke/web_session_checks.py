@@ -163,9 +163,15 @@ def _check_hdr_offers(cdp, session, url, status, offers):
           if (kind === 'video') caps.codecs.push({mimeType:'video/H265', clockRate:90000, sdpFmtpLine:'profile-id=2'});
           return caps;
         };
-        const setCodecs = RTCRtpTransceiver.prototype.setCodecPreferences;
-        RTCRtpTransceiver.prototype.setCodecPreferences = function(codecs) {
-          setCodecs.call(this, codecs.filter(c => !isMain10(c)));
+        RTCRtpTransceiver.prototype.setCodecPreferences = () => {};
+        RTCPeerConnection.prototype.createOffer = async () => ({
+          type: 'offer',
+          sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 35 96',
+                'a=rtpmap:35 H265/90000', 'a=fmtp:35 profile-id=2',
+                'a=rtpmap:96 H264/90000', ''].join('\\r\\n'),
+        });
+        RTCPeerConnection.prototype.setLocalDescription = async function(desc) {
+          Object.defineProperty(this, 'localDescription', {value: desc});
         };
       }
     """}, session_id=session)
