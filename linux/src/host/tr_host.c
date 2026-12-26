@@ -718,8 +718,13 @@ void tr_host_sync_direct_mdns(tr_host_t *host) {
         ts_active = false;
         ts_url[0] = '\0';
     }
-    uint16_t port = ts_active ? ts_port : (direct_active ? direct_port : 0);
-    if ((!ts_active && !direct_active) || port == 0) {
+    char lan_ip[64] = {0};
+    if (direct_active) {
+        pick_primary_lan_ip(lan_ip, sizeof(lan_ip));
+    }
+    bool advertise_direct = direct_active && (lan_ip[0] != '\0' || !ts_active);
+    uint16_t port = advertise_direct ? direct_port : (ts_active ? ts_port : 0);
+    if ((!ts_active && !advertise_direct) || port == 0) {
         tr_mdns_stop(host->direct_mdns);
         host->direct_mdns = NULL;
         pthread_mutex_unlock(&host->direct_ctrl_mu);
@@ -729,10 +734,15 @@ void tr_host_sync_direct_mdns(tr_host_t *host) {
     tr_mdns_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
     snprintf(cfg.display_name, sizeof(cfg.display_name), "%s", hostname);
-    pick_primary_lan_ip(cfg.host_ip, sizeof(cfg.host_ip));
+    if (!host->cfg.direct_mode) {
+        (void)tr_settings_load_or_create_device_id(cfg.device_id, sizeof(cfg.device_id));
+    }
     cfg.port = port;
     if (ts_url[0]) snprintf(cfg.url, sizeof(cfg.url), "%s", ts_url);
-    else snprintf(cfg.scheme, sizeof(cfg.scheme), "http");
+    if (advertise_direct) {
+        if (lan_ip[0]) snprintf(cfg.host_ip, sizeof(cfg.host_ip), "%s", lan_ip);
+        snprintf(cfg.scheme, sizeof(cfg.scheme), "http");
+    }
     if (!tr_mdns_matches(host->direct_mdns, &cfg)) {
         tr_mdns_stop(host->direct_mdns);
         host->direct_mdns = tr_mdns_start(&cfg);

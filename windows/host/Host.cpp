@@ -44,8 +44,9 @@ void registerPeersRoute(http::Server& server, HostState& state, std::function<vo
             auto outDoc = MutJsonDoc::array();
             for (const auto& p : list) {
                 auto row = outDoc.root().pushObj();
-                row.set("id", p.id)
-                   .set("name", p.name)
+                row.set("id", p.id);
+                if (!p.deviceId.empty()) row.set("deviceId", p.deviceId);
+                row.set("name", p.name)
                    .set("dns", p.dns)
                    .set("os", p.os)
                    .set("url", p.url.empty() ? (p.dns.empty() ? std::string() : ("https://" + p.dns + ":7443")) : p.url)
@@ -151,19 +152,28 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             authority = net.authority;
             directOn = directCfg.enabled;
         }
+        const bool hasDirect = directOn && directServer && boundDirectPort > 0;
+        std::string hostIP;
+        if (hasDirect) {
+            auto ifaces = listDirectInterfaces();
+            if (!ifaces.empty()) hostIP = ifaces.front().address;
+        }
+        const std::string devId = settings::loadOrCreateDeviceId();
+        if (!authority.empty() && hasDirect && !hostIP.empty()) {
+            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", "https://" + authority, devId);
+            return;
+        }
         if (!authority.empty()) {
             uint16_t servePort = 7443;
             if (auto colon = authority.rfind(':'); colon != std::string::npos) {
                 unsigned long parsed = std::strtoul(authority.c_str() + colon + 1, nullptr, 10);
                 if (parsed > 0 && parsed <= 65535) servePort = static_cast<uint16_t>(parsed);
             }
-            directMdns.start(deviceName(), {}, servePort, {}, "https://" + authority);
+            directMdns.start(deviceName(), {}, servePort, {}, "https://" + authority, devId);
             return;
         }
-        if (directOn && directServer && boundDirectPort > 0) {
-            auto ifaces = listDirectInterfaces();
-            std::string hostIP = ifaces.empty() ? std::string{} : ifaces.front().address;
-            directMdns.start(deviceName(), hostIP, boundDirectPort, "http");
+        if (hasDirect) {
+            directMdns.start(deviceName(), hostIP, boundDirectPort, "http", {}, devId);
             return;
         }
         directMdns.stop();

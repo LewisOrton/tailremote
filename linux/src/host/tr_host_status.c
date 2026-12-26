@@ -53,11 +53,15 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     }
 
     bool launch_at_login = tr_panel_autostart_is_enabled();
+    char device_id[64] = {0};
+    bool has_device_id = !host->cfg.direct_mode &&
+                         tr_settings_load_or_create_device_id(device_id, sizeof(device_id));
     tr_jb_t jb;
     tr_jb_init(&jb, 2048);
     tr_jb_obj_begin(&jb);
 
     pthread_mutex_lock(&host->mu);
+    if (has_device_id) tr_jb_kv_str(&jb, "deviceId", device_id);
     tr_jb_kv_str(&jb, "name", host->hostname);
     tr_jb_kv_str(&jb, "platform", "linux");
     tr_jb_kv_str(&jb, "deviceType", host->device_type ? host->device_type : "desktop");
@@ -464,7 +468,11 @@ void tr_host_handle_device(tr_host_t *host, tailhttp_conn_t *conn,
     tr_jb_t jb;
     tr_jb_init(&jb, 256);
     tr_jb_obj_begin(&jb);
+    char device_id[64] = {0};
     tr_jb_kv_str(&jb, "service", "tailremote");
+    if (!host->cfg.direct_mode && tr_settings_load_or_create_device_id(device_id, sizeof(device_id))) {
+        tr_jb_kv_str(&jb, "deviceId", device_id);
+    }
     tr_jb_kv_str(&jb, "name", hostname);
     tr_jb_kv_str(&jb, "deviceType", host->device_type ? host->device_type : "desktop");
     tr_jb_kv_str(&jb, "language", "en");

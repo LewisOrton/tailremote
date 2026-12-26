@@ -50,28 +50,27 @@ void tr_host_sync_direct_mdns(tr_host_t *host) { (void)host; }
 bool tr_host_detach_session_locked(tr_host_t *host, tr_session_t *s) { (void)host; (void)s; return false; }
 void tr_host_wake_reaper(tr_host_t *host) { (void)host; }
 bool tr_host_update_idle_state_locked(tr_host_t *host) { (void)host; return false; }
+void tr_host_reap_stale_sessions(tr_host_t *host) { (void)host; }
 void tr_host_teardown_session_resources(tr_session_t *s) { (void)s; }
-void tr_host_handle_status(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d) {
-    (void)h; (void)r; (void)d;
-    tailhttp_send_json(c, 200, "{}", 2, NULL);
+int tr_capture_list_displays_cached(tr_display_t *out, int max_out) { (void)out; (void)max_out; return 0; }
+tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND_NONE; }
+bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return false; }
+bool tr_encoder_supports_hdr10(void) { return false; }
+bool tr_encoder_supports_hevc(void) { return false; }
+bool tr_capture_supports_virtual_display(void) { return false; }
+tr_portal_vdisp_caps_t tr_portal_detect_vdisp_caps(void) {
+    tr_portal_vdisp_caps_t c = {0};
+    return c;
 }
-void tr_host_handle_update_install(tr_host_t *h, tailhttp_conn_t *c) {
-    (void)h;
-    tailhttp_send_error(c, 409, "No update.", NULL, false);
+bool tr_panel_autostart_is_enabled(void) { return false; }
+void tr_host_write_display_json(tr_jb_t *jb, const tr_display_t *d, bool hdr, tr_capture_backend_t backend) {
+    (void)jb; (void)d; (void)hdr; (void)backend;
 }
-void tr_host_handle_index_html(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r,
-                               bool d, bool i, const char *e) {
-    (void)h; (void)r; (void)d; (void)i; (void)e;
-    tailhttp_send_bytes(c, 200, "text/html", "", 0, NULL);
+void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out) {
+    (void)rtc;
+    if (out) memset(out, 0, sizeof(*out));
 }
-void tr_host_handle_device(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d) {
-    (void)h; (void)r; (void)d;
-    tailhttp_send_json(c, 200, "{}", 2, NULL);
-}
-void tr_host_handle_wake(tr_host_t *h, tailhttp_conn_t *c, const tailhttp_req_t *r, bool d, bool l) {
-    (void)h; (void)r; (void)d; (void)l;
-    tailhttp_send_json(c, 200, "{}", 2, NULL);
-}
+const char *tr_update_platform_key(void) { return NULL; }
 void tr_host_handle_unlock(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req) {
     (void)host; (void)req;
     tailhttp_send_json(conn, 200, "{}", 2, NULL);
@@ -158,10 +157,17 @@ static http_reply_t send_http(uint16_t port, const char *raw_req) {
 static void assert_peer_row_json(const char *body) {
     tr_jv_t *arr = tr_json_parse(body, strlen(body));
     assert(tr_jv_is_arr(arr));
-    assert(tr_jv_len(arr) == 1);
-    const tr_jv_t *row = tr_jv_at(arr, 0);
+    assert(tr_jv_len(arr) == 2);
+    const tr_jv_t *legacy = tr_jv_at(arr, 0);
+    const tr_jv_t *row = tr_jv_at(arr, 1);
+    if (strcmp(tr_jv_str(tr_jv_get(row, "id"), ""), "peer-1") != 0) {
+        const tr_jv_t *tmp = row;
+        row = legacy;
+        legacy = tmp;
+    }
     assert(tr_jv_is_obj(row));
     assert(strcmp(tr_jv_str(tr_jv_get(row, "id"), ""), "peer-1") == 0);
+    assert(strcmp(tr_jv_str(tr_jv_get(row, "deviceId"), ""), "0123456789abcdef0123456789abcdef") == 0);
     assert(strcmp(tr_jv_str(tr_jv_get(row, "name"), ""), "Studio") == 0);
     assert(strcmp(tr_jv_str(tr_jv_get(row, "dns"), ""), "studio.ts.net") == 0);
     assert(strcmp(tr_jv_str(tr_jv_get(row, "os"), ""), "macOS") == 0);
@@ -170,6 +176,10 @@ static void assert_peer_row_json(const char *body) {
     assert(tr_jv_bool(tr_jv_get(row, "available"), true) == false);
     assert(tr_jv_bool(tr_jv_get(row, "canWake"), false) == true);
     assert(tr_jv_bool(tr_jv_get(row, "viewing"), true) == false);
+
+    assert(tr_jv_is_obj(legacy));
+    assert(strcmp(tr_jv_str(tr_jv_get(legacy, "id"), ""), "peer-legacy") == 0);
+    assert(tr_jv_get(legacy, "deviceId") == NULL);
     tr_json_free(arr);
 }
 
@@ -198,7 +208,10 @@ static void *concurrent_peers(void *arg) {
     assert(reply.status == 200);
     assert_peer_row_json(reply.body);
     tr_jv_t *json = tr_json_parse(reply.body, strlen(reply.body));
-    assert(strcmp(tr_jv_str(tr_jv_get(tr_jv_at(json, 0), "lastSeen"), ""), call->last_seen) == 0);
+    const tr_jv_t *r0 = tr_jv_at(json, 0);
+    const tr_jv_t *r1 = tr_jv_at(json, 1);
+    const tr_jv_t *studio = strcmp(tr_jv_str(tr_jv_get(r0, "id"), ""), "peer-1") == 0 ? r0 : r1;
+    assert(strcmp(tr_jv_str(tr_jv_get(studio, "lastSeen"), ""), call->last_seen) == 0);
     tr_json_free(json);
     return NULL;
 }
@@ -212,25 +225,41 @@ int main(void) {
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", dir);
     assert(setenv("TAILREMOTE_SETTINGS_PATH", settings_path, 1) == 0);
 
-    tr_wol_cached_peer_t cached;
-    memset(&cached, 0, sizeof(cached));
-    snprintf(cached.id, sizeof(cached.id), "peer-1");
-    snprintf(cached.dns, sizeof(cached.dns), "studio.ts.net");
-    snprintf(cached.name, sizeof(cached.name), "Studio");
-    snprintf(cached.host_name, sizeof(cached.host_name), "Studio");
-    snprintf(cached.device_type, sizeof(cached.device_type), "desktop");
-    tr_lan_iface_t cached_lan = {0};
-    cached.lans = &cached_lan;
-    cached.lan_count = 1;
-    snprintf(cached.lans[0].mac, sizeof(cached.lans[0].mac), "aa:bb:cc:dd:ee:ff");
-    snprintf(cached.lans[0].broadcast, sizeof(cached.lans[0].broadcast), "192.168.1.255");
-    snprintf(cached.lans[0].subnet, sizeof(cached.lans[0].subnet), "192.168.1.0/24");
-    assert(tr_wol_cache_merge_and_save(&cached, 1));
+    tr_wol_cached_peer_t cached[2];
+    memset(cached, 0, sizeof(cached));
+    snprintf(cached[0].id, sizeof(cached[0].id), "peer-1");
+    snprintf(cached[0].device_id, sizeof(cached[0].device_id), "0123456789abcdef0123456789abcdef");
+    snprintf(cached[0].dns, sizeof(cached[0].dns), "studio.ts.net");
+    snprintf(cached[0].name, sizeof(cached[0].name), "Studio");
+    snprintf(cached[0].host_name, sizeof(cached[0].host_name), "Studio");
+    snprintf(cached[0].device_type, sizeof(cached[0].device_type), "desktop");
+    tr_lan_iface_t cached_lan[2];
+    memset(cached_lan, 0, sizeof(cached_lan));
+    cached[0].lans = &cached_lan[0];
+    cached[0].lan_count = 1;
+    snprintf(cached[0].lans[0].mac, sizeof(cached[0].lans[0].mac), "aa:bb:cc:dd:ee:ff");
+    snprintf(cached[0].lans[0].broadcast, sizeof(cached[0].lans[0].broadcast), "192.168.1.255");
+    snprintf(cached[0].lans[0].subnet, sizeof(cached[0].lans[0].subnet), "192.168.1.0/24");
+
+    snprintf(cached[1].id, sizeof(cached[1].id), "peer-legacy");
+    snprintf(cached[1].dns, sizeof(cached[1].dns), "legacy.ts.net");
+    snprintf(cached[1].name, sizeof(cached[1].name), "Legacy");
+    snprintf(cached[1].host_name, sizeof(cached[1].host_name), "Legacy");
+    snprintf(cached[1].device_type, sizeof(cached[1].device_type), "desktop");
+    cached[1].lans = &cached_lan[1];
+    cached[1].lan_count = 1;
+    snprintf(cached[1].lans[0].mac, sizeof(cached[1].lans[0].mac), "aa:bb:cc:dd:ee:11");
+    snprintf(cached[1].lans[0].broadcast, sizeof(cached[1].lans[0].broadcast), "192.168.1.255");
+    snprintf(cached[1].lans[0].subnet, sizeof(cached[1].lans[0].subnet), "192.168.1.0/24");
+    assert(tr_wol_cache_merge_and_save(cached, 2));
 
     tr_host_t *host = (tr_host_t *)calloc(1, sizeof(*host));
     assert(host != NULL);
     pthread_mutex_init(&host->mu, NULL);
     pthread_mutex_init(&host->direct_ctrl_mu, NULL);
+    pthread_mutex_init(&host->reaper_mu, NULL);
+    pthread_cond_init(&host->reaper_cv, NULL);
+    snprintf(host->hostname, sizeof(host->hostname), "Omarchy-Test");
     snprintf(host->local_key, sizeof(host->local_key),
              "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
     snprintf(host->direct_token, sizeof(host->direct_token), "A3K9M7");
@@ -245,6 +274,13 @@ int main(void) {
         snprintf(host->ts.peers[i].os, sizeof(host->ts.peers[i].os), "linux");
         snprintf(host->ts.peers[i].dns, sizeof(host->ts.peers[i].dns), "exit%zu.mullvad.ts.net", i);
     }
+    host->ts.peers[253].mullvad_exit_node = false;
+    snprintf(host->ts.peers[253].id, sizeof(host->ts.peers[253].id), "peer-legacy");
+    snprintf(host->ts.peers[253].hostname, sizeof(host->ts.peers[253].hostname), "Legacy");
+    snprintf(host->ts.peers[253].dns, sizeof(host->ts.peers[253].dns), "legacy.ts.net");
+    snprintf(host->ts.peers[253].os, sizeof(host->ts.peers[253].os), "linux");
+    host->ts.peers[253].online = false;
+
     host->ts.peers[254].mullvad_exit_node = false;
     host->ts.peers[255].mullvad_exit_node = false;
     host->ts.peers[580].mullvad_exit_node = false;
@@ -331,6 +367,55 @@ int main(void) {
     assert(atomic_load(&probe_count) == 3);
     printf("peer cache: cold=%.3f ms warm=%.3f ms, 8 cold callers=1 sweep, manual/stale refresh=1 sweep each\n",
            cold_ms, warm_ms);
+
+    /* 1b. /api/status and /api/device return matching persistent deviceId (and omit in --direct) */
+    {
+        char dev_req[512], st_req[512];
+        snprintf(dev_req, sizeof(dev_req),
+                 "GET /api/device HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "X-TailRemote-Local: %s\r\nConnection: close\r\n\r\n",
+                 (unsigned)main_port, host->local_key);
+        snprintf(st_req, sizeof(st_req),
+                 "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "X-TailRemote-Local: %s\r\nConnection: close\r\n\r\n",
+                 (unsigned)main_port, host->local_key);
+        http_reply_t dev_rep = send_http(main_port, dev_req);
+        http_reply_t st_rep = send_http(main_port, st_req);
+        assert(dev_rep.status == 200 && st_rep.status == 200);
+        tr_jv_t *dev_jv = tr_json_parse(dev_rep.body, strlen(dev_rep.body));
+        tr_jv_t *st_jv = tr_json_parse(st_rep.body, strlen(st_rep.body));
+        const char *did_dev = tr_jv_str(tr_jv_get(dev_jv, "deviceId"), "");
+        const char *did_st = tr_jv_str(tr_jv_get(st_jv, "deviceId"), "");
+        assert(tr_settings_is_valid_device_id(did_dev));
+        assert(strcmp(did_dev, did_st) == 0);
+        tr_json_free(dev_jv);
+        tr_json_free(st_jv);
+
+        char ephem_settings[512];
+        snprintf(ephem_settings, sizeof(ephem_settings), "%s/ephemeral-settings.json", dir);
+        snprintf(dev_req, sizeof(dev_req),
+                 "GET /api/device HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Cookie: tr_auth=%s\r\nConnection: close\r\n\r\n",
+                 (unsigned)main_port, host->direct_token);
+        snprintf(st_req, sizeof(st_req),
+                 "GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Cookie: tr_auth=%s\r\nConnection: close\r\n\r\n",
+                 (unsigned)main_port, host->direct_token);
+        assert(setenv("TAILREMOTE_SETTINGS_PATH", ephem_settings, 1) == 0);
+        host->cfg.direct_mode = true;
+        dev_rep = send_http(main_port, dev_req);
+        st_rep = send_http(main_port, st_req);
+        host->cfg.direct_mode = false;
+        assert(setenv("TAILREMOTE_SETTINGS_PATH", settings_path, 1) == 0);
+        assert(dev_rep.status == 200 && st_rep.status == 200);
+        dev_jv = tr_json_parse(dev_rep.body, strlen(dev_rep.body));
+        st_jv = tr_json_parse(st_rep.body, strlen(st_rep.body));
+        assert(tr_jv_get(dev_jv, "deviceId") == NULL);
+        assert(tr_jv_get(st_jv, "deviceId") == NULL);
+        assert(access(ephem_settings, F_OK) != 0);
+        tr_json_free(dev_jv);
+        tr_json_free(st_jv);
+    }
 
     /* 2. Tailscale-authenticated remote request -> 200 */
     snprintf(req, sizeof(req),
@@ -429,7 +514,7 @@ int main(void) {
 
     tr_host_peers_stop(host);
     for (size_t i = 0; i < host->ts.peer_count; ++i) {
-        if (i == 254) continue;
+        if (i == 253 || i == 254) continue;
         tr_ts_peer_t *peer = &host->ts.peers[i];
         peer->mullvad_exit_node = false;
         snprintf(peer->os, sizeof(peer->os), "linux");
@@ -461,6 +546,8 @@ int main(void) {
     assert(stop_ms < 250);
     printf("large sweep: first response=%.3f ms, in-flight request and probe shutdown=%llu ms\n",
            large_ms, (unsigned long long)stop_ms);
+    pthread_cond_destroy(&host->reaper_cv);
+    pthread_mutex_destroy(&host->reaper_mu);
     pthread_mutex_destroy(&host->direct_ctrl_mu);
     pthread_mutex_destroy(&host->mu);
     tr_ts_status_free(&host->ts);

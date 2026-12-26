@@ -3,6 +3,7 @@ import IOKit
 
 @MainActor
 final class HostController {
+    static var localDeviceID: String? { SettingsStore.localDeviceID }
     static let localDeviceType: String = {
         let battery = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
         if battery != IO_OBJECT_NULL {

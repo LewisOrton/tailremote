@@ -2,6 +2,7 @@
 #include "DisplayModes.h"
 #include "media/DesktopSync.h"
 #include "Service.h"
+#include "SettingsStore.h"
 #include "VirtualDisplay.h"
 #include "media/VirtualDisplayPolicy.h"
 #include "WakeOnLAN.h"
@@ -203,8 +204,10 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         auto doc = MutJsonDoc::object();
-        doc.root().set("service", "tailremote")
-                  .set("name", deviceName())
+        const std::string devId = settings::loadOrCreateDeviceId();
+        doc.root().set("service", "tailremote");
+        if (!devId.empty()) doc.root().set("deviceId", devId);
+        doc.root().set("name", deviceName())
                   .set("deviceType", deviceType())
                   .set("viewing", viewing);
         if (!isDirect) {
@@ -279,6 +282,9 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
 
+        if (const std::string devId = settings::loadOrCreateDeviceId(); !devId.empty()) {
+            payload.set("deviceId", devId);
+        }
         payload.set("name", deviceName())
                .set("platform", "windows")
                .set("deviceType", deviceType())

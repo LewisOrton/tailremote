@@ -200,10 +200,16 @@ static void test_preconfigured_token_and_ephemeral_fresh_setup(void) {
     tr_host_t *hd = tr_host_create(&direct_cfg);
     assert(hd != NULL);
     assert(tr_host_is_short_direct_token(tr_host_direct_token(hd)));
+    tr_host_sync_direct_mdns(hd);
     tr_host_destroy(hd);
 
     struct stat st;
     assert(lstat(settings_path, &st) != 0);
+
+    /* Persistent deviceId survives save_direct and save_share_tab_is_direct. */
+    char dev_id1[64] = {0}, dev_id2[64] = {0};
+    assert(tr_settings_load_or_create_device_id(dev_id1, sizeof(dev_id1)));
+    assert(tr_settings_is_valid_device_id(dev_id1));
 
     /* Pre-configured token in settings.json must not be overwritten. */
     tr_direct_settings_t seed;
@@ -228,6 +234,19 @@ static void test_preconfigured_token_and_ephemeral_fresh_setup(void) {
     assert(loaded.has_enabled && loaded.enabled);
     assert(loaded.port == 7446);
     assert(strcmp(loaded.token, "ABCD23") == 0);
+    assert(tr_settings_save_share_tab_is_direct(true));
+    assert(tr_settings_load_or_create_device_id(dev_id2, sizeof(dev_id2)));
+    assert(strcmp(dev_id1, dev_id2) == 0);
+
+    FILE *fp = fopen(settings_path, "rb");
+    assert(fp != NULL);
+    char raw_json[1024] = {0};
+    size_t raw_n = fread(raw_json, 1, sizeof(raw_json) - 1, fp);
+    fclose(fp);
+    tr_jv_t *on_disk = tr_json_parse(raw_json, raw_n);
+    assert(tr_jv_is_obj(on_disk));
+    assert(strcmp(tr_jv_str(tr_jv_get(on_disk, "deviceId"), ""), dev_id1) == 0);
+    tr_json_free(on_disk);
 
     unsetenv("TAILREMOTE_SETTINGS_PATH");
     cleanup_settings_dir(dir, cfg_dir, settings_path);

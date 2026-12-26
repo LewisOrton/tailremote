@@ -609,6 +609,7 @@ if(BUILD_TESTING)
     tests/test_peers_auth.c
     src/host/tr_host_http.c
     src/host/tr_host_peers.c
+    src/host/tr_host_status.c
     src/mdns/tr_mdns.c
     ${TR_WOL_SOURCES}
     src/util/tr_curl.c
@@ -621,9 +622,13 @@ if(BUILD_TESTING)
   target_include_directories(test_peers_auth PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${TR_SHARED_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc/include"
   )
-  target_compile_definitions(test_peers_auth PRIVATE _GNU_SOURCE)
+  target_compile_definitions(test_peers_auth PRIVATE
+    TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
+    _GNU_SOURCE
+  )
   target_compile_options(test_peers_auth PRIVATE
     -Wall -Wextra -Werror
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
