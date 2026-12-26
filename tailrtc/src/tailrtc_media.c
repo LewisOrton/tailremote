@@ -145,6 +145,8 @@ void tailrtc_update_playout_delay(tailrtc_t *rtc, double rtt_ms)
         &rtc->rtp_sender, 0u, max_10ms > 35u ? 35u : max_10ms);
 }
 
+enum { AUDIO_VIDEO_BURST_LIMIT = 16384 };
+
 static void compute_pacer_params(const tailrtc_t *rtc,
                                  uint64_t now_us,
                                  double *out_pacing_bps,
@@ -156,14 +158,24 @@ static void compute_pacer_params(const tailrtc_t *rtc,
     int clean_lan = is_clean_lan_path(rtc, now_us);
     double pacing_mult = in_overuse ? 1.4 : (clean_lan ? 2.5 : 1.75);
     double pacing_floor = in_overuse ? 1200000.0 : (clean_lan ? 2500000.0 : 1800000.0);
+    int pace_for_audio = clean_lan && rtc->last_audio_send_us;
     double pacing_bps = target_bps * pacing_mult;
+    if (pace_for_audio) {
+        double delivery = rtc->bwe.burst_delivery_bps;
+        pacing_bps = delivery > 0.0 ? clamp_f64(delivery * 0.85, target_bps * 1.1, 240000000.0)
+                                    : 240000000.0;
+    }
     if (pacing_bps < pacing_floor) pacing_bps = pacing_floor;
     double max_burst_bytes;
     double max_debt_bytes;
     if (clean_lan) {
-        max_burst_bytes = (pacing_bps / 8.0) * 0.040;
-        if (max_burst_bytes < 262144.0) max_burst_bytes = 262144.0;
         max_debt_bytes = clamp_f64((pacing_bps / 8.0) * 0.004, 1500.0, 32768.0);
+        if (pace_for_audio) {
+            max_burst_bytes = clamp_f64((pacing_bps / 8.0) * 0.001, 1500.0, AUDIO_VIDEO_BURST_LIMIT);
+        } else {
+            max_burst_bytes = (pacing_bps / 8.0) * 0.040;
+            if (max_burst_bytes < 262144.0) max_burst_bytes = 262144.0;
+        }
     } else if (in_overuse) {
         max_burst_bytes = clamp_f64((pacing_bps / 8.0) * 0.010, 4096.0, 8192.0);
         max_debt_bytes = max_burst_bytes;
@@ -229,11 +241,16 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
     double rtx_burst = low_rtt
         ? (congested ? 16384.0 : 24576.0)
         : (congested ? 24576.0 : 40960.0);
-    double rtx_min_tokens = -rtx_burst;
     uint64_t rtx_max_pkts = low_rtt
         ? (congested ? 16u : 24u)
         : (congested ? 24u : 40u);
 
+    if (rtc->last_audio_send_us) {
+        rtx_burst = 4096.0;
+        if (!rtc->rtx_remaining) return;
+        rtx_max_pkts = rtc->rtx_remaining;
+    }
+    double rtx_min_tokens = -rtx_burst;
     uint64_t now_ms = tailrtc_now_ms();
     uint64_t rtx_pkts = 0;
     uint64_t rtx_bytes = 0;
@@ -308,11 +325,12 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
     }
 
     if (rtx_pkts > 0) {
+        if (rtc->last_audio_send_us) rtc->rtx_remaining -= (unsigned)rtx_pkts;
         tailrtc_mutex_lock(&rtc->stats_lock);
         rtc->retransmitted_packets_sent += rtx_pkts;
         rtc->retransmitted_bytes_sent += rtx_bytes;
-        rtc->packets_sent += rtx_pkts;
-        rtc->bytes_sent += rtx_bytes;
+        atomic_fetch_add_explicit(&rtc->packets_sent, rtx_pkts, memory_order_relaxed);
+        atomic_fetch_add_explicit(&rtc->bytes_sent, rtx_bytes, memory_order_relaxed);
         tailrtc_mutex_unlock(&rtc->stats_lock);
     }
     if (missing_from_history) {
@@ -359,6 +377,7 @@ void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len)
             }
         }
         if (ev.got_nack && ev.nack_seq_count > 0) {
+            tailrtc_drain_audio_ring(rtc);
             handle_nack_retransmissions(rtc, ev.nack_seqs, ev.nack_seq_count);
         }
         if (ev.got_twcc && ev.twcc_pkt && ev.twcc_len >= 20u) {
@@ -568,7 +587,7 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
                     break;
                 }
             }
-            if (!(clean_lan && rtc->tx_mid_frame)) {
+            if (!clean_lan || rtc->last_audio_send_us || !rtc->tx_mid_frame) {
                 double deficit_bytes = -rtc->pacer_tokens_bytes;
                 double bytes_per_us = (pacing_bps / 8.0) / 1e6;
                 uint64_t wait_us = (bytes_per_us > 0.0)
@@ -637,6 +656,11 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
             rtc->protected_slot_idx = idx;
         }
 
+        if (rtc->last_audio_send_us && sent_bytes + slot->len > AUDIO_VIDEO_BURST_LIMIT) {
+            rtc->pacer_next_wait_us = 50ULL;
+            backpressure = 3;
+            break;
+        }
         ssize_t sent = tailrtc_sendto(rtc->sock, slot->data, (size_t)slot->len, 0,
                                       (const struct sockaddr *)&rtc->remote_addr,
                                       rtc->remote_addr_len);
@@ -710,10 +734,8 @@ int tailrtc_drain_tx_slab(tailrtc_t *rtc)
     }
 
     if (sent_pkts > 0) {
-        tailrtc_mutex_lock(&rtc->stats_lock);
-        rtc->packets_sent += sent_pkts;
-        rtc->bytes_sent += sent_bytes;
-        tailrtc_mutex_unlock(&rtc->stats_lock);
+        atomic_fetch_add_explicit(&rtc->packets_sent, sent_pkts, memory_order_relaxed);
+        atomic_fetch_add_explicit(&rtc->bytes_sent, sent_bytes, memory_order_relaxed);
     }
 
     if (atomic_exchange_explicit(&rtc->slab_oversized_stepdown, 0, memory_order_acq_rel)) {

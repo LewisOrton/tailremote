@@ -219,6 +219,8 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->tailscale_only, rtc->config.tailscale_only ? 1 : 0);
     atomic_init(&rtc->srtp, NULL);
     atomic_init(&rtc->peer_max_dc_msg_size, 65536u);
+    atomic_init(&rtc->packets_sent, 0);
+    atomic_init(&rtc->bytes_sent, 0);
     atomic_init(&rtc->audio_head, 0);
     atomic_init(&rtc->audio_tail, 0);
     atomic_init(&rtc->video_enabled, 0);
@@ -742,8 +744,8 @@ void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out)
     out->datachannel_open = rtc->sctp ? tailrtc_sctp_is_dc_open(rtc->sctp) : 0;
 
     tailrtc_mutex_lock(&rtc->stats_lock);
-    out->packets_sent = rtc->packets_sent;
-    out->bytes_sent = rtc->bytes_sent;
+    out->packets_sent = atomic_load_explicit(&rtc->packets_sent, memory_order_relaxed);
+    out->bytes_sent = atomic_load_explicit(&rtc->bytes_sent, memory_order_relaxed);
     out->frames_sent = rtc->frames_sent;
     out->keyframes_sent = rtc->keyframes_sent;
     out->pli_count = rtc->pli_count;

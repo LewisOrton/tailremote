@@ -111,6 +111,26 @@ static void test_clean_lan_post_idr_pacer_debt_bound(void)
     CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
     CHECK(rtc->pacer_next_wait_us == 0ULL);
 
+    atomic_store(&rtc->audio_enabled, 1);
+    rtc->last_audio_send_us = tailrtc_now_us();
+    rtc->bwe.burst_delivery_bps = 150000000.0;
+    idr[4] = 0x65u;
+    vf.len = 4u + idr_len;
+    vf.rtp_timestamp_90khz = 93000u;
+    vf.is_keyframe = 1;
+    CHECK(tailrtc_send_video_frame_ex(rtc, &vf) > 450);
+    do {
+        rtc->pacer_last_us -= 50000ULL;
+        uint64_t before = rtc->bytes_sent;
+        int result = tailrtc_drain_tx_slab(rtc);
+        uint64_t burst = rtc->bytes_sent - before;
+        CHECK(burst > 0 && burst <= 16384u);
+        while (tailrtc_recvfrom(rtc->sock, sink, sizeof(sink), 0, NULL, NULL) > 0) {}
+        if (result == 0) break;
+        CHECK(result == 3);
+    } while (1);
+    CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
+
     free(idr);
     tailrtc_destroy(rtc);
 }

@@ -643,6 +643,7 @@ static void *io_thread_main(void *arg)
             break;
         }
         if (sock_readable) {
+            rtc->rtx_remaining = 3u;
             for (;;) {
                 if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
                     break;
