@@ -75,15 +75,8 @@ function hasCompatibleHEVC(receiverCodecs, profileId = '1') {
   return false;
 }
 
-export async function hasMain10HEVC(receiverCodecs) {
-  if (hasCompatibleHEVC(receiverCodecs, '2')) return true;
-  const hevc = receiverCodecs.filter(c => c.mimeType.toLowerCase() === 'video/h265');
-  if (!hevc.length || hevc.some(c => c.sdpFmtpLine?.trim()) || !navigator.mediaCapabilities?.decodingInfo) return false;
-  return cachedDecodingCheck('hevc10-pq', {
-    contentType: 'video/H265; profile-id=2',
-    width: 1920, height: 1080, bitrate: 10000000, framerate: 60,
-    transferFunction: 'pq', colorGamut: 'rec2020', hdrMetadataType: 'smpteSt2086',
-  }, info => info.supported === true);
+export function hasMain10HEVC(receiverCodecs) {
+  return hasCompatibleHEVC(receiverCodecs, '2');
 }
 
 export function shouldPreferHdr(dataSaver, display, hostCodecs, effectiveCodec, viewerHdr, main10) {
@@ -185,7 +178,7 @@ function applyH264LevelUpgrades(sdp, replacements) {
 }
 
 function applyHEVCLevelUpgrade(sdp, h265PTs, verifiedLevel, profileId = '1') {
-  if ((!verifiedLevel && profileId === '1') || !h265PTs.size) return sdp;
+  if (!verifiedLevel || !h265PTs.size) return sdp;
   const lines = sdp.split('\r\n');
   const out = [];
   for (let i = 0; i < lines.length; ) {
@@ -230,12 +223,10 @@ function applyHEVCLevelUpgrade(sdp, h265PTs, verifiedLevel, profileId = '1') {
         continue;
       }
       out.push(line);
-      if (profileId === '2' || verifiedLevel > 93) {
+      if (profileId === '1' && verifiedLevel > 93) {
         const rtpmapMatch = /^a=rtpmap:(\d+)\s+(?:H265|HEVC)\/90000\b/i.exec(line);
         if (rtpmapMatch && sectionPTs.has(rtpmapMatch[1]) && !seenFmtp.has(rtpmapMatch[1])) {
-          const profile = profileId === '2' ? 'profile-id=2;' : '';
-          const level = verifiedLevel ? `level-id=${verifiedLevel};` : '';
-          out.push(`a=fmtp:${rtpmapMatch[1]} ${profile}${level}tx-mode=SRST`);
+          out.push(`a=fmtp:${rtpmapMatch[1]} level-id=${verifiedLevel};tx-mode=SRST`);
         }
       }
     }
@@ -325,11 +316,26 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false,
       ? [...offer.sdp.matchAll(/^a=rtpmap:(\d+)\s+(?:H265|HEVC)\/90000\b/gim)].map((m) => m[1])
       : []
   );
-  const offersMain10 = () => preferHdr && [...pc.localDescription.sdp.matchAll(/^a=fmtp:(\d+) (.+)$/gim)]
-    .some(([, pt, params]) => h265PTs.has(pt) && /(?:^|;)\s*profile-id=2(?:;|$)/i.test(params));
+  function acceptedVideo() {
+    let mainLevel = null;
+    if (h265PTs.size) {
+      for (const section of pc.localDescription.sdp.split(/^m=/m)) {
+        if (!section.startsWith('video ')) continue;
+        for (const [, pt, params] of section.matchAll(/^a=fmtp:(\d+)\s+(.+)$/gim)) {
+          if (!h265PTs.has(pt)) continue;
+          const fmtp = new Map(params.toLowerCase().split(';').map(field => field.trim().split('=')));
+          const profile = fmtp.get('profile-id') ?? '1';
+          const level = Number(fmtp.get('level-id')) || null;
+          if (preferHdr && profile === '2') return { hdr: true, hevcLevel: level };
+          if (profile === '1') mainLevel ??= level;
+        }
+      }
+    }
+    return { hdr: false, hevcLevel: mainLevel };
+  }
   if ((!wantH264 && !wantH265) || !navigator.mediaCapabilities?.decodingInfo) {
     await applyOfferCandidates(pc, offer, [applyOpusStereo(offer.sdp), offer.sdp]);
-    return { hdr: offersMain10(), hevcLevel: null };
+    return acceptedVideo();
   }
 
   const { pixelWidth: width, pixelHeight: height } = display;
@@ -393,12 +399,10 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false,
   const [, verifiedMainLevel, verifiedMain10Level] = await Promise.all([h264Work, hevcMainWork, hevcMain10Work]);
 
   const sdpWithH264 = applyH264LevelUpgrades(offer.sdp, replacements);
-  let sdpWithVideo = sdpWithH264;
-  if (preferHdr) sdpWithVideo = applyHEVCLevelUpgrade(sdpWithVideo, h265PTs, verifiedMain10Level, '2');
-  sdpWithVideo = applyHEVCLevelUpgrade(sdpWithVideo, h265PTs, verifiedMainLevel, '1');
-  const sdpWithMain = preferHdr
-    ? applyHEVCLevelUpgrade(sdpWithH264, h265PTs, verifiedMainLevel, '1')
-    : sdpWithVideo;
+  const sdpWithMain = applyHEVCLevelUpgrade(sdpWithH264, h265PTs, verifiedMainLevel, '1');
+  const sdpWithVideo = preferHdr
+    ? applyHEVCLevelUpgrade(sdpWithMain, h265PTs, verifiedMain10Level, '2')
+    : sdpWithMain;
 
   await applyOfferCandidates(pc, offer, [
     applyOpusStereo(sdpWithVideo),
@@ -410,8 +414,7 @@ export async function setViewerOffer(pc, display, fps, codec, preferHdr = false,
     applyOpusStereo(offer.sdp),
     offer.sdp,
   ]);
-  const hdr = offersMain10();
-  return { hdr, hevcLevel: hdr ? verifiedMain10Level : verifiedMainLevel };
+  return acceptedVideo();
 }
 
 export function createJitterBufferController(pc, isActive) {

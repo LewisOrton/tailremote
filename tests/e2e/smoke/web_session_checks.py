@@ -137,6 +137,59 @@ def _max_h264_level(sdp: str) -> int:
     return max(levels, default=0)
 
 
+def _check_rendered_colors(cdp, session, url):
+    script = cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+      const host = new RTCPeerConnection();
+      const fetchApi = window.fetch;
+      window.fetch = async (path, options) => {
+        if (path !== '/api/offer') return fetchApi(path, options);
+        const bars = document.createElement('canvas');
+        bars.width = 640;
+        bars.height = 360;
+        const ctx = bars.getContext('2d');
+        const paint = () => ['#000', '#fff', '#f00', '#0f0', '#00f'].forEach((color, i) => {
+          ctx.fillStyle = color;
+          ctx.fillRect(i * 128, 0, 128, 360);
+        });
+        paint();
+        const stream = bars.captureStream(15);
+        setInterval(paint, 66);
+        await host.setRemoteDescription({type: 'offer', sdp: JSON.parse(options.body).sdp});
+        host.addTrack(stream.getVideoTracks()[0], stream);
+        const gathered = new Promise(resolve => {
+          host.onicecandidate = e => { if (!e.candidate) resolve(); };
+        });
+        await host.setLocalDescription(await host.createAnswer());
+        await gathered;
+        return Response.json({sessionID: 'color-bars', sdp: host.localDescription.sdp});
+      };
+    """}, session_id=session)
+    cdp.call("Page.navigate", {"url": url + "display/ds-h264"}, session_id=session)
+    cdp.call("Page.removeScriptToEvaluateOnNewDocument", script, session_id=session)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        pixels = cdp.evaluate("""(() => {
+          const video = document.getElementById('screen');
+          if (!video || video.readyState < 2) return null;
+          const canvas = document.createElement('canvas');
+          canvas.width = 640;
+          canvas.height = 360;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(video, 0, 0, 640, 360);
+          return Array.from({length: 5}, (_, i) =>
+            Array.from(ctx.getImageData(64 + i * 128, 180, 1, 1).data.slice(0, 3)));
+        })()""", session)
+        if pixels:
+            black, white, *primaries = pixels
+            if (max(black) > 12 or min(white) < 244 or
+                    any(rgb[i] < 240 or max(rgb[:i] + rgb[i+1:]) > 15 for i, rgb in enumerate(primaries))):
+                raise RuntimeError(f"WebRTC black, white, red, green, blue outside RGB limits: {pixels}")
+            print(f"WebRTC rendered color bars: {pixels}")
+            return
+        time.sleep(0.05)
+    raise RuntimeError("No decoded WebRTC color bars on the viewer video")
+
+
 def _check_hdr_offers(cdp, session, url, status, offers):
     display = {**status["displays"][0], "id": "hdr-test", "hdr": True}
     status.update(platform="macos", screenRecording=True, codecs=["H264", "H265"], displays=[display])
@@ -157,17 +210,23 @@ def _check_hdr_offers(cdp, session, url, status, offers):
       localStorage.setItem('tailremote.display.hdr-test', JSON.stringify({hdr: false}));
       const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver);
       const isMain10 = c => c.mimeType === 'video/H265' && c.sdpFmtpLine?.includes('profile-id=2');
-      if (!capabilities('video').codecs.some(isMain10)) {
+      const bare = location.search === '?bare';
+      if (bare || !capabilities('video').codecs.some(isMain10)) {
+        if (bare) navigator.mediaCapabilities.decodingInfo = async () =>
+          ({supported: true, smooth: true, powerEfficient: true});
         RTCRtpReceiver.getCapabilities = kind => {
           const caps = capabilities(kind);
-          if (kind === 'video') caps.codecs.push({mimeType:'video/H265', clockRate:90000, sdpFmtpLine:'profile-id=2'});
+          if (kind === 'video') {
+            caps.codecs = caps.codecs.filter(c => c.mimeType !== 'video/H265');
+            caps.codecs.push({mimeType:'video/H265', clockRate:90000, sdpFmtpLine: bare ? '' : 'profile-id=2'});
+          }
           return caps;
         };
         RTCRtpTransceiver.prototype.setCodecPreferences = () => {};
         RTCPeerConnection.prototype.createOffer = async () => ({
           type: 'offer',
           sdp: ['v=0', 'm=video 9 UDP/TLS/RTP/SAVPF 35 96',
-                'a=rtpmap:35 H265/90000', 'a=fmtp:35 profile-id=2',
+                'a=rtpmap:35 H265/90000', ...(bare ? [] : ['a=fmtp:35 profile-id=2']),
                 'a=rtpmap:96 H264/90000', ''].join('\\r\\n'),
         });
         RTCPeerConnection.prototype.setLocalDescription = async function(desc) {
@@ -193,6 +252,10 @@ def _check_hdr_offers(cdp, session, url, status, offers):
             fields = {k: v for k, v in req.items() if k != "sdp"}
             raise RuntimeError(f"Unexpected HDR offer: {fields}")
 
+    cdp.call("Page.navigate", {"url": url + "display/hdr-test?bare"}, session_id=session)
+    expect_offer(False)
+    if re.search(r"^a=fmtp:35 .*profile-id=2\b", offers[-1]["sdp"], re.M):
+        raise RuntimeError("Bare HEVC offer acquired Main10")
     cdp.call("Page.navigate", {"url": url + "display/hdr-test"}, session_id=session)
     expect_offer(True)
     cdp.evaluate("document.getElementById('qualityButton').click()", session)
@@ -260,6 +323,7 @@ def run_data_saver_offer_check(
             raise RuntimeError(f"{label} Data Saver offer mismatch: display={offer.get('displayID')}, fps={offer.get('fps')}, bitrate={offer.get('maxBitrateMbps')}, h264Level=0x{lvl:02x}")
 
     try:
+        _check_rendered_colors(cdp, session, url)
         cdp.call("Page.addScriptToEvaluateOnNewDocument", {
             "source": """
               localStorage.setItem('tailremote.lastDisplay', 'ds-h264');

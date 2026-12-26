@@ -212,8 +212,7 @@ export function initSession({
   const viewerHdr = window.matchMedia?.('(dynamic-range: high)');
   const localCodecs = typeof RTCRtpReceiver !== 'undefined'
     ? RTCRtpReceiver.getCapabilities?.('video')?.codecs || [] : [];
-  let main10Probe;
-  let main10 = false;
+  let main10 = hasMain10HEVC(localCodecs);
   function videoPreferences() {
     const prefs = getPrefs();
     const display = getDisplay();
@@ -280,11 +279,6 @@ export function initSession({
       ov()?.showConnection(t('conn.connectingTo', { name: host.name }));
     }
     try {
-      if (host.codecs?.includes('H265')) {
-        main10Probe ??= hasMain10HEVC(localCodecs);
-        main10 = await main10Probe;
-        if (generation !== version) return;
-      }
       const preferences = videoPreferences();
       if (!preferences) return;
       const { effectiveCodec, preferHdr } = preferences;
@@ -592,7 +586,6 @@ export function initSession({
       session.preferHdr = Boolean(offerMeta.hdr);
       if (preferHdr && !session.preferHdr) {
         main10 = false;
-        main10Probe = Promise.resolve(false);
         autoHEVC = effectiveCodec === 'auto' &&
           await supportsEfficientHEVC(host.codecs, localCodecs, streamGeometry, requestFps);
         if (generation !== version) return;
