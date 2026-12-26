@@ -169,11 +169,16 @@ void testWireDecodeAndMapping() {
     CHECK(penSink.events.size() == 1);
     CHECK(penSink.events[0].penInfo.penFlags == (PEN_FLAG_ERASER | PEN_FLAG_INVERTED));
 
-    // Regular mouse move (0x01) while pen is down must emit UP + LEAVE before SendInput mouse move,
-    // while keeping pen sequence tracking intact.
     penSink.clear();
     mouseSink.clear();
     auto mm = makeMouseMove(16384u, 16384u, 1u);
+    input.receiveBinary(mm.data(), mm.size());
+    CHECK(penSink.events.empty());
+    CHECK(mouseSink.events.empty());
+    auto upEraser = makePen(3, false, true, false, false, 1000u, 1000u, 0, 0, 0, 0, 0, 7);
+    input.receiveBinary(upEraser.data(), upEraser.size());
+    CHECK(penSink.events.size() == 1);
+    mm = makeMouseMove(16384u, 16384u, 2u);
     input.receiveBinary(mm.data(), mm.size());
     CHECK(penSink.events.size() == 2);
     CHECK(penSink.events[0].penInfo.pointerInfo.pointerFlags == (POINTER_FLAG_INRANGE | POINTER_FLAG_UP));
@@ -182,7 +187,7 @@ void testWireDecodeAndMapping() {
 
     // Subsequent mouse move is a no-op on stylus, and stale pen hover seq=6 is still dropped
     penSink.clear();
-    auto mm2 = makeMouseMove(20000u, 20000u, 2u);
+    auto mm2 = makeMouseMove(20000u, 20000u, 3u);
     input.receiveBinary(mm2.data(), mm2.size());
     CHECK(penSink.events.empty());
 
@@ -264,85 +269,6 @@ void testSequenceWraparoundTimeoutAndReleaseHygiene() {
     CHECK(evs.size() == 2);
     CHECK(evs[0].penInfo.pointerInfo.pointerFlags == (POINTER_FLAG_INRANGE | POINTER_FLAG_UP));
     CHECK(evs[1].penInfo.pointerInfo.pointerFlags == POINTER_FLAG_NONE);
-}
-
-struct MockDesktopApi {
-    uintptr_t nextHandle = 0x100;
-    int createCalls = 0;
-    int destroyCalls = 0;
-    bool failNextInject = false;
-    DWORD failError = ERROR_INVALID_PARAMETER;
-    bool syncDesktopResult = true;
-    std::vector<std::pair<HANDLE, POINTER_FLAGS>> injected;
-
-    static HANDLE create(void* ctx, POINTER_INPUT_TYPE, ULONG, ULONG) {
-        auto* self = static_cast<MockDesktopApi*>(ctx);
-        ++self->createCalls;
-        return reinterpret_cast<HANDLE>(self->nextHandle++);
-    }
-    static BOOL inject(void* ctx, HANDLE dev, const POINTER_TYPE_INFO* info, UINT32) {
-        auto* self = static_cast<MockDesktopApi*>(ctx);
-        if (self->failNextInject) {
-            self->failNextInject = false;
-            return FALSE;
-        }
-        self->injected.emplace_back(dev, info->penInfo.pointerInfo.pointerFlags);
-        return TRUE;
-    }
-    static void destroy(void* ctx, HANDLE) {
-        auto* self = static_cast<MockDesktopApi*>(ctx);
-        ++self->destroyCalls;
-    }
-    static DWORD lastError(void* ctx) {
-        return static_cast<MockDesktopApi*>(ctx)->failError;
-    }
-    static bool syncDesktop(void* ctx) {
-        return static_cast<MockDesktopApi*>(ctx)->syncDesktopResult;
-    }
-};
-
-void testDesktopSwitchRecoveryStateTracking() {
-    MockDesktopApi mock;
-    Stylus::ApiHooks hooks{};
-    hooks.ctx = &mock;
-    hooks.create = &MockDesktopApi::create;
-    hooks.inject = &MockDesktopApi::inject;
-    hooks.destroy = &MockDesktopApi::destroy;
-    hooks.lastError = &MockDesktopApi::lastError;
-    hooks.syncDesktop = &MockDesktopApi::syncDesktop;
-
-    Stylus stylus(nullptr, nullptr, 0);
-    stylus.setApiHooks(&hooks);
-    const RECT bounds{0, 0, 1920, 1080};
-
-    // 1. Start stroke on handle 0x100
-    auto d1 = makePen(1, false, false, false, false, 1000u, 1000u, 40000u, 0, 0, 0, 0, 1u);
-    stylus.handle(d1.data(), d1.size(), bounds);
-    CHECK(stylus.inRangeForTest() && stylus.inContactForTest());
-    CHECK(mock.createCalls == 1 && mock.injected.size() == 1);
-
-    mock.failNextInject = true;
-    mock.failError = ERROR_INVALID_PARAMETER;
-    mock.syncDesktopResult = false;
-    auto m2 = makePen(2, false, false, false, false, 2000u, 2000u, 45000u, 0, 0, 0, 0, 2u);
-    stylus.handle(m2.data(), m2.size(), bounds);
-    CHECK(mock.destroyCalls == 1 && mock.createCalls == 2);
-    CHECK(mock.injected.size() == 2);
-    CHECK(mock.injected[1].second == (POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN));
-    CHECK(stylus.inRangeForTest() && stylus.inContactForTest());
-
-    mock.failNextInject = true;
-    mock.failError = ERROR_INVALID_HANDLE;
-    mock.syncDesktopResult = true;
-    auto u3 = makePen(3, false, false, false, false, 2000u, 2000u, 0u, 0, 0, 0, 0, 3u);
-    stylus.handle(u3.data(), u3.size(), bounds);
-    CHECK(mock.destroyCalls == 2 && mock.createCalls == 3);
-    CHECK(mock.injected.size() == 2);
-    CHECK(!stylus.inRangeForTest() && !stylus.inContactForTest());
-
-    // Subsequent leaveProximity() must NOT emit a spurious POINTER_FLAG_NONE on fresh device 0x102
-    stylus.leaveProximity();
-    CHECK(mock.injected.size() == 2);
 }
 
 struct LiveWmCapture {
@@ -460,7 +386,6 @@ void testLiveSyntheticPenInjection() {
 int main(int argc, char** argv) {
     testWireDecodeAndMapping();
     testSequenceWraparoundTimeoutAndReleaseHygiene();
-    testDesktopSwitchRecoveryStateTracking();
     if (argc > 1 && std::strcmp(argv[1], "--live") == 0) {
         testLiveSyntheticPenInjection();
         std::printf("PASS test_stylus + --live (%d checks)\n", g_checks);

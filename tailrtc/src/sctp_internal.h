@@ -134,7 +134,6 @@ struct tailrtc_sctp_s {
     _Atomic int established_atomic;
     _Atomic int dc_open_atomic;
     _Atomic uint16_t dc_stream_id_atomic;
-    uint64_t interactive_streams;
     uint64_t bulk_streams;
 
     /* Outbound in-flight chunk ring (I/O-thread-only) */

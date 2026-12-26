@@ -97,7 +97,10 @@ static bool ensure_uinput_open_locked(tr_stylus_uinput_t *st) {
     if (st->disable_uinput) return false;
 
     int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0) {
+        if (errno == EACCES || errno == EPERM || errno == ENOENT) st->disable_uinput = true;
+        return false;
+    }
 
     bool ok = ioctl(fd, UI_SET_EVBIT, EV_KEY) == 0 &&
               ioctl(fd, UI_SET_EVBIT, EV_ABS) == 0 &&
@@ -308,11 +311,10 @@ static void *stylus_timer_main(void *arg) {
 }
 
 static void arm_inactivity_timer_locked(tr_stylus_uinput_t *st) {
-    if (!st->initialized || !st->in_range || st->in_contact || st->inactivity_timeout_ns == 0) {
+    if (!st->initialized || st->timer_stop || !st->in_range || st->in_contact || st->inactivity_timeout_ns == 0) {
         return;
     }
     if (!st->timer_started) {
-        st->timer_stop = false;
         if (pthread_create(&st->timer_thread, NULL, stylus_timer_main, st) != 0) {
             return;
         }
@@ -424,13 +426,11 @@ void tr_stylus_uinput_handle(tr_stylus_uinput_t *st, const uint8_t *data, size_t
         }
     }
 
-    if (ensure_uinput_open_locked(st)) {
-        if (st->in_range && st->tool_rubber != f.eraser) {
-            release_uinput_locked(st);
-        }
+    if (ensure_uinput_open_locked(st) && st->in_range && st->tool_rubber != f.eraser) {
+        release_uinput_locked(st);
     }
 
-    if (ensure_uinput_open_locked(st)) {
+    if (st->has_fd && st->fd >= 0) {
         uint64_t now_ns = now_monotonic_ns();
         int32_t abs_x = (int32_t)f.x;
         int32_t abs_y = (int32_t)f.y;
@@ -529,10 +529,14 @@ void tr_stylus_uinput_handle(tr_stylus_uinput_t *st, const uint8_t *data, size_t
     }
 }
 
-void tr_stylus_uinput_leave_proximity(tr_stylus_uinput_t *st, tr_input_t *fallback_in) {
-    if (!st) return;
+bool tr_stylus_uinput_leave_proximity(tr_stylus_uinput_t *st, tr_input_t *fallback_in, bool preserve_contact) {
+    if (!st) return true;
     bool release_fallback = false;
     pthread_mutex_lock(&st->mu);
+    if (preserve_contact && (st->in_contact || st->fallback_btn_down)) {
+        pthread_mutex_unlock(&st->mu);
+        return false;
+    }
     if (st->in_range || st->in_contact || st->barrel_down) {
         release_uinput_locked(st);
     }
@@ -544,6 +548,7 @@ void tr_stylus_uinput_leave_proximity(tr_stylus_uinput_t *st, tr_input_t *fallba
     if (release_fallback && fallback_in) {
         tr_input_mouse_button(fallback_in, 0u, false);
     }
+    return true;
 }
 
 void tr_stylus_uinput_release(tr_stylus_uinput_t *st, tr_input_t *fallback_in) {
@@ -569,6 +574,7 @@ void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *fallback_in) {
     bool join_timer = st->timer_started;
     pthread_t thr = st->timer_thread;
     if (join_timer) {
+        st->timer_started = false;
         st->timer_stop = true;
         st->timer_armed = false;
         pthread_cond_signal(&st->timer_cv);
@@ -580,8 +586,7 @@ void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *fallback_in) {
 
     bool release_fallback = false;
     pthread_mutex_lock(&st->mu);
-    st->timer_started = false;
-    st->timer_stop = false;
+    if (join_timer) st->timer_stop = false;
     release_uinput_locked(st);
     close_fd_locked(st);
     st->has_seq = false;

@@ -16,10 +16,6 @@ public:
         : bounds_(bounds), sink_(sink), sinkCtx_(sinkCtx), stylus_(penSink, penSinkCtx) {}
     RECT bounds() { std::lock_guard lock(mutex_); return bounds_; }
     void setBounds(RECT bounds);
-    void setPenSink(PenSink penSink, void* penSinkCtx = nullptr) {
-        std::lock_guard lock(mutex_);
-        stylus_.setPenSink(penSink, penSinkCtx);
-    }
     void setStylusTimeoutMs(DWORD timeoutMs) {
         std::lock_guard lock(mutex_);
         stylus_.setInactivityTimeoutMs(timeoutMs);

@@ -74,6 +74,7 @@ final class PlatformStylusState {
     private var lastActivityNs: UInt64 = 0
     private var inProximity = false
     private var inContact = false
+    var isInContact: Bool { inContact }
     private var currentEraser = false
     private var lastLocation: CGPoint?
     private var lastSeq: UInt32 = 0

@@ -305,7 +305,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
             return;
         }
         s->last_pointer_seq = seq;
-        tr_stylus_uinput_leave_proximity(&s->stylus, in);
+        if (!tr_stylus_uinput_leave_proximity(&s->stylus, in, true)) return;
         double nx = (double)read_le16(data + 2) / 65535.0;
         double ny = (double)read_le16(data + 4) / 65535.0;
         tr_input_mouse_move(in, nx, ny);
@@ -316,7 +316,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
         double nx = (double)read_le16(data + 3) / 65535.0;
         double ny = (double)read_le16(data + 5) / 65535.0;
         s->last_pointer_seq = read_le32(data + 7);
-        tr_stylus_uinput_leave_proximity(&s->stylus, in);
+        tr_stylus_uinput_leave_proximity(&s->stylus, in, false);
         tr_input_mouse_move(in, nx, ny);
         tr_input_mouse_button(in, button, op == 0x02);
         if (op == 0x03 && button == 0) tr_host_focus_request(s);
@@ -324,7 +324,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     }
     if (op == 0x04 && len == 15 && in) {
         uint8_t flags = data[2];
-        tr_stylus_uinput_leave_proximity(&s->stylus, in);
+        tr_stylus_uinput_leave_proximity(&s->stylus, in, false);
         if (flags & 0x02) {
             double nx = (double)read_le16(data + 3) / 65535.0;
             double ny = (double)read_le16(data + 5) / 65535.0;
@@ -368,7 +368,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     if (op == 0x08 && len == 11 && in) {
         uint8_t phase_raw = data[1];
         if (phase_raw > 2) return;
-        tr_stylus_uinput_leave_proximity(&s->stylus, in);
+        tr_stylus_uinput_leave_proximity(&s->stylus, in, false);
         tr_magnify_phase_t phase = (phase_raw == 0) ? TR_MAGNIFY_BEGIN
                                  : (phase_raw == 1) ? TR_MAGNIFY_CHANGE
                                                     : TR_MAGNIFY_END;

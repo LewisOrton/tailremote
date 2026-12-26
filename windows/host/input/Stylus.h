@@ -31,15 +31,6 @@ class Stylus {
 public:
     using PenSink = void (*)(void* ctx, const POINTER_TYPE_INFO& info);
 
-    struct ApiHooks {
-        void* ctx = nullptr;
-        HANDLE (*create)(void* ctx, POINTER_INPUT_TYPE type, ULONG maxCount, ULONG mode) = nullptr;
-        BOOL (*inject)(void* ctx, HANDLE device, const POINTER_TYPE_INFO* info, UINT32 count) = nullptr;
-        void (*destroy)(void* ctx, HANDLE device) = nullptr;
-        DWORD (*lastError)(void* ctx) = nullptr;
-        bool (*syncDesktop)(void* ctx) = nullptr;
-    };
-
     explicit Stylus(PenSink sink = nullptr, void* sinkCtx = nullptr, DWORD inactivityTimeoutMs = 1500)
         : sink_(sink),
           sinkCtx_(sinkCtx),
@@ -49,34 +40,29 @@ public:
     Stylus(const Stylus&) = delete;
     Stylus& operator=(const Stylus&) = delete;
 
-    void setPenSink(PenSink sink, void* sinkCtx = nullptr);
-    void setApiHooks(const ApiHooks* hooks);
     void setInactivityTimeoutMs(DWORD timeoutMs);
 
     void notifyDesktopChanged();
     void handle(const uint8_t* data, size_t len, const RECT& bounds);
+    bool leaveHoverProximity();
     void leaveProximity();
     void release();
-
-    bool inRangeForTest() const;
-    bool inContactForTest() const;
 
 private:
     static VOID CALLBACK onTimerCallback(PTP_CALLBACK_INSTANCE instance, PVOID context, PTP_TIMER timer);
 
     HANDLE createDeviceLocked();
-    bool emitLocked(const POINTER_TYPE_INFO& info);
+    bool emitLocked(const POINTER_TYPE_INFO& info, bool allowRecovery = true);
     void destroyDeviceLocked();
-    void leaveProximityLocked();
+    void leaveProximityLocked(bool allowRecovery = true);
     void releaseLocked();
     void armTimerLocked();
     void disarmTimerLocked();
 
-    mutable std::mutex mu_;
+    std::mutex mu_;
     PenSink sink_ = nullptr;
     void* sinkCtx_ = nullptr;
-    ApiHooks hooks_{};
-    bool hasHooks_ = false;
+    HDESK deviceDeskHandle_ = nullptr;
     HANDLE device_ = nullptr;
     std::wstring deviceDesktop_;
     PTP_TIMER timer_ = nullptr;

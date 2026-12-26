@@ -72,7 +72,7 @@ void tr_stylus_uinput_set_display(tr_stylus_uinput_t *st, const char *display_id
 void tr_stylus_uinput_open(tr_stylus_uinput_t *st);
 void tr_stylus_uinput_handle(tr_stylus_uinput_t *st, const uint8_t *data, size_t len,
                              tr_input_t *fallback_in, bool *out_pen_up);
-void tr_stylus_uinput_leave_proximity(tr_stylus_uinput_t *st, tr_input_t *fallback_in);
+bool tr_stylus_uinput_leave_proximity(tr_stylus_uinput_t *st, tr_input_t *fallback_in, bool preserve_contact);
 void tr_stylus_uinput_release(tr_stylus_uinput_t *st, tr_input_t *fallback_in);
 void tr_stylus_uinput_close(tr_stylus_uinput_t *st, tr_input_t *fallback_in);
 void tr_stylus_uinput_destroy(tr_stylus_uinput_t *st, tr_input_t *fallback_in);

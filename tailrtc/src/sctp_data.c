@@ -287,11 +287,9 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
 
                 if (stream_id < SCTP_MAX_STREAMS) {
                     if (strcmp(label, "input") == 0 || strcmp(label, "mouse") == 0) {
-                        sctp->interactive_streams |= UINT64_C(1) << stream_id;
                         sctp->bulk_streams &= ~(UINT64_C(1) << stream_id);
                     } else {
                         sctp->bulk_streams |= UINT64_C(1) << stream_id;
-                        sctp->interactive_streams &= ~(UINT64_C(1) << stream_id);
                     }
                 }
                 if (strcmp(label, "mouse") != 0) {
@@ -522,11 +520,7 @@ void sctp_handle_data(tailrtc_sctp_t *sctp,
         sctp->rx_unacked_pkts++;
         int is_bulk_stream = (stream_id < SCTP_MAX_STREAMS) &&
                              ((sctp->bulk_streams & (UINT64_C(1) << stream_id)) != 0u);
-        int is_unfragmented = ((flags & (SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E)) ==
-                               (SCTP_DATA_FLAG_B | SCTP_DATA_FLAG_E));
-        int is_interactive = !is_bulk_stream &&
-                             ((is_unfragmented && payload_len < SCTP_MAX_CHUNK_PAYLOAD) ||
-                              (flags & SCTP_DATA_FLAG_E) != 0u);
+        int is_interactive = !is_bulk_stream && (flags & SCTP_DATA_FLAG_E) != 0u;
         if (sctp->rx_unacked_pkts >= 2u ||
             sctp->rx_ooo_count > 0u ||
             ppid == SCTP_PPID_DCEP ||

@@ -205,65 +205,75 @@ final class PlatformStylusTests: XCTestCase {
     @MainActor
     func testSequenceOrderingWraparoundAndReleaseCleanup() {
         var posted: [CGEvent] = []
+        let exp = expectation(description: "proximity timeout leave")
+        var waitingForLeave = true
         let session = PlatformInputSession(
             bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001),
             stylusTimeoutNs: 40_000_000
-        ) { posted.append($0) }
+        ) { event in
+            posted.append(event)
+            if waitingForLeave && event.type == .tabletProximity &&
+                event.getIntegerValueField(.tabletProximityEventEnterProximity) == 0 {
+                exp.fulfill()
+            }
+        }
 
-        session.handleDirect(Self.makePenFrame(phase: 1, x: 0x2000, y: 0x2000, pressure: 30000, seq: 0xFFFF_FFFF))
-        XCTAssertEqual(posted.count, 2)
+        PlatformInputSession.perform {
+            session.handleDirect(Self.makePenFrame(phase: 1, x: 0x2000, y: 0x2000, pressure: 30000, seq: 0xFFFF_FFFF))
+            XCTAssertEqual(posted.count, 2)
 
-        posted.removeAll()
-        session.handleDirect(Self.makePenFrame(phase: 2, x: 0x1000, y: 0x1000, pressure: 30000, seq: 0xFFFF_FFFE))
-        XCTAssertTrue(posted.isEmpty)
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(phase: 2, x: 0x1000, y: 0x1000, pressure: 30000, seq: 0xFFFF_FFFE))
+            XCTAssertTrue(posted.isEmpty)
 
-        session.handleDirect(Self.makePenFrame(phase: 2, x: 0x4000, y: 0x4000, pressure: 40000, seq: 2))
-        XCTAssertEqual(posted.count, 1)
-        XCTAssertEqual(posted[0].type, .leftMouseDragged)
+            session.handleDirect(Self.makePenFrame(phase: 2, x: 0x4000, y: 0x4000, pressure: 40000, seq: 2))
+            XCTAssertEqual(posted.count, 1)
+            XCTAssertEqual(posted[0].type, .leftMouseDragged)
 
-        posted.removeAll()
-        session.handleDirect(Self.makePenFrame(phase: 2, x: 0x1000, y: 0x1000, pressure: 20000, seq: 1))
-        XCTAssertTrue(posted.isEmpty)
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(phase: 2, x: 0x1000, y: 0x1000, pressure: 20000, seq: 1))
+            XCTAssertTrue(posted.isEmpty)
 
-        session.handleDirect(Self.makePenFrame(phase: 3, x: 0x4000, y: 0x4000, seq: 1))
-        XCTAssertEqual(posted.count, 1)
-        XCTAssertEqual(posted[0].type, .leftMouseUp)
+            session.handleDirect(Self.makePenFrame(phase: 3, x: 0x4000, y: 0x4000, seq: 1))
+            XCTAssertEqual(posted.count, 1)
+            XCTAssertEqual(posted[0].type, .leftMouseUp)
 
-        posted.removeAll()
-        session.handleDirect(Self.makePenFrame(phase: 0, x: 0x5000, y: 0x5000, seq: 2))
-        XCTAssertTrue(posted.isEmpty)
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(phase: 0, x: 0x5000, y: 0x5000, seq: 2))
+            XCTAssertTrue(posted.isEmpty)
+        }
 
-        let exp = expectation(description: "proximity timeout leave")
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120)) { exp.fulfill() }
         wait(for: [exp], timeout: 1.0)
-        XCTAssertEqual(posted.count, 1)
-        XCTAssertEqual(posted[0].type, .tabletProximity)
-        XCTAssertEqual(posted[0].getIntegerValueField(.tabletProximityEventEnterProximity), 0)
+        PlatformInputSession.perform {
+            waitingForLeave = false
+            XCTAssertEqual(posted.count, 1)
+            XCTAssertEqual(posted[0].type, .tabletProximity)
+            XCTAssertEqual(posted[0].getIntegerValueField(.tabletProximityEventEnterProximity), 0)
 
-        posted.removeAll()
-        session.handleDirect(Self.makePenFrame(phase: 1, x: 0x8000, y: 0x8000, pressure: 50000, seq: 10))
-        XCTAssertEqual(posted.count, 2)
-        posted.removeAll()
-        session.releaseHeld()
-        XCTAssertEqual(posted.count, 2)
-        XCTAssertEqual(posted[0].type, .leftMouseUp)
-        XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventPointPressure), 0.0, accuracy: 0.001)
-        XCTAssertEqual(posted[1].type, .tabletProximity)
-        XCTAssertEqual(posted[1].getIntegerValueField(.tabletProximityEventEnterProximity), 0)
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(phase: 1, x: 0x8000, y: 0x8000, pressure: 50000, seq: 10))
+            XCTAssertEqual(posted.count, 2)
+            posted.removeAll()
+            session.releaseHeld()
+            XCTAssertEqual(posted.count, 2)
+            XCTAssertEqual(posted[0].type, .leftMouseUp)
+            XCTAssertEqual(posted[0].getDoubleValueField(.tabletEventPointPressure), 0.0, accuracy: 0.001)
+            XCTAssertEqual(posted[1].type, .tabletProximity)
+            XCTAssertEqual(posted[1].getIntegerValueField(.tabletProximityEventEnterProximity), 0)
 
-        // Full releaseHeld() resets seq tracking so reconnected seq=1 hover is accepted
-        posted.removeAll()
-        session.handleDirect(Self.makePenFrame(phase: 0, x: 0x2000, y: 0x2000, seq: 1))
-        XCTAssertEqual(posted.count, 2)
-        XCTAssertEqual(posted[0].type, .tabletProximity)
-        XCTAssertEqual(posted[1].type, .mouseMoved)
+            posted.removeAll()
+            session.handleDirect(Self.makePenFrame(phase: 0, x: 0x2000, y: 0x2000, seq: 1))
+            XCTAssertEqual(posted.count, 2)
+            XCTAssertEqual(posted[0].type, .tabletProximity)
+            XCTAssertEqual(posted[1].type, .mouseMoved)
 
-        posted.removeAll()
-        session.releaseHeld()
-        XCTAssertEqual(posted.count, 1)
-        posted.removeAll()
-        session.releaseHeld()
-        XCTAssertTrue(posted.isEmpty)
+            posted.removeAll()
+            session.releaseHeld()
+            XCTAssertEqual(posted.count, 1)
+            posted.removeAll()
+            session.releaseHeld()
+            XCTAssertTrue(posted.isEmpty)
+        }
     }
 
     @MainActor
@@ -292,9 +302,14 @@ final class PlatformStylusTests: XCTestCase {
             XCTAssertTrue(ev.flags.contains(CGEventFlags(rawValue: 0x0000_0040)))
         }
 
-        // Switching to regular mouse move (0x01) must emit pen-up + proximity-leave first while keeping pen seq=11
         posted.removeAll()
         session.handleDirect(Self.makeMouseMoveFrame(x: 0x7000, y: 0x7000, seq: 1))
+        XCTAssertTrue(posted.isEmpty)
+        session.handleDirect(Self.makePenFrame(phase: 2, x: 0x6500, y: 0x6500, pressure: 50000, seq: 12))
+        XCTAssertEqual(posted.map(\.type), [.leftMouseDragged])
+        posted.removeAll()
+        session.handleDirect(Self.makePenFrame(phase: 3, x: 0x6500, y: 0x6500, seq: 13))
+        session.handleDirect(Self.makeMouseMoveFrame(x: 0x7000, y: 0x7000, seq: 2))
         XCTAssertEqual(posted.count, 3)
         XCTAssertEqual(posted[0].type, .leftMouseUp)
         XCTAssertEqual(posted[0].getIntegerValueField(.mouseEventSubtype), Int64(CGEventMouseSubtype.tabletPoint.rawValue))
@@ -305,7 +320,7 @@ final class PlatformStylusTests: XCTestCase {
 
         // Subsequent mouse moves do not re-emit proximity leave, and stale pen hover seq=11 is still dropped
         posted.removeAll()
-        session.handleDirect(Self.makeMouseMoveFrame(x: 0x7500, y: 0x7500, seq: 2))
+        session.handleDirect(Self.makeMouseMoveFrame(x: 0x7500, y: 0x7500, seq: 3))
         XCTAssertEqual(posted.count, 1)
         XCTAssertEqual(posted[0].type, .mouseMoved)
 

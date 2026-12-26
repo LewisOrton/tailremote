@@ -119,17 +119,10 @@ final class PrivilegedInputClient: @unchecked Sendable {
             if fd < 0 {
                 guard connectIfNeeded, connectLocked() else { return false }
             }
-            var notified = false
-            if let willSend {
-                notified = true
-                willSend()
-            }
+            willSend?()
             if sendBytesLocked(line) { return true }
             closeConnectionLocked()
             guard connectIfNeeded, connectLocked() else { return false }
-            if !notified, let willSend {
-                willSend()
-            }
             guard sendBytesLocked(line) else {
                 closeConnectionLocked()
                 return false

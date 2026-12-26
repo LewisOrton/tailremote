@@ -292,7 +292,9 @@ int main(void) {
     CHECK(has_ev(evs, n, EV_KEY, BTN_TOUCH, 1));
 
     /* leave_proximity releases touch + rubber proximity while preserving seq=10 */
-    tr_stylus_uinput_leave_proximity(&st, NULL);
+    CHECK(!tr_stylus_uinput_leave_proximity(&st, NULL, true));
+    CHECK(drain_events(pfd[0], evs, 64) == 0);
+    CHECK(tr_stylus_uinput_leave_proximity(&st, NULL, false));
     n = drain_events(pfd[0], evs, 64);
     CHECK(has_ev(evs, n, EV_KEY, BTN_TOUCH, 0));
     CHECK(has_ev(evs, n, EV_KEY, BTN_TOOL_RUBBER, 0));
@@ -308,6 +310,9 @@ int main(void) {
     tr_stylus_uinput_handle(&st, pkt, sizeof(pkt), NULL, &pen_up);
     n = drain_events(pfd[0], evs, 64);
     CHECK(has_ev(evs, n, EV_KEY, BTN_TOOL_PEN, 1));
+
+    CHECK(tr_stylus_uinput_leave_proximity(&st, NULL, true));
+    CHECK(has_ev(evs, drain_events(pfd[0], evs, 64), EV_KEY, BTN_TOOL_PEN, 0));
 
     /* Write failure resets FD without committing stale in_contact=true */
     close(pfd[0]);
@@ -338,11 +343,15 @@ int main(void) {
     tr_host_media_on_datachannel_message(&s, pkt, sizeof(pkt));
     CHECK(g_fb.move_calls == 2 && g_fb.down_count == 1 && g_fb.up_count == 0);
 
-    /* Regular mouse move (0x01) while fallback pen is down releases fallback button first */
     uint8_t mm[10];
     make_mouse_move(mm, 16384u, 16384u, 1u);
     tr_host_media_on_datachannel_message(&s, mm, sizeof(mm));
-    CHECK(g_fb.up_count == 1 && g_fb.move_calls == 3);
+    CHECK(g_fb.up_count == 0 && g_fb.move_calls == 2);
+    make_pen(pkt, 3u, false, false, false, false, 32768u, 16384u, 0u, 0, 0, 0u, 0u, 12u);
+    tr_host_media_on_datachannel_message(&s, pkt, sizeof(pkt));
+    make_mouse_move(mm, 16384u, 16384u, 2u);
+    tr_host_media_on_datachannel_message(&s, mm, sizeof(mm));
+    CHECK(g_fb.up_count == 1 && g_fb.move_calls == 4);
 
     make_pen(pkt, 1u, false, false, false, false, 1000u, 1000u, 40000u, 0, 0, 0u, 0u, 14u);
     tr_host_media_on_datachannel_message(&s, pkt, sizeof(pkt));

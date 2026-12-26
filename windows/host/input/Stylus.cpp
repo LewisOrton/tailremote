@@ -156,26 +156,6 @@ Stylus::~Stylus() {
     releaseLocked();
 }
 
-void Stylus::setPenSink(PenSink sink, void* sinkCtx) {
-    std::lock_guard lock(mu_);
-    sink_ = sink;
-    sinkCtx_ = sinkCtx;
-}
-
-void Stylus::setApiHooks(const ApiHooks* hooks) {
-    std::lock_guard lock(mu_);
-    destroyDeviceLocked();
-    inRange_ = false;
-    inContact_ = false;
-    if (hooks) {
-        hooks_ = *hooks;
-        hasHooks_ = true;
-    } else {
-        hooks_ = ApiHooks{};
-        hasHooks_ = false;
-    }
-}
-
 void Stylus::setInactivityTimeoutMs(DWORD timeoutMs) {
     std::lock_guard lock(mu_);
     inactivityTimeoutNs_ = static_cast<uint64_t>(timeoutMs) * 1000000ULL;
@@ -184,20 +164,7 @@ void Stylus::setInactivityTimeoutMs(DWORD timeoutMs) {
     }
 }
 
-bool Stylus::inRangeForTest() const {
-    std::lock_guard lock(mu_);
-    return inRange_;
-}
-
-bool Stylus::inContactForTest() const {
-    std::lock_guard lock(mu_);
-    return inContact_;
-}
-
 HANDLE Stylus::createDeviceLocked() {
-    if (hasHooks_) {
-        return hooks_.create ? hooks_.create(hooks_.ctx, PT_PEN, 1, kPointerFeedbackDefault) : nullptr;
-    }
     const auto& fn = api();
     if (!fn.available) return nullptr;
     HANDLE h = fn.create(PT_PEN, 1, kPointerFeedbackDefault);
@@ -206,19 +173,16 @@ HANDLE Stylus::createDeviceLocked() {
         h = fn.create(PT_PEN, 1, kPointerFeedbackDefault);
     }
     if (h) {
-        deviceDesktop_ = currentThreadDesktopName();
+        deviceDeskHandle_ = GetThreadDesktop(GetCurrentThreadId());
+        deviceDesktop_ = desktopObjectName(deviceDeskHandle_);
     }
     return h;
 }
 
 void Stylus::destroyDeviceLocked() {
     if (device_) {
-        if (hasHooks_) {
-            if (hooks_.destroy) hooks_.destroy(hooks_.ctx, device_);
-        } else {
-            const auto& fn = api();
-            if (fn.destroy) fn.destroy(device_);
-        }
+        api().destroy(device_);
+        deviceDeskHandle_ = nullptr;
         device_ = nullptr;
         deviceDesktop_.clear();
     }
@@ -232,89 +196,54 @@ void Stylus::notifyDesktopChanged() {
     inRange_ = false;
 }
 
-bool Stylus::emitLocked(const POINTER_TYPE_INFO& info) {
+bool Stylus::emitLocked(const POINTER_TYPE_INFO& info, bool allowRecovery) {
     const POINTER_FLAGS pf = info.penInfo.pointerInfo.pointerFlags;
-    if (sink_) {
-        sink_(sinkCtx_, info);
+    const auto record = [&] {
         inRange_ = (pf & POINTER_FLAG_INRANGE) != 0;
         inContact_ = (pf & POINTER_FLAG_INCONTACT) != 0;
         return true;
+    };
+    if (sink_) {
+        sink_(sinkCtx_, info);
+        return record();
     }
-    if (!hasHooks_) {
-        if (!api().available) return false;
-        if (device_ && !deviceDesktop_.empty()) {
-            const std::wstring curDesk = currentThreadDesktopName();
-            if (!curDesk.empty() && _wcsicmp(curDesk.c_str(), deviceDesktop_.c_str()) != 0) {
-                destroyDeviceLocked();
-                inContact_ = false;
-                inRange_ = false;
-            }
-        }
-    }
-    if (!device_) {
-        device_ = createDeviceLocked();
-        if (!device_) return false;
-        if ((pf & POINTER_FLAG_UP) != 0 || pf == POINTER_FLAG_NONE) {
-            inRange_ = false;
+    if (device_ && GetThreadDesktop(GetCurrentThreadId()) != deviceDeskHandle_ && !deviceDesktop_.empty()) {
+        const auto curDesk = currentThreadDesktopName();
+        if (!curDesk.empty() && _wcsicmp(curDesk.c_str(), deviceDesktop_.c_str()) != 0) {
+            destroyDeviceLocked();
             inContact_ = false;
-            return true;
+            inRange_ = false;
         }
-        if ((pf & POINTER_FLAG_INCONTACT) != 0 && (pf & POINTER_FLAG_DOWN) == 0) {
+    }
+    const auto injectFirst = [&](bool retry) -> bool {
+        if (pf == POINTER_FLAG_NONE || (pf & POINTER_FLAG_UP) != 0) return true;
+        if ((pf & POINTER_FLAG_INCONTACT) && !(pf & POINTER_FLAG_DOWN)) {
             POINTER_TYPE_INFO initial = info;
             initial.penInfo.pointerInfo.pointerFlags =
                 POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN;
-            const BOOL ok = hasHooks_
-                ? (hooks_.inject && hooks_.inject(hooks_.ctx, device_, &initial, 1))
-                : api().inject(device_, &initial, 1);
-            if (ok) {
-                inRange_ = true;
-                inContact_ = true;
-                return true;
-            }
+            if (api().inject(device_, &initial, 1)) return record();
+            if (retry) return false;
         }
-    }
-
-    const BOOL injected = hasHooks_
-        ? (hooks_.inject && hooks_.inject(hooks_.ctx, device_, &info, 1))
-        : api().inject(device_, &info, 1);
-    if (injected) {
-        inRange_ = (pf & POINTER_FLAG_INRANGE) != 0;
-        inContact_ = (pf & POINTER_FLAG_INCONTACT) != 0;
-        return true;
-    }
-
-    const DWORD err = hasHooks_
-        ? (hooks_.lastError ? hooks_.lastError(hooks_.ctx) : GetLastError())
-        : GetLastError();
-    const bool deskSwitched = hasHooks_
-        ? (hooks_.syncDesktop ? hooks_.syncDesktop(hooks_.ctx) : false)
-        : syncThreadInputDesktop();
-    if (deskSwitched || err == ERROR_INVALID_HANDLE ||
-        err == ERROR_ACCESS_DENIED || err == ERROR_INVALID_PARAMETER) {
-        destroyDeviceLocked();
-        inContact_ = false;
-        inRange_ = false;
+        return api().inject(device_, &info, 1) && record();
+    };
+    if (!device_) {
+        if (!allowRecovery) return false;
         device_ = createDeviceLocked();
         if (!device_) return false;
-        if ((pf & POINTER_FLAG_UP) != 0 || pf == POINTER_FLAG_NONE) {
-            return true;
-        }
-        POINTER_TYPE_INFO retry = info;
-        if ((pf & POINTER_FLAG_INCONTACT) != 0 && (pf & POINTER_FLAG_DOWN) == 0) {
-            retry.penInfo.pointerInfo.pointerFlags =
-                POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT | POINTER_FLAG_DOWN;
-        }
-        const BOOL retryOk = hasHooks_
-            ? (hooks_.inject && hooks_.inject(hooks_.ctx, device_, &retry, 1))
-            : api().inject(device_, &retry, 1);
-        if (retryOk) {
-            const POINTER_FLAGS rFlags = retry.penInfo.pointerInfo.pointerFlags;
-            inRange_ = (rFlags & POINTER_FLAG_INRANGE) != 0;
-            inContact_ = (rFlags & POINTER_FLAG_INCONTACT) != 0;
-            return true;
-        }
+        if (injectFirst(false)) return true;
+    } else if (api().inject(device_, &info, 1)) {
+        return record();
     }
-    return false;
+    if (!allowRecovery) return false;
+
+    const DWORD err = GetLastError();
+    if (!syncThreadInputDesktop() && err != ERROR_INVALID_HANDLE &&
+        err != ERROR_ACCESS_DENIED && err != ERROR_INVALID_PARAMETER) return false;
+    destroyDeviceLocked();
+    inContact_ = false;
+    inRange_ = false;
+    device_ = createDeviceLocked();
+    return device_ && injectFirst(true);
 }
 
 void Stylus::armTimerLocked() {
@@ -352,19 +281,16 @@ VOID CALLBACK Stylus::onTimerCallback(PTP_CALLBACK_INSTANCE, PVOID context, PTP_
         }
         return;
     }
-    if (!self->sink_ && !self->hasHooks_) {
-        const auto sync = syncThreadInputDesktopDetailed();
-        const std::wstring curDesk = currentThreadDesktopName();
-        if (!sync.attachedToInput ||
-            (!self->deviceDesktop_.empty() &&
-             (curDesk.empty() || _wcsicmp(curDesk.c_str(), self->deviceDesktop_.c_str()) != 0))) {
+    if (!self->sink_ && GetThreadDesktop(GetCurrentThreadId()) != self->deviceDeskHandle_) {
+        const auto curDesk = currentThreadDesktopName();
+        if (curDesk.empty() || _wcsicmp(curDesk.c_str(), self->deviceDesktop_.c_str()) != 0) {
             self->destroyDeviceLocked();
             self->inRange_ = false;
             self->inContact_ = false;
             return;
         }
     }
-    self->leaveProximityLocked();
+    self->leaveProximityLocked(false);
 }
 
 void Stylus::handle(const uint8_t* data, size_t len, const RECT& bounds) {
@@ -469,7 +395,7 @@ void Stylus::handle(const uint8_t* data, size_t len, const RECT& bounds) {
     }
 }
 
-void Stylus::leaveProximityLocked() {
+void Stylus::leaveProximityLocked(bool allowRecovery) {
     if (!inRange_ && !inContact_) return;
     disarmTimerLocked();
     if (inContact_) {
@@ -478,13 +404,20 @@ void Stylus::leaveProximityLocked() {
             POINTER_FLAG_INRANGE | POINTER_FLAG_UP,
             currentEraser_ ? PEN_FLAG_INVERTED : PEN_FLAG_NONE,
             PEN_MASK_PRESSURE,
-            0, 0, 0, 0));
+            0, 0, 0, 0), allowRecovery);
         inContact_ = false;
     }
     if (inRange_) {
-        emitLocked(makePenInfo(lastPt_, POINTER_FLAG_NONE, PEN_FLAG_NONE, PEN_MASK_NONE, 0, 0, 0, 0));
+        emitLocked(makePenInfo(lastPt_, POINTER_FLAG_NONE, PEN_FLAG_NONE, PEN_MASK_NONE, 0, 0, 0, 0), allowRecovery);
         inRange_ = false;
     }
+}
+
+bool Stylus::leaveHoverProximity() {
+    std::lock_guard lock(mu_);
+    if (inContact_) return false;
+    if (inRange_) leaveProximityLocked();
+    return true;
 }
 
 void Stylus::leaveProximity() {

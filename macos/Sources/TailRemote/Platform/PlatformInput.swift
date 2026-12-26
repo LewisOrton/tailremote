@@ -89,7 +89,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         queue.setSpecific(key: queueKey, value: true)
         return queue
     }()
-    private static func perform<T>(_ body: () -> T) -> T {
+    static func perform<T>(_ body: () -> T) -> T {
         if DispatchQueue.getSpecific(key: queueKey) == true { return body() }
         return queue.sync(execute: body)
     }
@@ -270,6 +270,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                 lastPointerSeq = seq
                 hasPointerSeq = true
             }
+            guard !stylus.isInContact else { return }
             let nx = Double(xRaw) / 65535.0
             let ny = Double(yRaw) / 65535.0
             guard let point = point(normalizedX: nx, normalizedY: ny) else { return }
