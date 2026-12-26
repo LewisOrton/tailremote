@@ -119,7 +119,7 @@ https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote を
 - **C 言語製の独自 WebRTC エンジン（`TailRTC`）** - 巨大な Google `libwebrtc` を小型の C11 スタック（[`tailrtc/`](../../tailrtc/README.md)）で置き換え、ハードウェア HEVC/H.264（`VideoToolbox`、NVENC、AMF、QuickSync、VA-API）、Opus 音声（macOS は Apple `AudioToolbox`、Windows・Linux は内蔵 `TailOpus`）、輻輳制御、データチャネルをサポート。署名済み macOS `.dmg` を **`0.50 MB`** に抑えます。
 - **フレームワーク非依存のネイティブホスト** - OS API に直接記述：macOS は AppKit + `Network.framework` のみ、Windows は Win32/Direct2D + Winsock2 のみ（`0.53 MB` インストーラ）、Linux は C11 製のネイティブ Wayland Hub UI、PipeWire 音声、Wayland/ポータルによるキャプチャ＆入力、クリップボード、自動ディスプレイ復帰＆スリープ抑止、Wake-on-LAN を実装（[linux/README.md](../../linux/README.md)）。WebView・FFmpeg・外部 DLL は一切不要です。
 - **デスクトップとタッチの両方に最適化** - macOS・Windows ではフレームレスな独立アプリウィンドウ、Linux ではネイティブ Wayland Hub UI で動作。スマートフォン・タブレットでは滑らかなローカルカーソル、片手で長押し＆スライドしてドラッグできるフローティング操作、OS 連動修飾キー（`⌘ ⌃ ⌥ ⇧` / `Ctrl Win Alt`）、**`Maxxing`** / **`Data Saver`** ストリームモード、3 ゾーンのドラッグ＆ドロップ転送（**ダウンロード**、**デスクトップ**、**クリップボード**）を提供します。
-- **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI Retina 仮想ディスプレイを生成し、Windows では SHA-256 検証付きでオープンソース VDD を 1 クリック導入、Linux ではネイティブ仮想ディスプレイ（Hyprland、Sway、GNOME、KDE Plasma 6）に対応。ロック画面・UAC 入力はローカル専用の極小 `SMAppService` LaunchDaemon / Windows サービスで安全に処理します。
+- **仮想ディスプレイとリモートロック解除** - ヘッドレス Mac でネイティブ HiDPI Retina 仮想ディスプレイを生成し、Windows では SHA-256 検証付きでオープンソース VDD を 1 クリック導入、Linux ではネイティブ仮想ディスプレイ（Hyprland、Sway、GNOME、KDE Plasma 6）に対応。ロック画面（Ctrl+Alt+Del）・UAC プロンプト・タスクマネージャーなどの管理者権限アプリの操作はローカル専用の極小 `SMAppService` LaunchDaemon / Windows サービスで安全に処理します。
 
 <br />
 
