@@ -43,6 +43,8 @@
   "conn.displayGone": "该显示器已断开连接。",
   "conn.needScreenPerm": "请在主机上开启「屏幕录制」权限以查看桌面。",
   "conn.noDisplay": "该设备未连接任何显示器。",
+  "conn.desktopUnavailable": "请先登录 Linux 桌面，再开始串流。",
+  "conn.desktopRoot": "请登录 Linux 桌面，然后用普通用户账号代替 root 账号运行 TailRemote。",
   "conn.noWebRTC": "此浏览器无法显示远程桌面。请尝试其他浏览器。",
   "conn.activeOtherTab": "此显示器已在另一个标签页中打开。",
   "conn.directionSwitched": "控制权已切换至对方桌面。",

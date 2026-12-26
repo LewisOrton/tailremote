@@ -1,4 +1,4 @@
-export const I18N_VERSION = '0633b00cffd6';
+export const I18N_VERSION = '519d61109589';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -62,6 +62,8 @@ const EN_DICT = {
   "conn.displayGone": "This display is no longer connected.",
   "conn.needScreenPerm": "Enable Screen Recording on the host to view its desktop.",
   "conn.noDisplay": "No display connected on this device.",
+  "conn.desktopUnavailable": "Sign in to your Linux desktop to start streaming.",
+  "conn.desktopRoot": "Sign in to your Linux desktop and run TailRemote as your regular user instead of root.",
   "conn.activeOtherTab": "This display is active in another tab.",
   "conn.noWebRTC": "This browser cannot show the remote desktop. Try another browser.",
   "conn.directionSwitched": "Control switched to the other desktop.",

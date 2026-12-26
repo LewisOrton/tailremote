@@ -68,6 +68,10 @@ static char *build_status_json(tr_host_t *host, const tailhttp_req_t *req, bool 
     tr_jb_kv_str(&jb, "language", "en");
     tr_jb_kv_str(&jb, "url", host->url);
     tr_jb_kv_bool(&jb, "screenRecording", disp_count > 0);
+    if (disp_count == 0 && backend == TR_CAPTURE_BACKEND_NONE && !cap_vdisp) {
+        tr_jb_kv_bool(&jb, "desktopSessionUnavailable", true);
+        if (geteuid() == 0) tr_jb_kv_bool(&jb, "runningAsRoot", true);
+    }
     tr_jb_kv_bool(&jb, "accessibility", true);
     tr_jb_kv_bool(&jb, "stylus", tr_stylus_uinput_available());
 

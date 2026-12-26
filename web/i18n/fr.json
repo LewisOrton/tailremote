@@ -43,6 +43,8 @@
   "conn.displayGone": "Cet écran n’est plus connecté.",
   "conn.needScreenPerm": "Activez l’enregistrement de l’écran sur l’hôte.",
   "conn.noDisplay": "Aucun écran connecté sur cet appareil.",
+  "conn.desktopUnavailable": "Connectez-vous à votre bureau Linux pour démarrer la diffusion.",
+  "conn.desktopRoot": "Connectez-vous à votre bureau Linux et lancez TailRemote avec votre compte habituel plutôt qu’en tant que root.",
   "conn.noWebRTC": "Ce navigateur ne peut pas afficher le bureau distant. Essayez un autre navigateur.",
   "conn.activeOtherTab": "Cet écran est actif dans un autre onglet.",
   "conn.directionSwitched": "Le contrôle a été transféré à l’autre bureau.",

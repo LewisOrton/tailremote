@@ -43,6 +43,8 @@
   "conn.displayGone": "이 디스플레이의 연결이 끊어졌습니다.",
   "conn.needScreenPerm": "호스트에서 화면 기록 권한을 허용하세요.",
   "conn.noDisplay": "이 기기에 연결된 디스플레이가 없습니다.",
+  "conn.desktopUnavailable": "스트리밍을 시작하려면 Linux 데스크톱에 로그인하세요.",
+  "conn.desktopRoot": "Linux 데스크톱에 로그인한 다음 root 대신 일반 사용자 계정으로 TailRemote를 실행하세요.",
   "conn.noWebRTC": "이 브라우저에서는 원격 데스크톱을 표시할 수 없습니다. 다른 브라우저를 사용해 보세요.",
   "conn.activeOtherTab": "이 디스플레이는 다른 탭에서 사용 중입니다.",
   "conn.directionSwitched": "제어권이 상대 데스크톱으로 전환되었습니다.",
