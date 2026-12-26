@@ -250,7 +250,10 @@ static void on_rtc_disconnected(void *userdata) {
 static void on_rtc_request_keyframe(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s) return;
+    pthread_mutex_lock(&s->media_mu);
     atomic_store(&s->force_idr, true);
+    if (s->cap) tr_capture_request_settle(s->cap);
+    pthread_mutex_unlock(&s->media_mu);
 }
 
 static void on_rtc_target_bitrate(void *userdata, uint32_t bitrate_bps) {
@@ -385,10 +388,7 @@ void tr_host_media_on_datachannel_message(tr_session_t *s, const uint8_t *data, 
     }
 
     if (len == 16 && memcmp(data, "request-keyframe", 16) == 0) {
-        atomic_store(&s->force_idr, true);
-        pthread_mutex_lock(&s->media_mu);
-        if (s->cap) tr_capture_request_settle(s->cap);
-        pthread_mutex_unlock(&s->media_mu);
+        on_rtc_request_keyframe(s);
         return;
     }
     if (len == 11 && memcmp(data, "video-ready", 11) == 0) {
