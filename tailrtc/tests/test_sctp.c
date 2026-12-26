@@ -1,5 +1,7 @@
 #include "sctp/support.h"
 
+void test_sctp_receive_credit_and_gap_limit(void);
+void test_sctp_input_burst_across_loss(void);
 void test_sctp_input_loss_reorder_soak(void);
 void test_sctp_bidirectional_loss_recovery(void);
 void test_abort_vtag_validation(void);
@@ -656,6 +658,8 @@ int main(void)
     sctp_ep_destroy(&cli);
     sctp_ep_destroy(&srv);
 
+    test_sctp_receive_credit_and_gap_limit();
+    test_sctp_input_burst_across_loss();
     test_sctp_input_loss_reorder_soak();
     test_sctp_bidirectional_loss_recovery();
     test_abort_vtag_validation();

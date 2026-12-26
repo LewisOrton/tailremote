@@ -94,7 +94,7 @@ static void sctp_send_init(tailrtc_sctp_t *sctp, uint64_t now_ms)
     chunk[1] = 0u;
     sctp_wr_be16(chunk + 2, 24u);
     sctp_wr_be32(chunk + 4, sctp->local_vtag);
-    sctp_wr_be32(chunk + 8, SCTP_DEFAULT_RWND);
+    sctp_wr_be32(chunk + 8, SCTP_RX_RWND);
     sctp_wr_be16(chunk + 12, SCTP_MAX_STREAMS);
     sctp_wr_be16(chunk + 14, SCTP_MAX_STREAMS);
     sctp_wr_be32(chunk + 16, sctp->local_init_tsn);
@@ -131,7 +131,7 @@ static void sctp_send_init_ack(tailrtc_sctp_t *sctp,
     chunk[1] = 0u;
     sctp_wr_be16(chunk + 2, (uint16_t)sizeof(chunk));
     sctp_wr_be32(chunk + 4, sctp->local_vtag);
-    sctp_wr_be32(chunk + 8, SCTP_DEFAULT_RWND);
+    sctp_wr_be32(chunk + 8, SCTP_RX_RWND);
     sctp_wr_be16(chunk + 12, SCTP_MAX_STREAMS);
     sctp_wr_be16(chunk + 14, SCTP_MAX_STREAMS);
     sctp_wr_be32(chunk + 16, sctp->local_init_tsn);
