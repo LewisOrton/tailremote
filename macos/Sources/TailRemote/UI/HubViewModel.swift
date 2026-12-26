@@ -734,8 +734,8 @@ final class HubViewModel {
                 guard let self else { return }
                 self.wakingPeerIDs.removeAll { $0 == peerID }
                 switch wakeResult {
-                case .success(let result):
-                    let msg = AppLanguage.shared.t("devices.wakeSentVia", ["host": result.via])
+                case .success:
+                    let msg = AppLanguage.shared.t("devices.waking")
                     self.peerWakeFeedback[peerID] = WakeFeedback(message: msg, isError: false)
                     let work = DispatchWorkItem { [weak self] in
                         guard let self else { return }

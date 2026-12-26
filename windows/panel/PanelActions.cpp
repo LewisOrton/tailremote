@@ -450,10 +450,7 @@ void wakePeerAt(size_t i) {
         payload->key = key;
         payload->ok = res.ok;
         if (res.ok) {
-            auto host = res.via.empty()
-                ? tv::i18n::tr(lang, tv::i18n::Key::ThisPc)
-                : tv::i18n::toWide(res.via);
-            payload->text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::DeviceWakeSentViaFmt), L"{host}", host);
+            payload->text = tv::i18n::tr(lang, tv::i18n::Key::DeviceWaking);
         } else {
             const bool noRelay = res.error.find("no online TailRemote peer") != std::string::npos
                 || res.error.find("Not on ") != std::string::npos;

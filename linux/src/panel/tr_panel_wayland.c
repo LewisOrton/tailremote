@@ -601,7 +601,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
                 if (now >= peer->waking_until_ms) {
                     peer->waking_until_ms = 0;
                     snprintf(peer->wake_feedback, sizeof(peer->wake_feedback), "%s",
-                             peer->pending_wake_feedback[0] ? peer->pending_wake_feedback : "Wake signal sent");
+                             peer->pending_wake_feedback[0] ? peer->pending_wake_feedback : "Waking up...");
                     peer->wake_feedback_is_err = peer->pending_wake_is_err;
                     peer->wake_feedback_until_ms = now + 4000;
                     p.dirty = true;
