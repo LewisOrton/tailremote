@@ -156,6 +156,7 @@ set(TR_LINUX_SOURCES
   src/capture/tr_capture_wayland.c
   src/capture/tr_capture_wayland_dmabuf.c
   src/capture/tr_portal_session.c
+  src/capture/portal/tr_portal_gnome.c
   src/capture/portal/tr_portal_stream_parse.c
   src/capture/portal/tr_portal_streams.c
   src/capture/tr_portal_virtual.c
@@ -536,7 +537,9 @@ if(BUILD_TESTING)
     tests/contracts/test_hdr_negotiation.c
     tests/contracts/test_hdr_cursor.c
     tests/contracts/test_portal_streams.c
+    tests/contracts/test_portal_gnome.c
     src/capture/tr_portal_session.c
+    src/capture/portal/tr_portal_gnome.c
     src/capture/portal/tr_portal_stream_parse.c
     src/capture/portal/tr_portal_streams.c
     src/capture/tr_portal_virtual.c
@@ -583,6 +586,10 @@ if(BUILD_TESTING)
   if(SYSTEMD_FOUND)
     target_compile_definitions(test_portal_pipewire PRIVATE TAILREMOTE_HAS_SDBUS=1)
     target_link_libraries(test_portal_pipewire PRIVATE PkgConfig::SYSTEMD)
+    add_test(NAME test_portal_gnome COMMAND dbus-run-session
+      "--config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/contracts/portal-bus.conf"
+      -- $<TARGET_FILE:test_portal_pipewire> --gnome)
+    set_tests_properties(test_portal_gnome PROPERTIES TIMEOUT 20)
   endif()
   add_test(NAME test_portal_pipewire COMMAND test_portal_pipewire)
 
