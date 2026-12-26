@@ -4,7 +4,8 @@
 Verifies release-blocking invariants against a running TailRemote host
 using Headless Chrome over CDP (zero third-party Python dependencies):
 
-  1. Page & Assets  - 0 JS console.error / pageerror and 0 HTTP >= 400 responses
+  1. Page & Assets  - no console, page or HTTP errors with browser storage blocked
+  1b. Device ID     - matching 32-hex or UUID deviceId on /api/device and /api/status
   2. Video WebRTC   - inbound-rtp video framesDecoded >= 15,
                       frameWidth >= min(1920, expected_pixel_width), and
                       /api/status displays has >= 1 display with positive dimensions
@@ -35,6 +36,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -174,6 +176,11 @@ def resolve_viewer_target(url: str) -> tuple[str, Callable[[], None]]:
 
 PRELOAD_SCRIPT = r"""
 (() => {
+  for (const key of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(window, key, {
+      get() { throw new DOMException("blocked", "SecurityError"); }
+    });
+  }
   window.__smoke = {
     pointerSeq: 0,
     peer: null,
@@ -361,28 +368,19 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
 
         time.sleep(0.3)
 
-        # ---- Check 1: Page & Assets ----
-        with diag.lock:
-            n_console = len(diag.console_errors)
-            n_page = len(diag.page_errors)
-            n_http = len(diag.http_errors)
-            sample_errs = (diag.http_errors + diag.page_errors + diag.console_errors)[:3]
-        c1_ok = (n_console == 0 and n_page == 0 and n_http == 0)
-        c1_detail = f"console.error={n_console}, pageerror={n_page}, http>=400={n_http}"
-        if sample_errs:
-            c1_detail += f" ({'; '.join(sample_errs)})"
-        results.append(CheckResult("1. Page & Assets", c1_ok, c1_detail))
-
         # ---- Check 2: Video WebRTC ----
         expected_pixel_width = 1280
         display_count = 0
         valid_display_count = 0
+        device_ok = False
         try:
             display_info = cdp.evaluate(
                 """(async () => {
                   const resp = await fetch('/api/status', { cache: 'no-store' });
                   if (!resp.ok) return null;
                   const data = await resp.json();
+                  const device = await fetch('/api/device', { cache: 'no-store' });
+                  const identity = device.ok ? await device.json() : null;
                   const displays = Array.isArray(data?.displays) ? data.displays : [];
                   const validDisplays = displays.filter(d =>
                     Number(d?.width) > 0 &&
@@ -396,6 +394,8 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
                     || displays.find(d => d.primary)
                     || displays[0];
                   return {
+                    deviceId: identity?.deviceId,
+                    statusId: data?.deviceId,
                     displayCount: displays.length,
                     validDisplayCount: validDisplays.length,
                     pixelWidth: active ? (active.pixelWidth || active.width || 0) : 0,
@@ -403,6 +403,12 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
                 })()""",
                 session_id,
             ) or {}
+            device_id = display_info.get("deviceId")
+            device_ok = (
+                isinstance(device_id, str)
+                and device_id == display_info.get("statusId")
+                and re.fullmatch(r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", device_id, re.I) is not None
+            )
             display_count = int(display_info.get("displayCount") or 0)
             valid_display_count = int(display_info.get("validDisplayCount") or 0)
             pw = int(display_info.get("pixelWidth") or 0)
@@ -411,6 +417,10 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         except Exception:
             pass
 
+        results.append(CheckResult(
+            "1b. Device ID", device_ok,
+            "matching deviceId" if device_ok else "invalid or unequal deviceId on /api/device and /api/status",
+        ))
         min_width = min(1920, expected_pixel_width)
         frames_decoded = int(video_stats.get("framesDecoded") or 0)
         frame_w = int(video_stats.get("frameWidth") or 0)
@@ -563,6 +573,18 @@ def run_smoke(args: argparse.Namespace) -> list[CheckResult]:
         # ---- Check 4b: Video Cadence (rVFC) ----
         results.append(run_video_cadence_smoke(cdp, session_id))
 
+        # ---- Check 1: Page & Assets ----
+        with diag.lock:
+            n_console = len(diag.console_errors)
+            n_page = len(diag.page_errors)
+            n_http = len(diag.http_errors)
+            sample_errs = (diag.http_errors + diag.page_errors + diag.console_errors)[:3]
+        c1_ok = (n_console == 0 and n_page == 0 and n_http == 0)
+        c1_detail = f"storage blocked, console.error={n_console}, pageerror={n_page}, http>=400={n_http}"
+        if sample_errs:
+            c1_detail += f" ({'; '.join(sample_errs)})"
+        results.insert(0, CheckResult("1. Page & Assets", c1_ok, c1_detail))
+
         # ---- Check 5: CLI 0-JSON ----
         results.append(run_cli_smoke(args))
 
@@ -689,7 +711,7 @@ def main() -> int:
         return 1
 
     elapsed = time.monotonic() - start
-    expected_checks = 9 if args.clipboard else 8
+    expected_checks = 10 if args.clipboard else 9
     print_summary(args.url, results, elapsed, expected_checks)
     return 0 if (len(results) == expected_checks and all(r.passed for r in results)) else 1
 
