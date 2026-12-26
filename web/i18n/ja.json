@@ -96,7 +96,6 @@
   "panel.sendCad": "Ctrl+Alt+Del を送信",
   "sas.requiresUnlock": "Ctrl+Alt+Del を送信するには、Windows 版 TailRemote アプリでリモートロック解除を有効にしてください。",
   "panel.advanced": "詳細と診断",
-  "panel.hdr": "HDR",
   "panel.swapCtrlCmd": "Ctrl / Cmd を入替",
   "panel.relayFixAction": "AI 診断プロンプトをコピー",
   "panel.relayFixCopied": "コピー済み",

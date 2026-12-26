@@ -96,7 +96,6 @@
   "panel.sendCad": "发送 Ctrl+Alt+Del",
   "sas.requiresUnlock": "请在 Windows 端 TailRemote 中开启「远程解锁」后，再发送 Ctrl+Alt+Del。",
   "panel.advanced": "高级与诊断",
-  "panel.hdr": "HDR",
   "panel.swapCtrlCmd": "互换 Ctrl / Cmd",
   "panel.relayFixAction": "复制 AI 排错指令",
   "panel.relayFixCopied": "已复制",

@@ -46,7 +46,6 @@ const DEFAULTS = {
   touch: 'mouse',
   view: 'fit',
   hud: false,
-  hdr: false,
 };
 
 startViewer();
@@ -376,7 +375,6 @@ function startViewer() {
     if (!isSelectionCurrent(generation)) return;
     const prevSession = getCurrent();
     const prevCodec = prefs?.codec;
-    const prevHdrActive = Boolean(prefs?.hdr && display?.hdr);
     display = next;
     syncCursorBaked();
     let saved = {};
@@ -392,7 +390,6 @@ function startViewer() {
       prefs.dataSaver = Boolean(prefs.dataSaver);
     }
     prefs.codec = debugCodec;
-    prefs.hdr = Boolean(prefs.hdr);
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
@@ -420,7 +417,7 @@ function startViewer() {
       prevSession.pc?.connectionState === 'connected' &&
       !overlay.hostUpdating &&
       prevCodec === prefs.codec &&
-      prevHdrActive === Boolean(prefs.hdr && display.hdr) &&
+      !session.hdrChanged() &&
       !(prefs.audio && !prevSession.audio) &&
       sameOfferMaxSize(prevSession.offerMaxSize, resolveOfferMaxSize(touchViewer, display, Boolean(prefs.dataSaver)))
     ) {
@@ -628,6 +625,8 @@ function startViewer() {
     getSelectionGeneration,
     isSelectionCurrent,
     connect: session.connect,
+    hdrChanged: session.hdrChanged,
+    onHdrChange: session.onHdrChange,
     load,
     refreshBadges,
     refreshHud: overlay.refreshHud,

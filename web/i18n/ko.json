@@ -96,7 +96,6 @@
   "panel.sendCad": "Ctrl+Alt+Del 보내기",
   "sas.requiresUnlock": "Ctrl+Alt+Del을 보내려면 Windows TailRemote 앱에서 원격 잠금 해제를 활성화하세요.",
   "panel.advanced": "고급 및 진단",
-  "panel.hdr": "HDR",
   "panel.swapCtrlCmd": "Ctrl / Cmd 바꾸기",
   "panel.relayFixAction": "AI 진단 프롬프트 복사",
   "panel.relayFixCopied": "복사됨",

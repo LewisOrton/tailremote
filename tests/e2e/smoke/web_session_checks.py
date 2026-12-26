@@ -137,6 +137,79 @@ def _max_h264_level(sdp: str) -> int:
     return max(levels, default=0)
 
 
+def _check_hdr_offers(cdp, session, url, status, offers):
+    display = {**status["displays"][0], "id": "hdr-test", "hdr": True}
+    status.update(platform="macos", screenRecording=True, codecs=["H264", "H265"], displays=[display])
+
+    def emulate(high):
+        cdp.call("Emulation.setEmulatedMedia", {"features": [
+            {"name": "dynamic-range", "value": "high" if high else "standard"},
+            {"name": "color-gamut", "value": "p3" if high else "srgb"},
+        ]}, session_id=session)
+
+    emulate(True)
+    if not cdp.evaluate("matchMedia('(dynamic-range: high)').matches", session):
+        cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          const queryMedia = window.matchMedia.bind(window);
+          window.matchMedia = q => queryMedia(q === '(dynamic-range: high)' ? '(color-gamut: p3)' : q);
+        """}, session_id=session)
+    cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+      localStorage.setItem('tailremote.display.hdr-test', JSON.stringify({hdr: false}));
+      const capabilities = RTCRtpReceiver.getCapabilities.bind(RTCRtpReceiver);
+      const isMain10 = c => c.mimeType === 'video/H265' && c.sdpFmtpLine?.includes('profile-id=2');
+      if (!capabilities('video').codecs.some(isMain10)) {
+        RTCRtpReceiver.getCapabilities = kind => {
+          const caps = capabilities(kind);
+          if (kind === 'video') caps.codecs.push({mimeType:'video/H265', clockRate:90000, sdpFmtpLine:'profile-id=2'});
+          return caps;
+        };
+        const setCodecs = RTCRtpTransceiver.prototype.setCodecPreferences;
+        RTCRtpTransceiver.prototype.setCodecPreferences = function(codecs) {
+          setCodecs.call(this, codecs.filter(c => !isMain10(c)));
+        };
+      }
+    """}, session_id=session)
+
+    count = len(offers)
+
+    def expect_offer(hdr, saver=False):
+        nonlocal count
+        count += 1
+        deadline = time.monotonic() + 5
+        while len(offers) < count and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if len(offers) != count:
+            raise RuntimeError(f"Expected {count} offers, received {len(offers)} for HDR={hdr}, saver={saver}")
+        req = offers[-1]
+        if (req.get("displayID") != display["id"] or req.get("hdr", False) != hdr
+                or (hdr and req.get("preferredCodec") != "H265")
+                or req.get("maxBitrateMbps") != (3 if saver else None)):
+            fields = {k: v for k, v in req.items() if k != "sdp"}
+            raise RuntimeError(f"Unexpected HDR offer: {fields}")
+
+    cdp.call("Page.navigate", {"url": url + "display/hdr-test"}, session_id=session)
+    expect_offer(True)
+    cdp.evaluate("document.getElementById('qualityButton').click()", session)
+    if cdp.evaluate("!!document.querySelector('#panel [aria-label=HDR]')", session):
+        raise RuntimeError("Manual HDR control present")
+    cdp.evaluate("document.querySelectorAll('#panel .segmented button')[1].click()", session)
+    expect_offer(False, saver=True)
+    for high in (False, True):
+        emulate(high)
+        cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))", session)
+        if len(offers) != count:
+            raise RuntimeError("Data Saver renegotiated on a viewer range change")
+    cdp.evaluate("document.querySelector('#panel .segmented button').click()", session)
+    expect_offer(True)
+    emulate(False)
+    expect_offer(False)
+    emulate(True)
+    expect_offer(True)
+    display["hdr"] = False
+    cdp.evaluate("document.getElementById('displayButton').click()", session)
+    expect_offer(False)
+
+
 def run_data_saver_offer_check(
     ws_url: str,
     url: str,
@@ -214,6 +287,8 @@ def run_data_saver_offer_check(
             raise RuntimeError(f"Unexpected live stream update on {path}: {body!r}")
         if len(offer_requests) != offers_before_toggle:
             raise RuntimeError("Switching Data Saver -> Auto unexpectedly sent a new /api/offer")
+
+        _check_hdr_offers(cdp, session, url, status_state, offer_requests)
 
         with diag.lock:
             errors = (

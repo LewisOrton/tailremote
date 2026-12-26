@@ -79,6 +79,11 @@ export function hasMain10HEVC(receiverCodecs) {
   return hasCompatibleHEVC(receiverCodecs, '2');
 }
 
+export function shouldPreferHdr(dataSaver, display, hostCodecs, effectiveCodec, viewerHdr, localCodecs) {
+  return !dataSaver && display?.hdr === true && (hostCodecs || []).includes('H265') &&
+    effectiveCodec !== 'H264' && viewerHdr === true && hasMain10HEVC(localCodecs || []);
+}
+
 export function sortVideoCodecs(localCodecs, preferred, autoHEVC, preferHdr = false) {
   const priority = (c) => {
     const name = String(c.mimeType).replace(/^video\//i, '').replaceAll('.', '').toUpperCase();
