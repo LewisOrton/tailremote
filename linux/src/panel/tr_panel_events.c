@@ -221,10 +221,10 @@ static void on_xdg_surface_configure(void *data, struct xdg_surface *surface, ui
         if (p->state.server_decorations != ssd) {
             p->state.server_decorations = ssd;
             if (ssd) {
-                if (p->hovered.kind == TR_HIT_CLOSE_BTN || p->hovered.kind == TR_HIT_HEADER_DRAG) {
+                if (p->hovered.kind == TR_HIT_CLOSE_BTN) {
                     p->hovered = (tr_hit_t){ TR_HIT_NONE, -1 };
                 }
-                if (p->pressed.kind == TR_HIT_CLOSE_BTN || p->pressed.kind == TR_HIT_HEADER_DRAG) {
+                if (p->pressed.kind == TR_HIT_CLOSE_BTN) {
                     p->pressed = (tr_hit_t){ TR_HIT_NONE, -1 };
                 }
             }
@@ -497,7 +497,16 @@ static void on_pointer_button(void *data, struct wl_pointer *pointer, uint32_t s
             return;
         }
         tr_hit_t h = tr_panel_hit_test(&p->layout, &p->state, p->scroll_y, p->ptr_x, p->ptr_y);
-        if (h.kind == TR_HIT_HEADER_DRAG && p->xdg_toplevel && p->seat) {
+        if ((h.kind == TR_HIT_HEADER_DRAG || h.kind == TR_HIT_NONE) && p->xdg_toplevel && p->seat) {
+            if (p->state.port_editing) {
+                p->state.port_editing = false;
+                p->state.port_err = false;
+                p->dirty = true;
+            }
+            if (p->focused.kind != TR_HIT_NONE) {
+                p->focused = (tr_hit_t){ TR_HIT_NONE, -1 };
+                p->dirty = true;
+            }
             xdg_toplevel_move(p->xdg_toplevel, p->seat, serial);
             return;
         }
