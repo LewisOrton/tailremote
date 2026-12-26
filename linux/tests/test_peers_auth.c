@@ -55,6 +55,7 @@ void tr_host_teardown_session_resources(tr_session_t *s) { (void)s; }
 int tr_capture_list_displays_cached(tr_display_t *out, int max_out) { (void)out; (void)max_out; return 0; }
 tr_capture_backend_t tr_capture_detect_backend(void) { return TR_CAPTURE_BACKEND_NONE; }
 bool tr_capture_display_hdr(const tr_display_t *display) { (void)display; return false; }
+bool tr_stylus_uinput_available(void) { return false; }
 bool tr_encoder_supports_hdr10(void) { return false; }
 bool tr_encoder_supports_hevc(void) { return false; }
 bool tr_capture_supports_virtual_display(void) { return false; }
